@@ -1,0 +1,829 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
+
+import { git, head } from "../src/adapters/git.ts";
+import { recordApproval } from "../src/core/approvals.ts";
+import { CORE_REVIEWERS, FULL_REVIEWERS } from "../src/core/config.ts";
+import type { Review } from "../src/core/run.ts";
+import { runSetup } from "../src/core/setup.ts";
+
+const REPO_ROOT = resolve(import.meta.dir, "..");
+const BIN_PATH = join(REPO_ROOT, "bin", "servo.ts");
+const GROUNDLY_CONFIG_PATH = join(REPO_ROOT, "examples", "groundly.config.toml");
+const SCHEMA_CLASH_HOOK_PATH = join(REPO_ROOT, "examples", "schema-clash.hook.ts");
+
+let tempRoots: string[] = [];
+let savedStateHome: string | undefined;
+
+interface FakePrState {
+  number: number;
+  url: string;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  isDraft: boolean;
+  isCrossRepository: boolean;
+  baseRefName: string;
+  headRefOid: string;
+  mergeable: string;
+}
+
+interface FakeCiRunState {
+  databaseId: number;
+  attempt: number;
+  status: "queued" | "in_progress" | "completed";
+  conclusion: "success" | "failure" | "";
+  workflowName: string;
+  headSha: string;
+  jobs: { name: string; status: string; conclusion: string | null }[];
+}
+
+interface FakeGhState {
+  pr: FakePrState | null;
+  runs: FakeCiRunState[];
+  mergeSetsMerged?: boolean;
+}
+
+interface CliResult {
+  status: number;
+  stdout: string;
+  stderr: string;
+}
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempRoots.push(dir);
+  return dir;
+}
+
+function writeRel(root: string, relPath: string, content: string): void {
+  const fullPath = join(root, relPath);
+  mkdirSync(dirname(fullPath), { recursive: true });
+  writeFileSync(fullPath, content, "utf8");
+}
+
+function commitFile(root: string, relPath: string, content: string, message: string): string {
+  writeRel(root, relPath, content);
+  git(root, "add", relPath);
+  git(root, "commit", "-m", message);
+  return head(root);
+}
+
+function createRepoWithOrigin(): { root: string; origin: string } {
+  const origin = makeTempDir("servo-e2e-origin-");
+  git(origin, "init", "--bare", "-b", "main");
+
+  const root = makeTempDir("servo-e2e-repo-");
+  git(root, "init", "-b", "main");
+  git(root, "config", "user.name", "Test User");
+  git(root, "config", "user.email", "test@example.com");
+  git(root, "remote", "add", "origin", origin);
+  commitFile(root, "README.md", "# Demo\n", "initial commit");
+  git(root, "push", "-u", "origin", "main");
+  return { root, origin };
+}
+
+function installFakeGh(state: FakeGhState): {
+  fakeBin: string;
+  statePath: string;
+  logPath: string;
+  writeState: (next: FakeGhState) => void;
+  readLog: () => string[][];
+} {
+  const fakeBin = makeTempDir("servo-e2e-gh-");
+  const statePath = join(fakeBin, "gh-state.json");
+  const logPath = join(fakeBin, "gh-log.jsonl");
+  writeFileSync(statePath, JSON.stringify(state, null, 2), "utf8");
+  writeFileSync(logPath, "", "utf8");
+
+  const script = `#!/usr/bin/env bun
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+
+const args = process.argv.slice(2);
+const statePath = ${JSON.stringify(statePath)};
+const logPath = ${JSON.stringify(logPath)};
+
+appendFileSync(logPath, JSON.stringify(args) + "\\n");
+const state = JSON.parse(readFileSync(statePath, "utf8"));
+
+if (args[0] === "pr" && args[1] === "list") {
+  const list = state.pr ? [state.pr] : [];
+  process.stdout.write(JSON.stringify(list) + "\\n");
+  process.exit(0);
+}
+
+if (args[0] === "pr" && args[1] === "view") {
+  if (!state.pr) {
+    process.stderr.write("no pull request found\\n");
+    process.exit(1);
+  }
+  process.stdout.write(JSON.stringify(state.pr) + "\\n");
+  process.exit(0);
+}
+
+if (args[0] === "pr" && args[1] === "ready") {
+  if (state.pr) {
+    state.pr.isDraft = false;
+    writeFileSync(statePath, JSON.stringify(state, null, 2), "utf8");
+  }
+  process.stdout.write("\\n");
+  process.exit(0);
+}
+
+if (args[0] === "pr" && args[1] === "merge") {
+  if (state.pr && state.mergeSetsMerged !== false) {
+    state.pr.state = "MERGED";
+    writeFileSync(statePath, JSON.stringify(state, null, 2), "utf8");
+  }
+  process.stdout.write("\\n");
+  process.exit(0);
+}
+
+if (args[0] === "run" && args[1] === "list") {
+  const commitIdx = args.indexOf("--commit");
+  const commit = commitIdx >= 0 ? args[commitIdx + 1] : undefined;
+  const workflowIdx = args.indexOf("--workflow");
+  const workflow = workflowIdx >= 0 ? args[workflowIdx + 1] : undefined;
+  const filtered = (state.runs || []).filter((r) => {
+    if (commit && r.headSha && r.headSha !== commit) return false;
+    if (workflow && r.workflowName && r.workflowName !== workflow) return false;
+    return true;
+  });
+  process.stdout.write(JSON.stringify(filtered) + "\\n");
+  process.exit(0);
+}
+
+if (args[0] === "run" && args[1] === "view") {
+  const id = Number(args[2]);
+  const run = (state.runs || []).find((r) => r.databaseId === id);
+  if (!run) {
+    process.stderr.write("run not found\\n");
+    process.exit(1);
+  }
+  process.stdout.write(JSON.stringify({ jobs: run.jobs || [] }) + "\\n");
+  process.exit(0);
+}
+
+if (args[0] === "--version") {
+  process.stdout.write("gh version 2.99.0 (fake)\\n");
+  process.exit(0);
+}
+
+process.stderr.write("unexpected fake gh args: " + args.join(" ") + "\\n");
+process.exit(1);
+`;
+
+  const ghPath = join(fakeBin, "gh");
+  writeFileSync(ghPath, script, "utf8");
+  chmodSync(ghPath, 0o755);
+
+  return {
+    fakeBin,
+    statePath,
+    logPath,
+    writeState: (next) => writeFileSync(statePath, JSON.stringify(next, null, 2), "utf8"),
+    readLog: () => {
+      const content = readFileSync(logPath, "utf8").trim();
+      if (!content) {
+        return [];
+      }
+      return content.split("\n").map((line) => JSON.parse(line) as string[]);
+    },
+  };
+}
+
+function runCli(
+  cwd: string,
+  args: string[],
+  options: {
+    stateHome: string;
+    fakeBin?: string;
+    claim?: string;
+    executable?: string;
+    env?: Record<string, string>;
+  },
+): CliResult {
+  const basePath = process.env.PATH ?? "/usr/bin:/bin";
+  const pathValue = options.fakeBin ? `${options.fakeBin}${delimiter}${basePath}` : basePath;
+  const cmd = options.executable ?? process.execPath;
+  const cmdArgs = options.executable ? args : [BIN_PATH, ...args];
+  const result = spawnSync(cmd, cmdArgs, {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: pathValue,
+      SERVO_STATE_HOME: options.stateHome,
+      ...(options.claim !== undefined ? { SERVO_CLAIM: options.claim } : {}),
+      ...options.env,
+    },
+  });
+  return {
+    status: result.status ?? 1,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+  };
+}
+
+function parseJsonStdout<T>(result: CliResult): T {
+  if (result.status !== 0) {
+    throw new Error(`CLI failed (exit ${result.status}): ${result.stderr || result.stdout}`);
+  }
+  return JSON.parse(result.stdout) as T;
+}
+
+function makePlan(done = false): string {
+  const mark = done ? "x" : " ";
+  return [
+    "# Demo Plan",
+    "",
+    "### Task 1: Implement feature",
+    "",
+    `- [${mark}] Write implementation`,
+    "",
+  ].join("\n");
+}
+
+function makeSpec(): string {
+  return [
+    "# Groundly Phase Spec",
+    "",
+    "## Must",
+    "",
+    "- Bump schema version safely.",
+    "",
+    "## Later",
+    "",
+    "- Nothing else.",
+    "",
+  ].join("\n");
+}
+
+function makeReviewReport(
+  revision: string,
+  mergeBase: string,
+  roles: readonly string[],
+): Review {
+  return {
+    head: revision,
+    mergeBase,
+    coverage: roles.map((role) => ({
+      role,
+      head: revision,
+      status: "pass",
+      evidence: `Reviewed ${role} at ${revision}`,
+    })),
+    findings: [],
+  };
+}
+
+beforeEach(() => {
+  savedStateHome = process.env.SERVO_STATE_HOME;
+  process.env.SERVO_STATE_HOME = makeTempDir("servo-e2e-state-");
+});
+
+afterEach(() => {
+  if (savedStateHome === undefined) {
+    delete process.env.SERVO_STATE_HOME;
+  } else {
+    process.env.SERVO_STATE_HOME = savedStateHome;
+  }
+  for (const dir of tempRoots) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  tempRoots = [];
+});
+
+describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
+  test("servo setup installs an executable Bun-pinned shim and symlinks skills into custom target dirs", () => {
+    const stateHome = process.env.SERVO_STATE_HOME!;
+    const tmpBin = makeTempDir("servo-e2e-bin-");
+    const skillDirA = makeTempDir("servo-e2e-skills-a-");
+    const skillDirB = makeTempDir("servo-e2e-skills-b-");
+    const { root } = createRepoWithOrigin();
+
+    // Run `servo setup` from a directory outside the servo repo to confirm repoRoot discovery.
+    const setupRes = runCli(
+      root,
+      ["setup", "--bin-dir", tmpBin, "--skill-dirs", `${skillDirA},${skillDirB}`],
+      { stateHome },
+    );
+    const setupJson = parseJsonStdout<{
+      shimPath: string;
+      bunPath: string;
+      linkedSkills: string[];
+      tools: { bun: string; git: string; gh: string; orca: string | null };
+    }>(setupRes);
+
+    expect(setupJson.shimPath).toBe(join(tmpBin, "servo"));
+    expect(setupJson.bunPath).toBe(process.execPath);
+    expect(setupJson.tools.bun.length).toBeGreaterThan(0);
+    expect(setupJson.tools.git.length).toBeGreaterThan(0);
+    expect(setupJson.tools.gh.length).toBeGreaterThan(0);
+
+    const shimMode = statSync(setupJson.shimPath).mode;
+    expect(shimMode & 0o111).not.toBe(0);
+    const shimBody = readFileSync(setupJson.shimPath, "utf8");
+    expect(shimBody).toContain("#!/bin/sh");
+    expect(shimBody).toContain(`exec "${process.execPath}"`);
+    expect(shimBody).toContain(BIN_PATH);
+
+    // Invoke the installed shim with a minimal PATH excluding Bun's directory.
+    const bunDir = dirname(process.execPath);
+    const minimalPath = ["/usr/bin", "/bin", "/opt/homebrew/bin"]
+      .filter((entry) => entry !== bunDir)
+      .join(delimiter);
+    const statusRes = runCli(root, ["status"], {
+      stateHome,
+      executable: setupJson.shimPath,
+      env: { PATH: minimalPath },
+    });
+    expect(statusRes.status).toBe(0);
+    expect(JSON.parse(statusRes.stdout)).toBeNull();
+
+    // Verify skill symlinking in isolation against a fake repoRoot containing skills/<name>/SKILL.md.
+    const fakeRepo = makeTempDir("servo-e2e-skill-repo-");
+    mkdirSync(join(fakeRepo, "bin"), { recursive: true });
+    writeFileSync(join(fakeRepo, "bin", "servo.ts"), "#!/usr/bin/env bun\n", "utf8");
+    writeRel(fakeRepo, "skills/demo-skill/SKILL.md", "---\nname: demo-skill\n---\n");
+    writeRel(fakeRepo, "skills/not-a-skill/README.md", "No SKILL.md here\n");
+
+    const skillSetup = runSetup({
+      repoRoot: fakeRepo,
+      binDir: makeTempDir("servo-e2e-bin-2-"),
+      skillDirs: [skillDirA, skillDirB],
+    });
+    expect(skillSetup.linkedSkills).toEqual(["demo-skill"]);
+    expect(readlinkSync(join(skillDirA, "demo-skill"))).toBe(join(fakeRepo, "skills", "demo-skill"));
+    expect(readlinkSync(join(skillDirB, "demo-skill"))).toBe(join(fakeRepo, "skills", "demo-skill"));
+    expect(existsSync(join(skillDirA, "not-a-skill"))).toBe(false);
+
+    // Re-running setup is idempotent.
+    const skillSetupAgain = runSetup({
+      repoRoot: fakeRepo,
+      binDir: makeTempDir("servo-e2e-bin-3-"),
+      skillDirs: [skillDirA, skillDirB],
+    });
+    expect(skillSetupAgain.linkedSkills).toEqual(["demo-skill"]);
+  });
+
+  test("zero-config repo fast-track E2E", () => {
+    const stateHome = process.env.SERVO_STATE_HOME!;
+    const { root } = createRepoWithOrigin();
+    const wtHome = makeTempDir("servo-e2e-wthome-");
+    const fakeGh = installFakeGh({ pr: null, runs: [], mergeSetsMerged: true });
+
+    const ws = parseJsonStdout<{ phase: string; branch: string; mode: string; root: string }>(
+      runCli(root, ["init", "feat/quick", "--fast", "--home", wtHome], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+      }),
+    );
+    expect(ws.phase).toBe("quick");
+    expect(ws.branch).toBe("feat/quick");
+    expect(ws.mode).toBe("fast");
+
+    const phaseClaim = parseJsonStdout<{ token: string }>(
+      runCli(ws.root, ["claim", "acquire", "phase", "s1"], { stateHome, fakeBin: fakeGh.fakeBin }),
+    );
+
+    const planPath = "docs/plans/quick.md";
+    commitFile(ws.root, planPath, makePlan(false), "add quick mini-plan");
+
+    const checkRes = parseJsonStdout<{ tasks: { number: number; boxes: number }[] }>(
+      runCli(ws.root, ["plan", "check", planPath], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: phaseClaim.token,
+      }),
+    );
+    expect(checkRes.tasks).toHaveLength(1);
+    expect(checkRes.tasks[0]?.boxes).toBe(1);
+
+    parseJsonStdout(
+      runCli(ws.root, ["claim", "release"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: phaseClaim.token,
+      }),
+    );
+
+    // Non-TTY stdin must refuse auto-merge greenflag even with --yes.
+    const refusedGreenflag = runCli(ws.root, ["greenflag", planPath, "--fast", "--yes"], {
+      stateHome,
+      fakeBin: fakeGh.fakeBin,
+    });
+    expect(refusedGreenflag.status).toBe(1);
+    expect(refusedGreenflag.stderr).toMatch(/TTY/i);
+
+    // Explicit --chat path succeeds and records autoMerge: false.
+    const chatApproval = parseJsonStdout<{ autoMerge: boolean; source: string; mode: string }>(
+      runCli(ws.root, ["greenflag", planPath, "--fast", "--chat"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+      }),
+    );
+    expect(chatApproval.autoMerge).toBe(false);
+    expect(chatApproval.source).toBe("chat");
+    expect(chatApproval.mode).toBe("fast");
+
+    // Record TTY approval granting auto-merge.
+    const ttyApproval = recordApproval({
+      root: ws.root,
+      artifactPath: planPath,
+      mode: "fast",
+      autoMerge: true,
+      source: "tty",
+      isTty: true,
+    });
+    expect(ttyApproval.autoMerge).toBe(true);
+
+    const deliverClaim = parseJsonStdout<{ token: string }>(
+      runCli(ws.root, ["claim", "acquire", "deliver", "s2"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+      }),
+    );
+
+    const started = parseJsonStdout<{ mode: string; plan: string; autoMerge: boolean }>(
+      runCli(ws.root, ["start"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: deliverClaim.token,
+      }),
+    );
+    expect(started.mode).toBe("fast");
+    expect(started.plan).toBe(planPath);
+    expect(started.autoMerge).toBe(true);
+
+    // Complete Task 1.
+    writeRel(ws.root, "src/quick.ts", "export const ok = true;\n");
+    writeRel(ws.root, planPath, makePlan(true));
+    git(ws.root, "add", "src/quick.ts", planPath);
+    git(ws.root, "commit", "-m", "complete task 1");
+
+    parseJsonStdout(
+      runCli(ws.root, ["task", "1"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: deliverClaim.token,
+      }),
+    );
+
+    const taskHead = head(ws.root);
+    git(ws.root, "push", "-u", "origin", "feat/quick");
+    fakeGh.writeState({
+      pr: {
+        number: 42,
+        url: "https://github.com/example/demo/pull/42",
+        state: "OPEN",
+        isDraft: true,
+        isCrossRepository: false,
+        baseRefName: "main",
+        headRefOid: taskHead,
+        mergeable: "MERGEABLE",
+      },
+      runs: [
+        {
+          databaseId: 1001,
+          attempt: 1,
+          status: "completed",
+          conclusion: "success",
+          workflowName: "ci.yml",
+          headSha: taskHead,
+          jobs: [{ name: "test", status: "completed", conclusion: "success" }],
+        },
+      ],
+      mergeSetsMerged: true,
+    });
+
+    const ciOut = parseJsonStdout<{ result: string }>(
+      runCli(ws.root, ["ci"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: deliverClaim.token,
+      }),
+    );
+    expect(ciOut.result).toBe("passed");
+
+    const mergeBase = git(ws.root, "merge-base", "origin/main", taskHead).trim();
+    const reportPath = join(makeTempDir("servo-e2e-review-"), "review.json");
+    writeFileSync(
+      reportPath,
+      JSON.stringify(makeReviewReport(taskHead, mergeBase, CORE_REVIEWERS), null, 2),
+      "utf8",
+    );
+
+    const reviewOut = parseJsonStdout<{ blockers: unknown[]; advice: unknown[] }>(
+      runCli(ws.root, ["review", reportPath], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: deliverClaim.token,
+      }),
+    );
+    expect(reviewOut.blockers).toEqual([]);
+
+    parseJsonStdout(
+      runCli(ws.root, ["ready"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: deliverClaim.token,
+      }),
+    );
+
+    const landStatus = parseJsonStdout<{ next: { step: string } }>(
+      runCli(ws.root, ["land"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: deliverClaim.token,
+      }),
+    );
+    expect(landStatus.next.step).toBe("done");
+
+    const mergeCalls = fakeGh
+      .readLog()
+      .filter((args) => args[0] === "pr" && args[1] === "merge");
+    expect(mergeCalls).toEqual([
+      ["pr", "merge", "42", "--merge", "--match-head-commit", taskHead],
+    ]);
+
+    const finalStatus = parseJsonStdout<{ next: { step: string } }>(
+      runCli(ws.root, ["status"], { stateHome, fakeBin: fakeGh.fakeBin }),
+    );
+    expect(finalStatus.next.step).toBe("done");
+  });
+
+  test("Groundly-configured repo full Spec-level Green Flag + schema-clash hook E2E", () => {
+    const stateHome = process.env.SERVO_STATE_HOME!;
+    const { root } = createRepoWithOrigin();
+    const fakeGh = installFakeGh({ pr: null, runs: [], mergeSetsMerged: true });
+
+    // Install Groundly config and schema-clash hook on main before creating the phase worktree.
+    mkdirSync(join(root, ".servo", "hooks"), { recursive: true });
+    copyFileSync(GROUNDLY_CONFIG_PATH, join(root, ".servo", "config.toml"));
+    copyFileSync(SCHEMA_CLASH_HOOK_PATH, join(root, ".servo", "hooks", "schema-clash.ts"));
+    chmodSync(join(root, ".servo", "hooks", "schema-clash.ts"), 0o755);
+    writeRel(root, "app/db.py", "SCHEMA_VERSION = 1\n");
+    git(root, "add", ".servo/config.toml", ".servo/hooks/schema-clash.ts", "app/db.py");
+    git(root, "commit", "-m", "configure servo and initial schema version");
+    git(root, "push", "origin", "main");
+
+    // Register an Orca-style linked worktree via `servo workspace register`.
+    const wtRoot = join(makeTempDir("servo-e2e-orca-"), "groundly-phase");
+    git(root, "worktree", "add", "--no-track", "-b", "feat/groundly-phase", wtRoot, "origin/main");
+
+    const ws = parseJsonStdout<{ phase: string; branch: string; mode: string }>(
+      runCli(wtRoot, ["workspace", "register"], { stateHome, fakeBin: fakeGh.fakeBin }),
+    );
+    expect(ws.phase).toBe("groundly-phase");
+    expect(ws.branch).toBe("feat/groundly-phase");
+    expect(ws.mode).toBe("full");
+
+    const specPath = "docs/superpowers/specs/groundly-phase.md";
+    commitFile(wtRoot, specPath, makeSpec(), "add groundly phase spec");
+
+    // Grant TTY Spec-level Green Flag (mode: "full").
+    const approval = recordApproval({
+      root: wtRoot,
+      artifactPath: specPath,
+      mode: "full",
+      autoMerge: true,
+      source: "tty",
+      isTty: true,
+    });
+    expect(approval.mode).toBe("full");
+    expect(approval.autoMerge).toBe(true);
+
+    const claim = parseJsonStdout<{ token: string }>(
+      runCli(wtRoot, ["claim", "acquire", "deliver", "s1"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+      }),
+    );
+
+    parseJsonStdout(
+      runCli(wtRoot, ["start", specPath], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+      }),
+    );
+    const afterStart = parseJsonStdout<{ next: { step: string } }>(
+      runCli(wtRoot, ["status"], { stateHome, fakeBin: fakeGh.fakeBin }),
+    );
+    expect(afterStart.next.step).toBe("plan");
+
+    const planPath = "docs/superpowers/plans/groundly-phase.md";
+    const planSha = commitFile(wtRoot, planPath, makePlan(false), "add groundly phase plan");
+    parseJsonStdout(
+      runCli(wtRoot, ["plan", "check", planPath], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+      }),
+    );
+    parseJsonStdout(
+      runCli(wtRoot, ["plan", "bind", planPath, planSha], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+      }),
+    );
+
+    // Complete Task 1 by bumping SCHEMA_VERSION = 2.
+    writeRel(wtRoot, "app/db.py", "SCHEMA_VERSION = 2\n");
+    writeRel(wtRoot, planPath, makePlan(true));
+    git(wtRoot, "add", "app/db.py", planPath);
+    git(wtRoot, "commit", "-m", "bump schema version to 2");
+
+    parseJsonStdout(
+      runCli(wtRoot, ["task", "1"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+      }),
+    );
+
+    const taskHead = head(wtRoot);
+    git(wtRoot, "push", "-u", "origin", "feat/groundly-phase");
+    fakeGh.writeState({
+      pr: {
+        number: 77,
+        url: "https://github.com/paulhondola/groundly/pull/77",
+        state: "OPEN",
+        isDraft: true,
+        isCrossRepository: false,
+        baseRefName: "main",
+        headRefOid: taskHead,
+        mergeable: "MERGEABLE",
+      },
+      runs: [
+        {
+          databaseId: 2001,
+          attempt: 1,
+          status: "completed",
+          conclusion: "success",
+          workflowName: "ci.yml",
+          headSha: taskHead,
+          jobs: [{ name: "test", status: "completed", conclusion: "success" }],
+        },
+      ],
+      mergeSetsMerged: true,
+    });
+
+    const ciOut = parseJsonStdout<{ result: string }>(
+      runCli(wtRoot, ["ci"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+      }),
+    );
+    expect(ciOut.result).toBe("passed");
+
+    // Pass 10-role review (8 full preset roles + grounding + usability).
+    const mergeBase = git(wtRoot, "merge-base", "origin/main", taskHead).trim();
+    const tenRoles = [...FULL_REVIEWERS, "grounding", "usability"];
+    const reportPath = join(makeTempDir("servo-e2e-review-10-"), "review.json");
+    writeFileSync(
+      reportPath,
+      JSON.stringify(makeReviewReport(taskHead, mergeBase, tenRoles), null, 2),
+      "utf8",
+    );
+    const reviewOut = parseJsonStdout<{ blockers: unknown[] }>(
+      runCli(wtRoot, ["review", reportPath], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+      }),
+    );
+    expect(reviewOut.blockers).toEqual([]);
+
+    parseJsonStdout(
+      runCli(wtRoot, ["ready"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+      }),
+    );
+
+    // Advance main to also bump SCHEMA_VERSION = 2 in the same .py file.
+    commitFile(root, "app/db.py", "SCHEMA_VERSION = 2\n", "main bumps schema version to 2");
+    git(root, "push", "origin", "main");
+
+    // First `servo land` detects clash via schema-clash hook and enters step: "resolve".
+    const resolveStatus = parseJsonStdout<{
+      next: { step: string; conflicts?: string[] };
+    }>(
+      runCli(wtRoot, ["land"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+      }),
+    );
+    expect(resolveStatus.next.step).toBe("resolve");
+    expect(resolveStatus.next.conflicts).toContain("app/db.py");
+
+    // Renumber to SCHEMA_VERSION = 3 and commit the merge with origin/main.
+    const mergeResult = spawnSync("git", ["merge", "--no-commit", "--no-ff", "origin/main"], {
+      cwd: wtRoot,
+      encoding: "utf8",
+    });
+    expect([0, 1]).toContain(mergeResult.status ?? -1);
+    writeRel(wtRoot, "app/db.py", "SCHEMA_VERSION = 3\n");
+    git(wtRoot, "add", "app/db.py");
+    git(wtRoot, "commit", "--no-edit");
+
+    // Second `servo land` accepts the resolved merge and places the PR on hold without merging.
+    const acceptedLand = parseJsonStdout<{
+      landing?: { hold?: string };
+    }>(
+      runCli(wtRoot, ["land"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+      }),
+    );
+    expect(acceptedLand.landing?.hold).toBe("conflict resolved by an agent");
+
+    const mergeHead = head(wtRoot);
+    git(wtRoot, "push", "origin", "feat/groundly-phase");
+    fakeGh.writeState({
+      pr: {
+        number: 77,
+        url: "https://github.com/paulhondola/groundly/pull/77",
+        state: "OPEN",
+        isDraft: false,
+        isCrossRepository: false,
+        baseRefName: "main",
+        headRefOid: mergeHead,
+        mergeable: "MERGEABLE",
+      },
+      runs: [
+        {
+          databaseId: 2002,
+          attempt: 1,
+          status: "completed",
+          conclusion: "success",
+          workflowName: "ci.yml",
+          headSha: mergeHead,
+          jobs: [{ name: "test", status: "completed", conclusion: "success" }],
+        },
+      ],
+      mergeSetsMerged: true,
+    });
+
+    parseJsonStdout(
+      runCli(wtRoot, ["ci"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+      }),
+    );
+
+    const holdMergeBase = git(wtRoot, "merge-base", "origin/main", mergeHead).trim();
+    const holdReportPath = join(makeTempDir("servo-e2e-review-hold-"), "review.json");
+    writeFileSync(
+      holdReportPath,
+      JSON.stringify(
+        makeReviewReport(mergeHead, holdMergeBase, ["correctness", "requirements", "testing"]),
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    parseJsonStdout(
+      runCli(wtRoot, ["review", holdReportPath], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+      }),
+    );
+
+    const heldStatus = parseJsonStdout<{ next: { step: string; reason?: string } }>(
+      runCli(wtRoot, ["land"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+      }),
+    );
+    expect(heldStatus.next.step).toBe("held");
+    expect(heldStatus.next.reason).toBe("conflict resolved by an agent");
+
+    const mergeCalls = fakeGh
+      .readLog()
+      .filter((args) => args[0] === "pr" && args[1] === "merge");
+    expect(mergeCalls).toEqual([]);
+  });
+});
