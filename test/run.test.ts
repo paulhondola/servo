@@ -1,0 +1,516 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+import { git, head } from "../src/adapters/git.ts";
+import { recordApproval } from "../src/core/approvals.ts";
+import { loadConfig } from "../src/core/config.ts";
+import {
+  BASE_LIMITS,
+  approvedPlan,
+  checkFiles,
+  draftPlan,
+  fix,
+  knownBlockers,
+  load,
+  loadActive,
+  mergedMain,
+  note,
+  openBlockers,
+  openDifferences,
+  pendingTask,
+  registerPhasePlan,
+  remember,
+  round,
+  save,
+  start,
+  status,
+  task,
+  validateWorkspaceArtifact,
+  type PullRequestLike,
+  type Review,
+} from "../src/core/run.ts";
+import { registerCurrentWorkspace, stateDirectory } from "../src/core/workspace.ts";
+
+let tempRoots: string[] = [];
+let savedStateHome: string | undefined;
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempRoots.push(dir);
+  return dir;
+}
+
+function writeRel(root: string, relPath: string, content: string): void {
+  const fullPath = join(root, relPath);
+  mkdirSync(dirname(fullPath), { recursive: true });
+  writeFileSync(fullPath, content, "utf8");
+}
+
+function commitFile(root: string, relPath: string, content: string, message: string): string {
+  writeRel(root, relPath, content);
+  git(root, "add", relPath);
+  git(root, "commit", "-m", message);
+  return head(root);
+}
+
+function createRepoWithOrigin(): { root: string; origin: string } {
+  const origin = makeTempDir("servo-origin-");
+  git(origin, "init", "--bare", "-b", "main");
+
+  const root = makeTempDir("servo-run-");
+  git(root, "init", "-b", "main");
+  git(root, "config", "user.name", "Test User");
+  git(root, "config", "user.email", "test@example.com");
+  git(root, "remote", "add", "origin", origin);
+  commitFile(root, "README.md", "# Demo\n", "initial commit");
+  git(root, "push", "-u", "origin", "main");
+  return { root, origin };
+}
+
+function specMarkdown(extra = ""): string {
+  return [
+    "# Demo Spec",
+    "",
+    extra,
+    "## Must",
+    "",
+    "- Deliver the feature.",
+    "",
+    "## Later",
+    "",
+    "- Future polish.",
+    "",
+  ]
+    .filter((line, idx) => !(idx === 2 && line === ""))
+    .join("\n");
+}
+
+function planMarkdown(options?: {
+  ruleFiles?: string[];
+  task1Done?: boolean;
+  task2Done?: boolean;
+}): string {
+  const t1 = options?.task1Done ? "x" : " ";
+  const t2 = options?.task2Done ? "x" : " ";
+  const header = options?.ruleFiles?.length
+    ? [`**Rule files changed:** ${options.ruleFiles.map((f) => `\`${f}\``).join(", ")}`, ""]
+    : [];
+  return [
+    "# Demo Plan",
+    "",
+    ...header,
+    "### Task 1: First step",
+    "",
+    `- [${t1}] Implement first step`,
+    `- [${t1}] Verify first step`,
+    "",
+    "### Task 2: Second step",
+    "",
+    `- [${t2}] Implement second step`,
+    "",
+  ].join("\n");
+}
+
+beforeEach(() => {
+  savedStateHome = process.env.SERVO_STATE_HOME;
+  process.env.SERVO_STATE_HOME = makeTempDir("servo-state-");
+});
+
+afterEach(() => {
+  if (savedStateHome === undefined) {
+    delete process.env.SERVO_STATE_HOME;
+  } else {
+    process.env.SERVO_STATE_HOME = savedStateHome;
+  }
+  for (const dir of tempRoots) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  tempRoots = [];
+});
+
+describe("servo delivery state machine", () => {
+  test("full mode starts at next.step === 'plan' from a specBlob approval, transitions through plan check/bind into Task 1, and enforces immutable specBlob", () => {
+    const { root } = createRepoWithOrigin();
+    git(root, "checkout", "-b", "feat/demo");
+    commitFile(root, "docs/specs/demo.md", specMarkdown(), "add demo spec");
+    const specBlob = git(root, "rev-parse", "HEAD:docs/specs/demo.md").trim();
+
+    recordApproval({
+      root,
+      artifactPath: "docs/specs/demo.md",
+      mode: "full",
+      autoMerge: false,
+      reviewPlan: false,
+      allowedRuleFiles: [],
+      source: "chat",
+    });
+
+    const started = start(root, "docs/specs/demo.md");
+    expect(started.mode).toBe("full");
+    expect(started.spec).toBe("docs/specs/demo.md");
+    expect(started.specBlob).toBe(specBlob);
+    expect(started.plan).toBeUndefined();
+    expect(started.planBlob).toBeUndefined();
+    expect(started.allowedRuleFiles).toEqual([]);
+    expect(started.reviewPlan).toBe(false);
+    expect(started.planReviewed).toBe(false);
+    expect(status(root)?.next).toEqual({ step: "plan" });
+
+    // Refuses task before plan is bound.
+    expect(() => task(root, 1)).toThrow();
+
+    // Commit a draft plan and verify state moves to check-plan.
+    const planCommit = commitFile(root, "docs/plans/demo.md", planMarkdown(), "add demo plan");
+    expect(status(root)?.next).toEqual({ step: "check-plan", plan: "docs/plans/demo.md" });
+
+    const drafted = draftPlan(root, "docs/plans/demo.md");
+    expect(drafted.tasks).toEqual([
+      { number: 1, title: "First step", boxes: 2 },
+      { number: 2, title: "Second step", boxes: 1 },
+    ]);
+    expect(drafted.headers.ruleFiles).toEqual([]);
+    expect(drafted.warnings).toEqual([]);
+
+    // Bind the committed plan.
+    const bound = registerPhasePlan(root, "docs/plans/demo.md", planCommit);
+    expect(bound).not.toBeNull();
+    expect(bound?.plan).toBe("docs/plans/demo.md");
+    expect(bound?.planBlob).toBe(git(root, "rev-parse", "HEAD:docs/plans/demo.md").trim());
+    expect(bound?.head).toBe(planCommit);
+    expect(approvedPlan(root, bound!).tasks).toHaveLength(2);
+    expect(status(root)?.next).toEqual({ step: "task", task: 1, title: "First step" });
+
+    // Tamper with spec.md after plan bind — task() and status() must catch it.
+    commitFile(root, "docs/specs/demo.md", specMarkdown("Tampered line."), "tamper spec");
+    expect(status(root)?.next.step).toBe("ask");
+    expect(() => task(root, 1)).toThrow(/spec changed/i);
+  });
+
+  test("full mode refuses plan bind when plan.md declares a protected rule file absent from approved spec.md", () => {
+    const { root } = createRepoWithOrigin();
+    git(root, "checkout", "-b", "feat/rule-guard");
+    commitFile(root, "docs/specs/demo.md", specMarkdown(), "add demo spec");
+
+    recordApproval({
+      root,
+      artifactPath: "docs/specs/demo.md",
+      mode: "full",
+      autoMerge: false,
+      allowedRuleFiles: [],
+      source: "chat",
+    });
+
+    start(root, "docs/specs/demo.md");
+    const planCommit = commitFile(
+      root,
+      "docs/plans/demo.md",
+      planMarkdown({ ruleFiles: ["AGENTS.md"] }),
+      "plan declaring AGENTS.md",
+    );
+
+    expect(() => registerPhasePlan(root, "docs/plans/demo.md", planCommit)).toThrow(/AGENTS\.md/);
+    expect(load(root)?.planBlob).toBeUndefined();
+  });
+
+  test("full mode with reviewPlan: true pauses at next.step === 'review-plan' and refuses task until start --accept", () => {
+    const { root } = createRepoWithOrigin();
+    git(root, "checkout", "-b", "feat/review-plan");
+    commitFile(root, "docs/specs/demo.md", specMarkdown(), "add spec");
+
+    recordApproval({
+      root,
+      artifactPath: "docs/specs/demo.md",
+      mode: "full",
+      autoMerge: false,
+      reviewPlan: true,
+      allowedRuleFiles: [],
+      source: "chat",
+    });
+
+    start(root, "docs/specs/demo.md");
+    const planCommit = commitFile(root, "docs/plans/demo.md", planMarkdown(), "add plan");
+    registerPhasePlan(root, "docs/plans/demo.md", planCommit);
+
+    expect(status(root)?.next).toEqual({ step: "review-plan", plan: "docs/plans/demo.md" });
+
+    // Even if a task commit is made, task() refuses while review-plan gate is pending.
+    commitFile(
+      root,
+      "docs/plans/demo.md",
+      planMarkdown({ task1Done: true }),
+      "attempt task 1 before plan review",
+    );
+    expect(() => task(root, 1)).toThrow(/review/i);
+
+    // Reset back to planCommit and accept the plan review gate.
+    git(root, "reset", "--hard", planCommit);
+    const accepted = start(root, undefined, { accept: true });
+    expect(accepted.planReviewed).toBe(true);
+    expect(status(root)?.next).toEqual({ step: "task", task: 1, title: "First step" });
+  });
+
+  test("fast mode skips planning stages and starts directly at Task 1 with planBlob locked", () => {
+    const { root } = createRepoWithOrigin();
+    git(root, "checkout", "-b", "feat/fast");
+    commitFile(root, "docs/plans/fast.md", planMarkdown(), "add fast plan");
+    const planBlob = git(root, "rev-parse", "HEAD:docs/plans/fast.md").trim();
+
+    recordApproval({
+      root,
+      artifactPath: "docs/plans/fast.md",
+      mode: "fast",
+      autoMerge: false,
+      allowedRuleFiles: [],
+      source: "chat",
+    });
+
+    const started = start(root, "docs/plans/fast.md");
+    expect(started.mode).toBe("fast");
+    expect(started.spec).toBeUndefined();
+    expect(started.specBlob).toBeUndefined();
+    expect(started.plan).toBe("docs/plans/fast.md");
+    expect(started.planBlob).toBe(planBlob);
+    expect(started.planReviewed).toBe(true);
+    expect(status(root)?.next).toEqual({ step: "task", task: 1, title: "First step" });
+    expect(pendingTask(root, started)).toEqual({ number: 1, title: "First step" });
+
+    // Fast-track planBlob cannot be rebound via registerPhasePlan.
+    expect(() => registerPhasePlan(root, "docs/plans/fast.md", head(root))).toThrow(/fast-track/i);
+  });
+
+  test("refuses symlinked spec or plan files and symlinked intermediate directories", () => {
+    const { root } = createRepoWithOrigin();
+    const outside = makeTempDir("servo-outside-");
+    writeRel(outside, "real.md", planMarkdown());
+    writeRel(outside, "spec.md", specMarkdown());
+
+    git(root, "checkout", "-b", "feat/symlinks");
+
+    // 1. Leaf symlinked plan in working tree
+    mkdirSync(join(root, "docs/plans"), { recursive: true });
+    symlinkSync(join(outside, "real.md"), join(root, "docs/plans/leaf.md"));
+    expect(() => draftPlan(root, "docs/plans/leaf.md")).toThrow(/symlink/i);
+
+    // 2. Committed symlinked leaf plan
+    git(root, "add", "docs/plans/leaf.md");
+    git(root, "commit", "-m", "add symlink plan");
+    recordApproval({
+      root,
+      artifactPath: "docs/plans/leaf.md",
+      mode: "fast",
+      autoMerge: false,
+      source: "chat",
+    });
+    expect(() => start(root, "docs/plans/leaf.md")).toThrow(/symlink/i);
+
+    // 3. Symlinked intermediate directory for spec
+    const outsideSpecsDir = join(outside, "specs-dir");
+    mkdirSync(outsideSpecsDir, { recursive: true });
+    writeFileSync(join(outsideSpecsDir, "demo.md"), specMarkdown(), "utf8");
+    mkdirSync(join(root, "docs"), { recursive: true });
+    symlinkSync(outsideSpecsDir, join(root, "docs/specs"));
+    git(root, "add", "docs/specs");
+    git(root, "commit", "-m", "add symlinked specs dir");
+    expect(() => validateWorkspaceArtifact(root, "docs/specs/demo.md", "spec")).toThrow(/symlink/i);
+    expect(() => start(root, "docs/specs/demo.md")).toThrow(/symlink/i);
+  });
+
+  test("enforces linear commits, exact task checkboxes, Differs from the spec: / Decided <n>: pairing, and plan/ci/review round caps (3/3/2 + --extra) with JSONL remember logs", () => {
+    const { root } = createRepoWithOrigin();
+    git(root, "checkout", "-b", "feat/invariants");
+    commitFile(root, "docs/plans/demo.md", planMarkdown(), "add plan");
+
+    recordApproval({
+      root,
+      artifactPath: "docs/plans/demo.md",
+      mode: "fast",
+      autoMerge: false,
+      allowedRuleFiles: [],
+      source: "chat",
+    });
+
+    const initial = start(root, "docs/plans/demo.md");
+    expect(BASE_LIMITS).toEqual({ plan: 3, ci: 3, review: 2 });
+    expect(initial.rounds).toEqual({
+      plan: { heads: [], limit: 3 },
+      ci: { heads: [], limit: 3 },
+      review: { heads: [], limit: 2 },
+    });
+
+    // Out-of-order task refused.
+    expect(() => task(root, 2)).toThrow(/Task 1 is next/);
+
+    // Missing box refused.
+    const partialContent = planMarkdown().replace("- [ ] Verify first step", "- [ ] Verify first step").replace("- [ ] Implement first step", "- [x] Implement first step");
+    const partialCommit = commitFile(root, "docs/plans/demo.md", partialContent, "partial task 1");
+    expect(() => task(root, 1)).toThrow(/unticked boxes/i);
+
+    // Changing another task's box refused.
+    const extraBoxCommit = commitFile(
+      root,
+      "docs/plans/demo.md",
+      planMarkdown({ task1Done: true, task2Done: true }),
+      "ticked both tasks",
+    );
+    expect(() => task(root, 1)).toThrow(/other boxes, in Task 2/i);
+
+    // Reset back to clean start, then reject merge commits.
+    git(root, "reset", "--hard", initial.head);
+    expect(partialCommit).not.toBe(extraBoxCommit);
+    git(root, "checkout", "-b", "feat/side");
+    commitFile(root, "side.txt", "side\n", "side commit");
+    git(root, "checkout", "feat/invariants");
+    commitFile(root, "docs/plans/demo.md", planMarkdown({ task1Done: true }), "task 1");
+    git(root, "merge", "--no-ff", "feat/side", "-m", "merge side");
+    expect(() => task(root, 1)).toThrow(/merge/i);
+
+    // Reset to linear task 1 and accept.
+    git(root, "reset", "--hard", "HEAD~1");
+    const afterT1 = task(root, 1);
+    expect(pendingTask(root, afterT1)).toEqual({ number: 2, title: "Second step" });
+
+    // Complete task 2.
+    commitFile(root, "docs/plans/demo.md", planMarkdown({ task1Done: true, task2Done: true }), "task 2");
+    const afterT2 = task(root, 2);
+    expect(pendingTask(root, afterT2)).toBeNull();
+
+    // Notes: Differs from the spec: / Decided <n>: pairing and Breaks: none deferral rule.
+    expect(() => note(root, "   ")).toThrow(/empty/i);
+    expect(() => note(root, "--bad")).toThrow(/option/i);
+    expect(() => note(root, "Decided 1: keep")).toThrow(/no open difference/i);
+
+    const n1 = note(root, "Differs from the spec: button copy changed. Breaks: login flow.");
+    expect(openDifferences(n1)).toEqual([1]);
+    expect(() => note(root, "Decided 1: deferred to later")).toThrow(/Breaks: none/i);
+    const n2 = note(root, "Decided 1: human accepted the copy change.");
+    expect(openDifferences(n2)).toEqual([]);
+
+    const n3 = note(root, "Differs from the spec: spacing tweak. Breaks: none.");
+    expect(openDifferences(n3)).toEqual([3]);
+    const n4 = note(root, "Decided 3: deferred");
+    expect(openDifferences(n4)).toEqual([]);
+
+    // Plan rounds cap at 3.
+    const commitWithRound = (label: string) => commitFile(root, "work.txt", `${label}\n`, label);
+    round(root, "plan");
+    commitWithRound("p2");
+    round(root, "plan");
+    commitWithRound("p3");
+    round(root, "plan");
+    commitWithRound("p4");
+    expect(() => round(root, "plan")).toThrow(/No plan rounds left/i);
+
+    // CI rounds cap at 3 and refuse --extra.
+    git(root, "reset", "--hard", afterT2.head);
+    const resetRun = save(root, { ...loadActive(root), head: afterT2.head, rounds: { plan: { heads: [], limit: 3 }, ci: { heads: [], limit: 3 }, review: { heads: [], limit: 2 } } });
+    expect(resetRun.head).toBe(afterT2.head);
+    round(root, "ci");
+    commitWithRound("c2");
+    round(root, "ci");
+    commitWithRound("c3");
+    round(root, "ci");
+    commitWithRound("c4");
+    expect(() => round(root, "ci", { extra: true })).toThrow(/only allowed for review/i);
+    expect(() => round(root, "ci")).toThrow(/No ci rounds left/i);
+
+    // Review rounds cap at 2 + single --extra.
+    round(root, "review");
+    commitWithRound("r2");
+    expect(() => round(root, "review", { extra: true })).toThrow(/exhausted/i);
+    round(root, "review");
+    commitWithRound("r3");
+    expect(() => round(root, "review")).toThrow(/No review rounds left/i);
+    round(root, "review", { extra: true });
+    commitWithRound("r4");
+    expect(() => round(root, "review", { extra: true })).toThrow(/already been used/i);
+    expect(() => round(root, "review")).toThrow(/No review rounds left/i);
+
+    // fix() advances head linearly after all tasks are complete.
+    const afterFix = fix(root);
+    expect(afterFix.head).toBe(head(root));
+
+    // checkFiles refuses forbidden delivery and undeclared protected rule files.
+    const config = loadConfig(root);
+    commitFile(root, ".servo/hooks/evil.sh", "#!/bin/sh\n", "forbidden hook");
+    expect(() => checkFiles(root, afterT2.base, [], config)).toThrow(/forbidden delivery file/i);
+    git(root, "reset", "--hard", "HEAD~1");
+    commitFile(root, "AGENTS.md", "# rules\n", "touch protected rule");
+    expect(() => checkFiles(root, afterT2.base, [], config)).toThrow(/protected rule file/i);
+    expect(() => checkFiles(root, afterT2.base, ["AGENTS.md"], config)).not.toThrow();
+    git(root, "reset", "--hard", afterFix.head);
+
+    // openBlockers / knownBlockers helpers.
+    const sampleReview: Review = {
+      head: afterFix.head,
+      mergeBase: afterFix.base,
+      coverage: [],
+      findings: [
+        { severity: "blocker", role: "correctness", where: "a.ts:1", problem: "bug" },
+        { severity: "blocker", role: "security", where: "b.ts:2", problem: "waived", waived: "ok" },
+        { severity: "blocker", role: "testing", where: "c.ts:3", problem: "deferred", deferred: "later" },
+        { severity: "advice", role: "simplicity", where: "d.ts:4", problem: "nit" },
+      ],
+    };
+    expect(openBlockers(sampleReview)).toHaveLength(1);
+    save(root, { ...loadActive(root), review: sampleReview });
+    expect(knownBlockers(loadActive(root))).toHaveLength(1);
+
+    // Verify status transition to publish and then ci (no undecided differences left).
+    const pr: PullRequestLike = {
+      number: 42,
+      url: "https://github.com/example/repo/pull/42",
+      state: "OPEN",
+      baseRefName: "main",
+      headRefOid: afterFix.head,
+    };
+    expect(status(root, () => null)?.next).toEqual({ step: "publish" });
+    expect(status(root, () => pr)?.next).toEqual({ step: "ci" });
+
+    // An undecided diff pauses status at ask.
+    note(root, "Differs from the spec: changed timeout. Breaks: none.");
+    expect(status(root, () => pr)?.next).toEqual({
+      step: "ask",
+      reason: expect.stringContaining("differences from the spec"),
+    });
+
+    // remember appends JSONL entries under <gitDir>/servo-delivery/<slug>.jsonl.
+    remember(root, ["review"], { outcome: "ok" });
+    remember(root, ["task", "1"], { refused: "already done" });
+    const logPath = join(stateDirectory(root), "demo.jsonl");
+    expect(existsSync(logPath)).toBe(true);
+    const entries = readFileSync(logPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({ command: ["review"], outcome: "ok", head: afterFix.head });
+    expect(entries[1]).toMatchObject({ command: ["task", "1"], refused: "already done", head: afterFix.head });
+
+    // mergedMain returns null when HEAD is not a merge with origin/main.
+    expect(mergedMain(root, loadActive(root))).toBeNull();
+  });
+
+  test("registerPhasePlan binds workspace phase.json when run inside a linked worktree", () => {
+    const { root } = createRepoWithOrigin();
+    const wtRoot = join(makeTempDir("servo-wt-"), "phase-a");
+    git(root, "worktree", "add", "--no-track", "-b", "feat/phase-a", wtRoot, "origin/main");
+    registerCurrentWorkspace(wtRoot, { mode: "full", spec: "docs/specs/phase-a.md" });
+
+    commitFile(wtRoot, "docs/specs/phase-a.md", specMarkdown(), "add phase spec");
+    const planCommit = commitFile(wtRoot, "docs/plans/phase-a.md", planMarkdown(), "add phase plan");
+
+    const bound = registerPhasePlan(wtRoot, "docs/plans/phase-a.md", planCommit);
+    expect(bound).toBeNull();
+    expect(() => validateWorkspaceArtifact(wtRoot, "docs/plans/phase-a.md", "plan")).not.toThrow();
+  });
+});

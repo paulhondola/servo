@@ -1,0 +1,1237 @@
+import {
+  appendFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, isAbsolute, join, posix } from "node:path";
+
+import {
+  branch,
+  fetchMain,
+  git,
+  head,
+  isAncestor,
+  isClean,
+  ownMerge,
+  requireCondition,
+} from "../adapters/git.ts";
+import { runHooks } from "../adapters/hooks.ts";
+import { requireApproval } from "./approvals.ts";
+import { loadConfig, type ServoConfig } from "./config.ts";
+import { parsePlan, parseSpec, type DocumentHeaders, type Plan } from "./plan.ts";
+import {
+  bindWorkspacePlan,
+  phaseWorkspace,
+  stateDirectory,
+  workspaceRoots,
+  type DeliveryMode,
+} from "./workspace.ts";
+
+export interface CiRecord {
+  head: string;
+  result: "passed" | "failed";
+  runId: number;
+  attempt: number;
+}
+
+export interface Finding {
+  severity: "blocker" | "advice";
+  role: string;
+  where: string;
+  problem: string;
+  waived?: string;
+  breaks?: string[];
+  deferred?: string;
+}
+
+export interface Review {
+  head: string;
+  mergeBase: string;
+  coverage: { role: string; head: string; status: string; evidence: string }[];
+  findings: Finding[];
+}
+
+export type RoundKind = "plan" | "ci" | "review";
+
+export interface Landing {
+  reviewed: string;
+  laps: number;
+  fixed: ("ci" | "review")[];
+  hold?: string;
+  resolving?: { target: string; conflicts: string[] };
+}
+
+export interface Run {
+  mode: DeliveryMode;
+  spec?: string;
+  specBlob?: string;
+  plan?: string;
+  planBlob?: string;
+  allowedRuleFiles: string[];
+  reviewPlan: boolean;
+  planReviewed: boolean;
+  autoMerge: boolean;
+  branch: string;
+  base: string;
+  start: string;
+  head: string;
+  rounds: Record<RoundKind, { heads: string[]; limit: number }>;
+  notes: string[];
+  ci: CiRecord | null;
+  review: Review | null;
+  done: boolean;
+  pr?: { url: string; number: number };
+  readyPending?: boolean;
+  landing?: Landing;
+  update?: { target: string; conflicts: string[] };
+  resolved?: string[];
+}
+
+export type Next =
+  | { step: "plan" }
+  | { step: "check-plan"; plan: string }
+  | { step: "review-plan"; plan: string }
+  | { step: "task" | "check-task"; task: number; title: string }
+  | { step: "fix-ci"; runId: number; attempt: number; blockers?: Finding[] }
+  | { step: "fix-review"; blockers: Finding[] }
+  | { step: "ask"; reason: string }
+  | { step: "resolve"; target: string; conflicts: string[] }
+  | { step: "held"; reason: string; blockers: Finding[] }
+  | { step: "review"; since?: string }
+  | { step: "check-fix" | "update" | "publish" | "ci" | "ready" | "land" | "done" };
+
+export interface PullRequestLike {
+  number: number;
+  url: string;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  baseRefName: string;
+  headRefOid: string;
+}
+
+export interface Status {
+  mode: DeliveryMode;
+  spec?: string;
+  plan?: string;
+  branch: string;
+  head: string;
+  dirty: boolean;
+  next: Next;
+  rounds: Run["rounds"];
+  notes: string[];
+  pr: PullRequestLike | null;
+  landing?: Landing;
+  resolved?: string[];
+  deferred?: Finding[];
+}
+
+const DIFFERS = /\bDiffers from the spec:/;
+const DECIDED = /^Decided (\d+):/;
+const RULE_FILES_LINE = /^\*\*Rule files changed(?::\*\*|\*\*:)/;
+
+export const BASE_LIMITS: Record<RoundKind, number> = { plan: 3, ci: 3, review: 2 };
+
+function recordPath(root: string): string {
+  return join(stateDirectory(root), "run.json");
+}
+
+function planAt(root: string, revision: string, path: string): Plan {
+  return parsePlan(git(root, "show", `${revision}:${path}`));
+}
+
+function changedPaths(root: string, base: string, paths: readonly string[]): string[] {
+  if (paths.length === 0) {
+    return [];
+  }
+  return git(root, "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--", ...paths)
+    .split("\0")
+    .filter(Boolean);
+}
+
+function normalizeDir(dir: string): string {
+  return posix.normalize(dir).replace(/\/+$/, "");
+}
+
+function checkArtifactPath(path: string, kind: "spec" | "plan", config: ServoConfig): void {
+  const dir = normalizeDir(kind === "spec" ? config.paths.specsDir : config.paths.plansDir);
+  requireCondition(
+    typeof path === "string" && path.length > 0 && !path.includes("\0") && !path.includes("\\"),
+    `Invalid ${kind} path: ${path}.`,
+  );
+  requireCondition(
+    !isAbsolute(path) && !path.startsWith("/"),
+    `Invalid ${kind} path: ${path} must be relative.`,
+  );
+  const segments = path.split("/");
+  requireCondition(
+    !segments.includes("..") && !segments.includes(".") && segments.every((segment) => segment.length > 0),
+    `Invalid ${kind} path: ${path} contains invalid path segments.`,
+  );
+  requireCondition(
+    path.startsWith(`${dir}/`) && path.endsWith(".md") && basename(path).length > 3,
+    `Invalid ${kind} path: ${path} must be a .md file under ${dir}.`,
+  );
+}
+
+function inferModeFromPath(path: string, config: ServoConfig): DeliveryMode | null {
+  const specsDir = normalizeDir(config.paths.specsDir);
+  const plansDir = normalizeDir(config.paths.plansDir);
+  if (path.startsWith(`${specsDir}/`)) {
+    return "full";
+  }
+  if (path.startsWith(`${plansDir}/`)) {
+    return "fast";
+  }
+  return null;
+}
+
+function assertRegularFile(
+  root: string,
+  path: string,
+  kind: "spec" | "plan",
+  allowMissing = false,
+): void {
+  const segments = path.split("/");
+  let current = root;
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i]!;
+    current = join(current, segment);
+    let stat: ReturnType<typeof lstatSync>;
+    try {
+      stat = lstatSync(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        if (allowMissing) {
+          return;
+        }
+        throw new Error(`There is no ${kind} at ${path}.`);
+      }
+      throw error;
+    }
+    const isLeaf = i === segments.length - 1;
+    const label = isLeaf ? path : segments.slice(0, i + 1).join("/");
+    requireCondition(!stat.isSymbolicLink(), `Invalid ${kind} path: ${label} is a symlink.`);
+    if (isLeaf) {
+      requireCondition(stat.isFile(), `Invalid ${kind} path: ${path} is not a regular file.`);
+    } else {
+      requireCondition(stat.isDirectory(), `Invalid ${kind} path: ${label} is not a directory.`);
+    }
+  }
+}
+
+function checkPlan({ tasks, stray }: Plan): void {
+  requireCondition(
+    tasks.length > 0 && stray === 0 && tasks.every((item) => item.marks.length > 0),
+    "Every box must sit under a numbered task, and every task needs a box.",
+  );
+  const duplicate = tasks.find(
+    (item, index) => tasks.findIndex((other) => other.number === item.number) !== index,
+  );
+  requireCondition(!duplicate, `Task ${duplicate?.number} appears twice.`);
+}
+
+function readCommittedFile(root: string, path: string, kind: "spec" | "plan"): string {
+  const segments = path.split("/");
+  for (let i = 0; i < segments.length; i += 1) {
+    const prefix = segments.slice(0, i + 1).join("/");
+    const isLeaf = i === segments.length - 1;
+    let entry: string;
+    try {
+      entry = git(root, "ls-tree", "HEAD", "--", prefix).trim();
+    } catch {
+      throw new Error(`The ${kind} isn't committed on this branch: ${path}.`);
+    }
+    requireCondition(entry.length > 0, `The ${kind} isn't committed on this branch: ${path}.`);
+    const mode = entry.split(/\s+/, 1)[0];
+    requireCondition(mode !== "120000", `Invalid ${kind} path: ${prefix} is a symlink.`);
+    if (isLeaf) {
+      requireCondition(
+        mode === "100644" || mode === "100755",
+        `Invalid ${kind} path: ${path} is not a regular file.`,
+      );
+    } else {
+      requireCondition(mode === "040000", `Invalid ${kind} path: ${prefix} is not a directory.`);
+    }
+  }
+  return git(root, "show", `HEAD:${path}`);
+}
+
+function readCommittedPlan(root: string, path: string): Plan {
+  return parsePlan(readCommittedFile(root, path, "plan"));
+}
+
+function checkSpecUnchanged(root: string, run: Run): void {
+  if (run.mode !== "full") {
+    return;
+  }
+  requireCondition(
+    Boolean(run.spec && run.specBlob),
+    "Full-mode run is missing its approved spec binding.",
+  );
+  readCommittedFile(root, run.spec!, "spec");
+  const currentBlob = git(root, "rev-parse", `HEAD:${run.spec}`).trim();
+  requireCondition(currentBlob === run.specBlob, "The spec changed since it was approved.");
+}
+
+function checkPlanRuleSubset(plan: Plan, allowedRuleFiles: readonly string[]): void {
+  const allowed = new Set(allowedRuleFiles);
+  const undeclared = plan.headers.ruleFiles.find((filePath) => !allowed.has(filePath));
+  requireCondition(
+    !undeclared,
+    `The plan declares a protected rule file absent from the approved spec: ${undeclared}.`,
+  );
+}
+
+function needsAcceptance(root: string, run: Run, defaultBranch: string): string | null {
+  if (run.mode === "full" && run.spec && run.specBlob) {
+    try {
+      readCommittedFile(root, run.spec, "spec");
+    } catch (error) {
+      return (error as Error).message;
+    }
+    const currentSpecBlob = git(root, "rev-parse", `HEAD:${run.spec}`).trim();
+    if (currentSpecBlob !== run.specBlob) {
+      return (
+        "The spec changed since it was approved:\n" +
+        git(root, "diff", run.specBlob, `HEAD:${run.spec}`)
+      );
+    }
+  }
+  if (run.plan && run.planBlob) {
+    try {
+      readCommittedFile(root, run.plan, "plan");
+    } catch (error) {
+      return (error as Error).message;
+    }
+    if (planAt(root, "HEAD", run.plan).body !== approvedPlan(root, run).body) {
+      return (
+        "The plan changed since it was approved:\n" +
+        git(root, "diff", run.planBlob, `HEAD:${run.plan}`)
+      );
+    }
+  }
+  if (
+    git(root, "rev-list", "--merges", `${run.head}..HEAD`) &&
+    !mergedMain(root, run, defaultBranch)
+  ) {
+    return "The branch has a merge commit this run hasn't accepted.";
+  }
+  return null;
+}
+
+function onlyDeclaresRules(root: string, since: string, planPath: string): boolean {
+  if (git(root, "rev-list", "--merges", `${since}..HEAD`)) {
+    return false;
+  }
+  if (git(root, "diff", "--name-only", "--no-renames", since, "HEAD") !== planPath) {
+    return false;
+  }
+  const rest = (revision: string) =>
+    git(root, "show", `${revision}:${planPath}`)
+      .split("\n")
+      .filter((line) => line.trim().length > 0 && !RULE_FILES_LINE.test(line))
+      .join("\n");
+  return rest(since) === rest("HEAD");
+}
+
+function resolvedMerges(root: string, from: string, defaultBranch: string): string[] {
+  return git(root, "rev-list", "--merges", `${from}..HEAD`, `^origin/${defaultBranch}`)
+    .split("\n")
+    .filter(Boolean)
+    .filter(
+      (merge) => ownMerge(root, `${merge}^1`, `${merge}^2`) !== git(root, "rev-parse", `${merge}^{tree}`),
+    );
+}
+
+function draftedPlanPath(root: string, run: Run, config: ServoConfig): string | null {
+  const workspace = phaseWorkspace(root);
+  const plansDir = normalizeDir(config.paths.plansDir);
+  if (workspace?.plan && workspace.plan.startsWith(`${plansDir}/`)) {
+    return workspace.plan;
+  }
+  const committed = git(
+    root,
+    "diff",
+    "--diff-filter=AM",
+    "--name-only",
+    "--no-renames",
+    "-z",
+    run.start,
+    "HEAD",
+    "--",
+    plansDir,
+  )
+    .split("\0")
+    .filter((entry) => entry.startsWith(`${plansDir}/`) && entry.endsWith(".md"));
+  return committed[0] ?? null;
+}
+
+/** Load the persisted delivery run for `root`, or `null` when no run file exists. */
+export function load(root: string): Run | null {
+  try {
+    return JSON.parse(readFileSync(recordPath(root), "utf8")) as Run;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+}
+
+/** Atomically persist `run` to `<gitDir>/servo-delivery/run.json` and return it. */
+export function save(root: string, run: Run): Run {
+  const path = recordPath(root);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(`${path}.tmp`, `${JSON.stringify(run, null, 2)}\n`, { flush: true });
+  renameSync(`${path}.tmp`, path);
+  return run;
+}
+
+/** Load the active unfinished delivery run for `root` on its matching branch. */
+export function loadActive(root: string): Run {
+  const run = load(root);
+  requireCondition(run !== null && !run.done, "No delivery run is in progress.");
+  requireCondition(branch(root) === run.branch, `The run belongs to branch ${run.branch}.`);
+  return run;
+}
+
+/** Append a structured command entry to `<gitDir>/servo-delivery/<slug>.jsonl`. */
+export function remember(
+  root: string,
+  command: string[],
+  meta?: { refused?: string; outcome?: unknown },
+): void {
+  const run = load(root);
+  if (!run) {
+    return;
+  }
+  const [name = ""] = command;
+  const refused = meta?.refused;
+  const outcome = meta?.outcome;
+  const result =
+    outcome !== undefined
+      ? { outcome }
+      : !refused && (name === "ci" || name === "review")
+        ? { [name]: run[name] }
+        : {};
+  const entry = {
+    at: new Date().toISOString(),
+    head: run.head,
+    command,
+    ...(refused !== undefined ? { refused } : {}),
+    ...result,
+  };
+  const slug = run.plan
+    ? basename(run.plan, ".md")
+    : run.spec
+      ? basename(run.spec, ".md")
+      : (phaseWorkspace(root)?.phase ?? "run");
+  const logPath = join(dirname(recordPath(root)), `${slug}.jsonl`);
+  mkdirSync(dirname(logPath), { recursive: true });
+  appendFileSync(logPath, `${JSON.stringify(entry)}\n`);
+}
+
+/** Parse and return the immutable approved plan blob recorded on `run`. */
+export function approvedPlan(root: string, run: Run): Plan {
+  requireCondition(Boolean(run.planBlob), "No plan blob has been bound to this run yet.");
+  return parsePlan(git(root, "cat-file", "blob", run.planBlob!));
+}
+
+/** Verify no forbidden delivery files or undeclared protected rule files changed between `base` and `HEAD`. */
+export function checkFiles(
+  root: string,
+  base: string,
+  allowedRuleFiles: readonly string[],
+  config: ServoConfig,
+): void {
+  const [delivery] = changedPaths(root, base, config.paths.forbiddenDelivery);
+  requireCondition(!delivery, `The branch changes a forbidden delivery file: ${delivery}.`);
+  const declared = new Set(allowedRuleFiles);
+  const rule = changedPaths(root, base, config.paths.protectedRules).find(
+    (filePath) => !declared.has(filePath),
+  );
+  requireCondition(
+    !rule,
+    `The branch changes a protected rule file that is not declared: ${rule}.`,
+  );
+}
+
+/** Validate a draft plan in the checkout and execute configured `prePlanCheck` hooks. */
+export function draftPlan(
+  root: string,
+  path: string,
+): { tasks: { number: number; title: string; boxes: number }[]; headers: DocumentHeaders; warnings: string[] } {
+  const config = loadConfig(root);
+  checkArtifactPath(path, "plan", config);
+  assertRegularFile(root, path, "plan");
+  const plan = parsePlan(readFileSync(join(root, path), "utf8"));
+  checkPlan(plan);
+  const started = plan.tasks.find((item) => item.marks.includes(true));
+  requireCondition(!started, `Task ${started?.number} has boxes already ticked.`);
+
+  const warnings: string[] = [];
+  if (config.hooks.prePlanCheck.length > 0) {
+    const summary = runHooks(root, config.hooks.prePlanCheck, {
+      root,
+      branch: branch(root),
+      head: head(root),
+      target: path,
+    });
+    if (summary.failures.length > 0 || summary.conflicts.length > 0) {
+      const details = [
+        ...summary.conflicts.map((item) => `conflict: ${item}`),
+        ...summary.failures.map((item) => item.reason),
+      ]
+        .join("; ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(/\.+$/, "");
+      throw new Error(`Pre-plan check hook failed: ${details}.`);
+    }
+    warnings.push(...summary.warnings);
+  }
+
+  return {
+    tasks: plan.tasks.map(({ number, title, marks }) => ({
+      number,
+      title,
+      boxes: marks.length,
+    })),
+    headers: plan.headers,
+    warnings,
+  };
+}
+
+/** Bind a committed plan to the active phase workspace and/or active full-mode run after verification. */
+export function registerPhasePlan(root: string, path: string, checkedCommit: string): Run | null {
+  const config = loadConfig(root);
+  checkArtifactPath(path, "plan", config);
+  const trimmedChecked = typeof checkedCommit === "string" ? checkedCommit.trim() : "";
+  requireCondition(
+    trimmedChecked.length > 0 && !trimmedChecked.startsWith("-"),
+    "A valid checked commit SHA is required.",
+  );
+  let verifiedCommit: string;
+  try {
+    verifiedCommit = git(
+      root,
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      `${trimmedChecked}^{commit}`,
+    ).trim();
+  } catch {
+    throw new Error(`Invalid checked commit: ${trimmedChecked}.`);
+  }
+  requireCondition(
+    isAncestor(root, verifiedCommit, "HEAD"),
+    `Checked commit ${verifiedCommit} is not an ancestor of HEAD.`,
+  );
+
+  const workspace = phaseWorkspace(root);
+  const current = load(root);
+  const activeRun = current && !current.done ? current : null;
+  requireCondition(
+    workspace !== null || activeRun !== null,
+    "Open a registered phase workspace before binding a plan.",
+  );
+  if (activeRun) {
+    requireCondition(branch(root) === activeRun.branch, `The run belongs to branch ${activeRun.branch}.`);
+    requireCondition(
+      activeRun.mode === "full",
+      "Cannot rebind a plan during a fast-track delivery run.",
+    );
+    requireCondition(
+      !activeRun.plan || activeRun.plan === path,
+      "The delivery already belongs to another plan.",
+    );
+    requireCondition(
+      isAncestor(root, activeRun.head, "HEAD"),
+      "The branch history was rewritten during the run.",
+    );
+    checkSpecUnchanged(root, activeRun);
+  } else if (current) {
+    requireCondition(
+      !current.plan || current.plan === path,
+      "The delivery already belongs to another plan.",
+    );
+  }
+
+  assertRegularFile(root, path, "plan", true);
+  const plan = readCommittedPlan(root, path);
+  checkPlan(plan);
+  if (activeRun) {
+    const started = plan.tasks.find((item) => item.marks.includes(true));
+    requireCondition(!started, `Task ${started?.number} has boxes already ticked.`);
+    if (activeRun.mode === "full") {
+      checkPlanRuleSubset(plan, activeRun.allowedRuleFiles);
+    }
+    checkFiles(root, activeRun.base, activeRun.allowedRuleFiles, config);
+  }
+
+  const base = git(root, "merge-base", `origin/${config.defaultBranch}`, "HEAD");
+  requireCondition(
+    current?.plan === path ||
+      Boolean(git(root, "diff", "--diff-filter=AM", "--name-only", base, "HEAD", "--", path)),
+    "The plan must be added or edited on this phase branch.",
+  );
+
+  const watched = [path, config.paths.specsDir, ...config.paths.protectedRules];
+  const [edited] = git(
+    root,
+    "diff",
+    "--name-only",
+    "--no-renames",
+    "-z",
+    verifiedCommit,
+    "HEAD",
+    "--",
+    ...watched,
+  )
+    .split("\0")
+    .filter(Boolean);
+  requireCondition(
+    !edited,
+    `${edited} changed after the plan check at ${verifiedCommit}; run a plan check on the current commit first.`,
+  );
+
+  if (workspace !== null) {
+    bindWorkspacePlan(root, path);
+  }
+
+  if (activeRun) {
+    const planBlob = git(root, "rev-parse", `HEAD:${path}`).trim();
+    const planChanged = activeRun.planBlob !== planBlob;
+    return save(root, {
+      ...activeRun,
+      plan: path,
+      planBlob,
+      planReviewed: activeRun.reviewPlan
+        ? (planChanged ? false : activeRun.planReviewed)
+        : true,
+      head: head(root),
+    });
+  }
+
+  return null;
+}
+
+/** Confirm a spec or plan artifact is valid, non-symlinked, committed, and owned by the current workspace. */
+export function validateWorkspaceArtifact(
+  root: string,
+  path: string,
+  kind: "spec" | "plan",
+): void {
+  const config = loadConfig(root);
+  checkArtifactPath(path, kind, config);
+  const local = phaseWorkspace(root);
+  if (local) {
+    requireCondition(branch(root) === local.branch, `The phase's delivery branch is ${local.branch}.`);
+  }
+  const localBound = kind === "spec" ? local?.spec : local?.plan;
+  const run = load(root);
+  const runBound = kind === "spec" ? run?.spec : run?.plan;
+  if (localBound === path || (local && !localBound && runBound === path)) {
+    assertRegularFile(root, path, kind, true);
+    readCommittedFile(root, path, kind);
+    return;
+  }
+  const owners = workspaceRoots(root).filter((other) => {
+    if (other === root || !existsSync(other)) {
+      return false;
+    }
+    const candidate = phaseWorkspace(other);
+    if (!candidate || branch(other) !== candidate.branch) {
+      return false;
+    }
+    const candidateBound = kind === "spec" ? candidate.spec : candidate.plan;
+    if (candidateBound) {
+      return candidateBound === path;
+    }
+    const otherRun = load(other);
+    const otherRunBound = kind === "spec" ? otherRun?.spec : otherRun?.plan;
+    if (otherRunBound === path) {
+      return true;
+    }
+    if (!existsSync(join(other, path))) {
+      return false;
+    }
+    const base = git(other, "merge-base", `origin/${config.defaultBranch}`, "HEAD");
+    return Boolean(git(other, "diff", "--diff-filter=A", "--name-only", base, "HEAD", "--", path));
+  });
+  requireCondition(
+    owners.length === 0,
+    `Open this ${kind} in its phase workspace: ${owners.join(", ")}.`,
+  );
+  if (local) {
+    throw new Error(
+      `This workspace is registered for ${localBound ?? `no ${kind} yet`}; finish the ${kind} handoff first.`,
+    );
+  }
+  assertRegularFile(root, path, kind, true);
+  readCommittedFile(root, path, kind);
+}
+
+/** Start or resume a delivery run in `full` (spec-bound) or `fast` (plan-bound) mode. */
+export function start(root: string, artifactPath?: string, options?: { accept?: boolean }): Run {
+  const accept = options?.accept ?? false;
+  const config = loadConfig(root);
+  const defaultBranch = config.defaultBranch;
+  const defaultRef = `origin/${defaultBranch}`;
+  const current = load(root);
+  const workBranch = branch(root);
+  const workspace = phaseWorkspace(root);
+
+  const effectivePath =
+    artifactPath ??
+    (current
+      ? current.mode === "full"
+        ? current.spec
+        : current.plan
+      : workspace
+        ? workspace.mode === "full"
+          ? (workspace.spec ?? workspace.plan)
+          : (workspace.plan ?? workspace.spec)
+        : undefined);
+
+  if (
+    current?.done &&
+    current.branch === workBranch &&
+    (artifactPath === undefined || current.plan === artifactPath || current.spec === artifactPath)
+  ) {
+    if (current.mode === "full" && current.spec && current.specBlob) {
+      checkSpecUnchanged(root, current);
+    }
+    if (current.plan && current.planBlob) {
+      requireCondition(
+        planAt(root, "HEAD", current.plan).body === approvedPlan(root, current).body,
+        "The completed delivery's approved plan has changed.",
+      );
+    }
+    return current;
+  }
+
+  if (current && !current.done) {
+    const matchesArtifact =
+      artifactPath === undefined ||
+      artifactPath === current.spec ||
+      artifactPath === current.plan;
+    requireCondition(
+      current.branch === workBranch && matchesArtifact,
+      `A run is unfinished for ${current.spec ?? current.plan ?? "this branch"} on branch ${current.branch}.`,
+    );
+    if (!accept) {
+      const reason = needsAcceptance(root, current, defaultBranch);
+      if (reason) {
+        throw new Error(reason);
+      }
+      if (!mergedMain(root, current, defaultBranch)) {
+        checkFiles(root, current.base, current.allowedRuleFiles, config);
+      }
+      return current;
+    }
+  }
+
+  requireCondition(
+    workBranch.length > 0 && workBranch !== "HEAD" && workBranch !== defaultBranch,
+    "Switch to the delivery branch first.",
+  );
+  requireCondition(
+    typeof effectivePath === "string" && effectivePath.length > 0,
+    "Specify a spec or plan path to start a delivery run.",
+  );
+  requireCondition(isClean(root), "The checkout has uncommitted changes.");
+
+  if (current && !current.done) {
+    fetchMain(root, defaultBranch);
+    const base = git(root, "merge-base", defaultRef, "HEAD");
+    const targetPath = current.mode === "full" ? current.spec! : current.plan!;
+    const kind = current.mode === "full" ? "spec" : "plan";
+    checkArtifactPath(targetPath, kind, config);
+    assertRegularFile(root, targetPath, kind, true);
+    readCommittedFile(root, targetPath, kind);
+    assertRegularFile(root, targetPath, kind);
+
+    const targetBlob = git(root, "rev-parse", `HEAD:${targetPath}`).trim();
+    const approval = requireApproval(root, workBranch, targetPath, targetBlob, current.mode);
+
+    let nextPlan = current.plan;
+    let nextPlanBlob = current.planBlob;
+    let nextPlanReviewed = current.planReviewed;
+
+    if (current.mode === "full") {
+      if (current.plan) {
+        checkArtifactPath(current.plan, "plan", config);
+        assertRegularFile(root, current.plan, "plan", true);
+        const plan = readCommittedPlan(root, current.plan);
+        assertRegularFile(root, current.plan, "plan");
+        checkPlan(plan);
+        checkPlanRuleSubset(plan, approval.allowedRuleFiles);
+        nextPlan = current.plan;
+        nextPlanBlob = git(root, "rev-parse", `HEAD:${current.plan}`).trim();
+        if (current.reviewPlan || approval.reviewPlan) {
+          nextPlanReviewed = true;
+        }
+      }
+    } else {
+      const plan = parsePlan(readCommittedFile(root, current.plan!, "plan"));
+      checkPlan(plan);
+      nextPlan = current.plan;
+      nextPlanBlob = targetBlob;
+      nextPlanReviewed = true;
+    }
+
+    checkFiles(root, base, approval.allowedRuleFiles, config);
+
+    const unchangedHead = head(root) === current.head;
+    const review =
+      current.landing ||
+      unchangedHead ||
+      (current.plan && onlyDeclaresRules(root, current.head, current.plan))
+        ? current.review
+        : current.review
+          ? { ...current.review, head: "" }
+          : null;
+
+    const { update: _update, landing: before, ...rest } = current;
+    const settled = resolvedMerges(root, current.head, defaultBranch);
+    const landing =
+      before && settled.length > 0
+        ? { ...before, resolving: undefined, hold: before.hold ?? "conflict resolved by an agent" }
+        : before;
+
+    return save(root, {
+      ...rest,
+      base,
+      ...(current.mode === "full" ? { specBlob: targetBlob } : {}),
+      ...(nextPlan ? { plan: nextPlan } : {}),
+      ...(nextPlanBlob ? { planBlob: nextPlanBlob } : {}),
+      allowedRuleFiles: [...approval.allowedRuleFiles],
+      reviewPlan: approval.reviewPlan,
+      planReviewed: nextPlanReviewed,
+      autoMerge: approval.autoMerge,
+      head: head(root),
+      review,
+      ...(landing ? { landing } : {}),
+      ...(settled.length > 0 ? { resolved: [...(current.resolved ?? []), ...settled] } : {}),
+    });
+  }
+
+  const inferredMode = inferModeFromPath(effectivePath, config);
+  if (inferredMode === null) {
+    const fallbackKind = workspace?.mode === "fast" ? "plan" : "spec";
+    checkArtifactPath(effectivePath, fallbackKind, config);
+    throw new Error(
+      `Invalid artifact path: ${effectivePath} must be under ${normalizeDir(config.paths.specsDir)} or ${normalizeDir(config.paths.plansDir)}.`,
+    );
+  }
+
+  const kind = inferredMode === "full" ? "spec" : "plan";
+  checkArtifactPath(effectivePath, kind, config);
+  assertRegularFile(root, effectivePath, kind, true);
+  const content = readCommittedFile(root, effectivePath, kind);
+  assertRegularFile(root, effectivePath, kind);
+
+  if (inferredMode === "full") {
+    parseSpec(content);
+  } else {
+    const plan = parsePlan(content);
+    checkPlan(plan);
+    requireCondition(
+      plan.tasks.some((item) => item.marks.includes(false)),
+      "The plan has nothing left to do.",
+    );
+  }
+
+  fetchMain(root, defaultBranch);
+  const artifactBlob = git(root, "rev-parse", `HEAD:${effectivePath}`).trim();
+  const approval = requireApproval(root, workBranch, effectivePath, artifactBlob, inferredMode);
+  const base = git(root, "rev-parse", defaultRef);
+  requireCondition(
+    isAncestor(root, base, "HEAD"),
+    `The branch doesn't contain the current origin/${defaultBranch}.`,
+  );
+  const resolved = accept ? [] : resolvedMerges(root, base, defaultBranch);
+  requireCondition(
+    resolved.length === 0,
+    `Someone resolved a conflict with ${defaultBranch} before this run; inspect ${resolved.map((merge) => `git show --remerge-diff ${merge}`).join(", ")} first.`,
+  );
+  checkFiles(root, base, approval.allowedRuleFiles, config);
+
+  const rounds: Run["rounds"] = {
+    plan: { heads: [], limit: BASE_LIMITS.plan },
+    ci: { heads: [], limit: BASE_LIMITS.ci },
+    review: { heads: [], limit: BASE_LIMITS.review },
+  };
+
+  if (inferredMode === "full") {
+    return save(root, {
+      mode: "full",
+      spec: effectivePath,
+      specBlob: artifactBlob,
+      allowedRuleFiles: [...approval.allowedRuleFiles],
+      reviewPlan: approval.reviewPlan,
+      planReviewed: false,
+      autoMerge: approval.autoMerge,
+      branch: workBranch,
+      base,
+      start: head(root),
+      head: head(root),
+      rounds,
+      notes: [],
+      ci: null,
+      review: null,
+      done: false,
+    });
+  }
+
+  return save(root, {
+    mode: "fast",
+    plan: effectivePath,
+    planBlob: artifactBlob,
+    allowedRuleFiles: [...approval.allowedRuleFiles],
+    reviewPlan: false,
+    planReviewed: true,
+    autoMerge: approval.autoMerge,
+    branch: workBranch,
+    base,
+    start: head(root),
+    head: head(root),
+    rounds,
+    notes: [],
+    ci: null,
+    review: null,
+    done: false,
+  });
+}
+
+function acceptCommits(root: string, run: Run, number: number | null): Run {
+  const config = loadConfig(root);
+  requireCondition(isClean(root), "The checkout has uncommitted changes.");
+  requireCondition(
+    isAncestor(root, run.head, "HEAD"),
+    "The branch history was rewritten during the run.",
+  );
+  requireCondition(head(root) !== run.head, "There are no new commits.");
+  requireCondition(
+    !git(root, "rev-list", "--merges", `${run.head}..HEAD`),
+    "The new commits include a merge.",
+  );
+  checkSpecUnchanged(root, run);
+  requireCondition(Boolean(run.plan && run.planBlob), "No plan has been bound to this run yet.");
+  requireCondition(
+    !(run.reviewPlan && !run.planReviewed),
+    "The bound plan is waiting for human review; run start --accept after reviewing it.",
+  );
+
+  const before = planAt(root, run.head, run.plan!);
+  const after = readCommittedPlan(root, run.plan!);
+  requireCondition(
+    after.body === approvedPlan(root, run).body,
+    "The plan changed since it was approved.",
+  );
+  checkFiles(root, run.base, run.allowedRuleFiles, config);
+  after.tasks.forEach((taskItem, i) => {
+    if (taskItem.number === number) {
+      requireCondition(taskItem.marks.every(Boolean), `Task ${number} has unticked boxes.`);
+    } else {
+      requireCondition(
+        taskItem.marks.every((mark, j) => mark === before.tasks[i]?.marks[j]),
+        `The commits changed other boxes, in Task ${taskItem.number}.`,
+      );
+    }
+  });
+  return save(root, { ...run, head: head(root) });
+}
+
+/** Accept linear commits completing `number`, verifying all of its boxes and no others changed. */
+export function task(root: string, number: number): Run {
+  const run = loadActive(root);
+  checkSpecUnchanged(root, run);
+  requireCondition(Boolean(run.plan && run.planBlob), "No plan has been bound to this run yet.");
+  requireCondition(
+    !(run.reviewPlan && !run.planReviewed),
+    "The bound plan is waiting for human review; run start --accept after reviewing it.",
+  );
+  const next = pendingTask(root, run);
+  requireCondition(next !== null, "Every task is already finished.");
+  requireCondition(next.number === number, `Task ${next.number} is next.`);
+  return acceptCommits(root, run, number);
+}
+
+/** Accept linear fix commits after all tasks are complete, marking landing runs held for review. */
+export function fix(root: string): Run {
+  const run = loadActive(root);
+  checkSpecUnchanged(root, run);
+  requireCondition(Boolean(run.plan && run.planBlob), "No plan has been bound to this run yet.");
+  requireCondition(
+    !(run.reviewPlan && !run.planReviewed),
+    "The bound plan is waiting for human review; run start --accept after reviewing it.",
+  );
+  const next = pendingTask(root, run);
+  requireCondition(next === null, `Task ${next?.number} is next.`);
+  const accepted = acceptCommits(root, run, null);
+  const { landing } = run;
+  if (!landing) {
+    return accepted;
+  }
+  const kind = run.ci?.head === run.head && run.ci.result === "failed" ? "ci" : "review";
+  const defaultBranch = loadConfig(root).defaultBranch;
+  return save(root, {
+    ...accepted,
+    landing: {
+      ...landing,
+      hold: landing.hold ?? `fixed after merging ${defaultBranch}`,
+      fixed: [...landing.fixed, kind],
+    },
+  });
+}
+
+/** Record a delivery note, enforcing spec-difference matching and `Breaks: none` deferral rules. */
+export function note(root: string, text: string): Run {
+  const trimmed = text.trim();
+  requireCondition(trimmed.length > 0, "The note is empty.");
+  requireCondition(!trimmed.startsWith("--"), `A note can't be an option: ${trimmed} starts with --.`);
+  const run = loadActive(root);
+  const decided = DECIDED.exec(trimmed)?.[1];
+  requireCondition(
+    !decided || openDifferences(run).includes(Number(decided)),
+    `Note ${decided} has no open difference from the spec.`,
+  );
+  requireCondition(
+    !/^Decided \d+:\s*deferred\b/i.test(trimmed) ||
+      /\bBreaks: none\.?$/.test(run.notes[Number(decided) - 1] ?? ""),
+    `Note ${decided} doesn't end with "Breaks: none", so a human decides it.`,
+  );
+  return save(root, { ...run, notes: [...run.notes, trimmed] });
+}
+
+/** Consume a bounded plan (3), CI (3), or review (2 + single extra) round for the current `HEAD` commit. */
+export function round(root: string, kind: RoundKind, options?: { extra?: boolean }): Run {
+  const extra = options?.extra ?? false;
+  requireCondition(
+    kind === "plan" || kind === "ci" || kind === "review",
+    "A round must be plan, ci, or review.",
+  );
+  const run = loadActive(root);
+  const { heads, limit } = run.rounds[kind];
+  const currentHead = head(root);
+  if (heads.includes(currentHead)) {
+    return run;
+  }
+  let allowed = limit;
+  if (extra) {
+    requireCondition(kind === "review", "Extra rounds are only allowed for review.");
+    requireCondition(
+      limit === BASE_LIMITS.review,
+      "The extra review round has already been used.",
+    );
+    requireCondition(
+      heads.length >= limit,
+      "Base review rounds must be exhausted before granting an extra round.",
+    );
+    allowed = BASE_LIMITS.review + 1;
+  }
+  requireCondition(heads.length < allowed, `No ${kind} rounds left (${limit} used).`);
+  const rounds = { ...run.rounds, [kind]: { heads: [...heads, currentHead], limit: allowed } };
+  return save(root, { ...run, rounds });
+}
+
+/** Return 1-based note numbers naming unresolved `Differs from the spec:` entries. */
+export function openDifferences(run: Run): number[] {
+  const decided = run.notes.map((entry) => Number(DECIDED.exec(entry)?.[1]));
+  return run.notes.flatMap((entry, index) =>
+    DIFFERS.test(entry) && !DECIDED.test(entry) && !decided.includes(index + 1) ? [index + 1] : [],
+  );
+}
+
+/** Return unwaived, undeferred blocker findings from `review`. */
+export function openBlockers(review: Review): Finding[] {
+  return review.findings.filter(
+    (finding) => finding.severity === "blocker" && !finding.waived && !finding.deferred,
+  );
+}
+
+/** Return open blockers when `run.review` matches `run.head`, otherwise an empty array. */
+export function knownBlockers(run: Run): Finding[] {
+  return run.review?.head === run.head ? openBlockers(run.review) : [];
+}
+
+/** Return the first task with unticked boxes at `run.head`, or `null` when all tasks are done or no plan is bound. */
+export function pendingTask(root: string, run: Run): { number: number; title: string } | null {
+  if (!run.plan) {
+    return null;
+  }
+  const next = planAt(root, run.head, run.plan).tasks.find(({ marks }) => marks.includes(false));
+  return next ? { number: next.number, title: next.title } : null;
+}
+
+/** Return the `origin/<defaultBranch>` commit merged onto `run.head` by `HEAD`, or `null`. */
+export function mergedMain(root: string, run: Run, defaultBranch?: string): string | null {
+  const targetBranch = defaultBranch ?? loadConfig(root).defaultBranch;
+  const [ours, theirs, ...more] = git(root, "rev-list", "--parents", "-1", "HEAD").split(" ").slice(1);
+  return ours === run.head &&
+    theirs &&
+    more.length === 0 &&
+    isAncestor(root, theirs, `origin/${targetBranch}`)
+    ? theirs
+    : null;
+}
+
+function nextAfterTasks(
+  root: string,
+  run: Run,
+  pr: PullRequestLike | null,
+  revision: string,
+  defaultBranch: string,
+): Next {
+  if (!pr && run.pr) {
+    return { step: "ask", reason: `The delivery's PR could not be found: ${run.pr.url}.` };
+  }
+  if (pr && pr.baseRefName !== defaultBranch) {
+    return { step: "ask", reason: `PR ${pr.url} doesn't target ${defaultBranch}.` };
+  }
+  if (pr?.state === "MERGED" && run.landing) {
+    return { step: "land" };
+  }
+  if (pr && pr.state !== "OPEN") {
+    return { step: "ask", reason: `PR ${pr.url} was ${pr.state.toLowerCase()} during the run.` };
+  }
+  if (pr && !run.pr && !isAncestor(root, run.start, pr.headRefOid)) {
+    return {
+      step: "ask",
+      reason: `The open PR does not contain this delivery's starting commit: ${pr.url}.`,
+    };
+  }
+  const { landing } = run;
+  if (landing?.resolving) {
+    return { step: "resolve", ...landing.resolving };
+  }
+  if (pr?.headRefOid !== revision) {
+    return { step: "publish" };
+  }
+  const open = openDifferences(run);
+  const undecided: Next | null =
+    open.length > 0
+      ? {
+          step: "ask",
+          reason:
+            "These differences from the spec still need a decision:\n" +
+            open.map((num) => `${num}: ${run.notes[num - 1]}`).join("\n"),
+        }
+      : null;
+  if (undecided && !landing) {
+    return undecided;
+  }
+  if (run.ci?.head !== revision) {
+    return { step: "ci" };
+  }
+  if (run.ci.result === "failed") {
+    if (landing?.fixed.includes("ci")) {
+      return { step: "ask", reason: "CI failed again after a fix made while landing." };
+    }
+    const blockers = landing ? [] : knownBlockers(run);
+    return {
+      step: "fix-ci",
+      runId: run.ci.runId,
+      attempt: run.ci.attempt,
+      ...(blockers.length > 0 ? { blockers } : {}),
+    };
+  }
+  if (undecided) {
+    return undecided;
+  }
+  if (landing) {
+    if (!landing.hold) {
+      if (!run.autoMerge && landing.reviewed === revision) {
+        return { step: "held", reason: "approval did not grant auto-merge", blockers: [] };
+      }
+      return landing.reviewed === revision
+        ? { step: "land" }
+        : { step: "ask", reason: "The branch has changes no reviewer has read." };
+    }
+    if (landing.reviewed !== revision) {
+      return { step: "review" };
+    }
+    const blockers = run.review ? openBlockers(run.review) : [];
+    if (blockers.length > 0 && !landing.fixed.includes("review")) {
+      return { step: "fix-review", blockers };
+    }
+    return { step: "held", reason: landing.hold, blockers };
+  }
+  if (run.review?.head !== revision) {
+    return { step: "review", ...(run.review?.head ? { since: run.review.head } : {}) };
+  }
+  const blockers = openBlockers(run.review);
+  return blockers.length > 0 ? { step: "fix-review", blockers } : { step: "ready" };
+}
+
+/** Compute the deterministic next delivery step for `root`, using `findPrFn` for PR state when provided. */
+export function status(
+  root: string,
+  findPrFn?: (root: string, run: Run) => PullRequestLike | null,
+): Status | null {
+  const run = load(root);
+  if (!run) {
+    return null;
+  }
+  const lookupPr = findPrFn ?? (() => null);
+  const config = loadConfig(root);
+  const deferred = run.review?.findings.filter((finding) => finding.deferred) ?? [];
+  const report = (next: Next, pr: PullRequestLike | null = null): Status => ({
+    mode: run.mode,
+    ...(run.spec ? { spec: run.spec } : {}),
+    ...(run.plan ? { plan: run.plan } : {}),
+    branch: run.branch,
+    head: run.head,
+    dirty: !isClean(root),
+    next,
+    rounds: run.rounds,
+    notes: run.notes,
+    pr,
+    ...(run.landing ? { landing: run.landing } : {}),
+    ...(run.resolved ? { resolved: run.resolved } : {}),
+    ...(deferred.length > 0 ? { deferred } : {}),
+  });
+  if (run.done) {
+    return report({ step: "done" }, run.pr ? lookupPr(root, run) : null);
+  }
+  loadActive(root);
+  const reason = needsAcceptance(root, run, config.defaultBranch);
+  if (reason) {
+    return report({ step: "ask", reason });
+  }
+  if (!run.landing && mergedMain(root, run, config.defaultBranch)) {
+    return report({ step: "update" });
+  }
+  if (run.mode === "full" && !run.planBlob) {
+    const drafted = draftedPlanPath(root, run, config);
+    return report(drafted ? { step: "check-plan", plan: drafted } : { step: "plan" });
+  }
+  if (run.reviewPlan && !run.planReviewed) {
+    return report({ step: "review-plan", plan: run.plan! });
+  }
+  const pending = pendingTask(root, run);
+  const revision = head(root);
+  if (!run.landing && run.update && revision === run.head) {
+    return report({ step: "resolve", ...run.update });
+  }
+  if (revision !== run.head) {
+    if (run.landing && mergedMain(root, run, config.defaultBranch)) {
+      return report({ step: "land" });
+    }
+    return report(
+      pending
+        ? { step: "check-task", task: pending.number, title: pending.title }
+        : { step: "check-fix" },
+    );
+  }
+  if (pending) {
+    return report({ step: "task", task: pending.number, title: pending.title });
+  }
+  const pr = lookupPr(root, run);
+  return report(nextAfterTasks(root, run, pr, revision, config.defaultBranch), pr);
+}
