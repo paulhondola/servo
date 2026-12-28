@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 
@@ -295,16 +295,28 @@ function validateArtifactForCommand(
   const expectedPrefix = normalizeDirPrefix(
     kind === "spec" ? config.paths.specsDir : config.paths.plansDir,
   );
-  const normalized = artifactPath.replace(/\\/g, "/");
   requireCondition(
-    !normalized.startsWith("/") &&
-      !normalized.split("/").includes("..") &&
-      normalized.endsWith(".md") &&
-      normalized.startsWith(expectedPrefix),
-    `Invalid ${kind} path "${artifactPath}"; expected a markdown file under ${expectedPrefix}.`,
+    artifactPath.length > 0 && !artifactPath.includes("\0") && !artifactPath.includes("\\"),
+    `Invalid ${kind} path: ${artifactPath}.`,
+  );
+  requireCondition(
+    !isAbsolute(artifactPath) && !artifactPath.startsWith("/"),
+    `Invalid ${kind} path: ${artifactPath} must be relative.`,
+  );
+  const segments = artifactPath.split("/");
+  requireCondition(
+    !segments.includes("..") &&
+      !segments.includes(".") &&
+      segments.every((segment) => segment.length > 0),
+    `Invalid ${kind} path: ${artifactPath} contains invalid path segments.`,
+  );
+  requireCondition(
+    artifactPath.startsWith(expectedPrefix) &&
+      artifactPath.endsWith(".md") &&
+      basename(artifactPath).length > 3,
+    `Invalid ${kind} path: ${artifactPath} must be a .md file under ${expectedPrefix.replace(/\/$/, "")}.`,
   );
   requireCondition(branch(root) === local.branch, `The phase's delivery branch is ${local.branch}.`);
-  const segments = normalized.split("/");
   for (let i = 1; i <= segments.length; i += 1) {
     const prefix = segments.slice(0, i).join("/");
     const treeEntry = git(root, "ls-tree", "HEAD", "--", prefix).trim();
@@ -591,7 +603,7 @@ async function main(): Promise<void> {
       }
       if (sub === "bind" && args.length === 2) {
         const [planPath, checkedSha] = args;
-        withClaim(root, token, () => registerPhasePlan(root, planPath!, checkedSha!));
+        runGuarded(root, token, argv, () => registerPhasePlan(root, planPath!, checkedSha!));
         printJson({ ok: true, plan: planPath, checked: checkedSha });
         return;
       }

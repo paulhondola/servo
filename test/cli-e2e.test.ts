@@ -826,4 +826,95 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
       .filter((args) => args[0] === "pr" && args[1] === "merge");
     expect(mergeCalls).toEqual([]);
   });
+
+  test("greenflag rejects malformed artifact paths and plan bind logs refusals and successes to JSONL", () => {
+    const stateHome = process.env.SERVO_STATE_HOME!;
+    const { root } = createRepoWithOrigin();
+    const fakeGh = installFakeGh({ pr: null, runs: [], mergeSetsMerged: true });
+
+    const wtRoot = join(makeTempDir("servo-e2e-guard-"), "guard-phase");
+    git(root, "worktree", "add", "--no-track", "-b", "feat/guard-phase", wtRoot, "origin/main");
+    parseJsonStdout(runCli(wtRoot, ["workspace", "register"], { stateHome, fakeBin: fakeGh.fakeBin }));
+
+    const specPath = "docs/specs/guard-phase.md";
+    commitFile(wtRoot, specPath, makeSpec(), "add spec");
+
+    for (const badPath of [
+      "docs/specs//guard-phase.md",
+      "docs/specs/.md",
+      "docs/specs/./guard-phase.md",
+      "docs\\specs\\guard-phase.md",
+    ]) {
+      const res = runCli(wtRoot, ["greenflag", badPath, "--chat"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+      });
+      expect(res.status).toBe(1);
+      expect(res.stderr).toMatch(/Invalid spec path/i);
+    }
+
+    // Confirm phase.json was never bound to any malformed path.
+    const wsAfterBadPaths = parseJsonStdout<{ spec?: string }>(
+      runCli(wtRoot, ["workspace", "current"], { stateHome, fakeBin: fakeGh.fakeBin }),
+    );
+    expect(wsAfterBadPaths.spec).toBeUndefined();
+
+    // Grant approval and start a full-mode run so plan bind logs into <slug>.jsonl.
+    recordApproval({
+      root: wtRoot,
+      artifactPath: specPath,
+      mode: "full",
+      autoMerge: true,
+      source: "tty",
+      isTty: true,
+    });
+    const claim = parseJsonStdout<{ token: string }>(
+      runCli(wtRoot, ["claim", "acquire", "deliver", "s1"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+      }),
+    );
+    parseJsonStdout(
+      runCli(wtRoot, ["start", specPath], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+      }),
+    );
+
+    const planPath = "docs/plans/guard-phase.md";
+    const firstPlanSha = commitFile(wtRoot, planPath, makePlan(false), "add plan v1");
+    commitFile(wtRoot, planPath, `${makePlan(false)}\nExtra note.\n`, "edit plan after check");
+
+    const refusedBind = runCli(wtRoot, ["plan", "bind", planPath, firstPlanSha], {
+      stateHome,
+      fakeBin: fakeGh.fakeBin,
+      claim: claim.token,
+    });
+    expect(refusedBind.status).toBe(1);
+
+    const latestPlanSha = head(wtRoot);
+    parseJsonStdout(
+      runCli(wtRoot, ["plan", "bind", planPath, latestPlanSha], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+      }),
+    );
+
+    const wtGitDir = git(wtRoot, "rev-parse", "--absolute-git-dir").trim();
+    const logPath = join(wtGitDir, "servo-delivery", "guard-phase.jsonl");
+    expect(existsSync(logPath)).toBe(true);
+    const entries = readFileSync(logPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { command: string[]; refused?: string });
+
+    const bindEntries = entries.filter(
+      (entry) => entry.command[0] === "plan" && entry.command[1] === "bind",
+    );
+    expect(bindEntries).toHaveLength(2);
+    expect(bindEntries[0]?.refused).toMatch(/changed after the plan check/i);
+    expect(bindEntries[1]?.refused).toBeUndefined();
+  });
 });
