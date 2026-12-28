@@ -1,0 +1,965 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+import { git, head } from "../src/adapters/git.ts";
+import { recordApproval, revokeApproval } from "../src/core/approvals.ts";
+import { CORE_REVIEWERS } from "../src/core/config.ts";
+import { land, update } from "../src/core/land.ts";
+import { review } from "../src/core/review.ts";
+import {
+  fix,
+  load,
+  registerPhasePlan,
+  save,
+  start,
+  status,
+  task,
+  type Review,
+} from "../src/core/run.ts";
+
+let tempRoots: string[] = [];
+let savedPath: string | undefined;
+let savedStateHome: string | undefined;
+
+interface FakePrState {
+  number: number;
+  url: string;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  isDraft: boolean;
+  isCrossRepository: boolean;
+  baseRefName: string;
+  headRefOid: string;
+  mergeable: string;
+}
+
+interface FakeGhConfig {
+  pr: FakePrState;
+  mergeSetsMerged?: boolean;
+  logPath: string;
+  statePath: string;
+}
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempRoots.push(dir);
+  return dir;
+}
+
+function writeRel(root: string, relPath: string, content: string): void {
+  const fullPath = join(root, relPath);
+  mkdirSync(dirname(fullPath), { recursive: true });
+  writeFileSync(fullPath, content, "utf8");
+}
+
+function commitFile(root: string, relPath: string, content: string, message: string): string {
+  writeRel(root, relPath, content);
+  git(root, "add", relPath);
+  git(root, "commit", "-m", message);
+  return head(root);
+}
+
+function createRepoWithOrigin(): { root: string; origin: string } {
+  const origin = makeTempDir("servo-land-origin-");
+  git(origin, "init", "--bare", "-b", "main");
+
+  const root = makeTempDir("servo-land-repo-");
+  git(root, "init", "-b", "main");
+  git(root, "config", "user.name", "Test User");
+  git(root, "config", "user.email", "test@example.com");
+  git(root, "remote", "add", "origin", origin);
+  commitFile(root, "README.md", "# Demo\n", "initial commit");
+  git(root, "push", "-u", "origin", "main");
+  return { root, origin };
+}
+
+function makePlan(done = false, extra = ""): string {
+  const mark = done ? "x" : " ";
+  return [
+    "# Demo Plan",
+    "",
+    "### Task 1: Implement feature",
+    "",
+    `- [${mark}] Write implementation`,
+    ...(extra ? ["", extra] : []),
+    "",
+  ].join("\n");
+}
+
+function makeSpec(extra = ""): string {
+  return [
+    "# Demo Spec",
+    "",
+    "## Must",
+    "",
+    "- Implement the feature cleanly.",
+    ...(extra ? ["", extra] : []),
+    "",
+    "## Later",
+    "",
+    "- Nothing else.",
+    "",
+  ].join("\n");
+}
+
+function makeReviewReport(
+  revision: string,
+  mergeBase: string,
+  roles: readonly string[],
+  findings: Review["findings"] = [],
+): Review {
+  return {
+    head: revision,
+    mergeBase,
+    coverage: roles.map((role) => ({
+      role,
+      head: revision,
+      status: "reviewed",
+      evidence: `checked ${role} at ${revision.slice(0, 7)}`,
+    })),
+    findings,
+  };
+}
+
+function installFakeGh(pr: FakePrState, mergeSetsMerged = true): {
+  logPath: string;
+  readCalls: () => string[][];
+  updatePr: (patch: Partial<FakePrState>) => void;
+} {
+  const binDir = makeTempDir("servo-land-ghbin-");
+  const statePath = join(binDir, "state.json");
+  const logPath = join(binDir, "calls.jsonl");
+  const config: FakeGhConfig = { pr, mergeSetsMerged, logPath, statePath };
+  writeFileSync(statePath, JSON.stringify(config, null, 2), "utf8");
+  writeFileSync(logPath, "", "utf8");
+
+  const scriptPath = join(binDir, "gh");
+  const script = `#!/usr/bin/env bun
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+
+const args = process.argv.slice(2);
+const statePath = ${JSON.stringify(statePath)};
+const config = JSON.parse(readFileSync(statePath, "utf8"));
+appendFileSync(config.logPath, JSON.stringify(args) + "\\n");
+
+if (args[0] === "pr" && args[1] === "view") {
+  console.log(JSON.stringify(config.pr));
+  process.exit(0);
+}
+if (args[0] === "pr" && args[1] === "list") {
+  console.log(JSON.stringify(config.pr.state === "OPEN" ? [config.pr] : []));
+  process.exit(0);
+}
+if (args[0] === "pr" && args[1] === "merge") {
+  if (config.mergeSetsMerged) {
+    config.pr.state = "MERGED";
+    writeFileSync(statePath, JSON.stringify(config, null, 2), "utf8");
+  }
+  console.log("merged");
+  process.exit(0);
+}
+console.error("Unexpected fake gh invocation: " + args.join(" "));
+process.exit(1);
+`;
+  writeFileSync(scriptPath, script, "utf8");
+  chmodSync(scriptPath, 0o755);
+  process.env.PATH = `${binDir}:${savedPath ?? ""}`;
+
+  return {
+    logPath,
+    readCalls: () =>
+      readFileSync(logPath, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as string[]),
+    updatePr: (patch: Partial<FakePrState>) => {
+      const current = JSON.parse(readFileSync(statePath, "utf8")) as FakeGhConfig;
+      current.pr = { ...current.pr, ...patch };
+      writeFileSync(statePath, JSON.stringify(current, null, 2), "utf8");
+    },
+  };
+}
+
+function advanceOriginMain(origin: string, relPath: string, content: string, message: string): string {
+  const mainClone = makeTempDir("servo-land-main-");
+  git(mainClone, "clone", "-b", "main", origin, ".");
+  git(mainClone, "config", "user.name", "Main User");
+  git(mainClone, "config", "user.email", "main@example.com");
+  const commit = commitFile(mainClone, relPath, content, message);
+  git(mainClone, "push", "origin", "main");
+  return commit;
+}
+
+function makeHookScript(name: string, body: string): string {
+  const dir = makeTempDir("servo-land-hook-");
+  const scriptPath = join(dir, name);
+  writeFileSync(scriptPath, `#!/usr/bin/env bun\n${body}\n`, "utf8");
+  chmodSync(scriptPath, 0o755);
+  return scriptPath;
+}
+
+function setupFastLanding(
+  root: string,
+  options?: {
+    configToml?: string;
+    autoMerge?: boolean;
+    approvalSource?: "tty" | "chat";
+    findings?: Review["findings"];
+    hold?: string;
+  },
+): {
+  planPath: string;
+  planBlob: string;
+  doneHead: string;
+  mergeBase: string;
+  pr: FakePrState;
+} {
+  if (options?.configToml) {
+    commitFile(root, ".servo/config.toml", options.configToml, "add servo config");
+    git(root, "push", "origin", "main");
+  }
+  const planPath = "docs/plans/demo.md";
+  git(root, "checkout", "-b", "feat/demo");
+  commitFile(root, planPath, makePlan(false), "add plan");
+  const planBlob = git(root, "rev-parse", `HEAD:${planPath}`).trim();
+
+  const source = options?.approvalSource ?? "tty";
+  const autoMerge = source === "chat" ? false : (options?.autoMerge ?? true);
+  recordApproval({
+    root,
+    artifactPath: planPath,
+    mode: "fast",
+    autoMerge,
+    reviewPlan: false,
+    allowedRuleFiles: [],
+    source,
+    isTty: source === "tty",
+  });
+
+  start(root, planPath);
+  writeRel(root, "src/feature.ts", "export const value = 1;\n");
+  writeRel(root, planPath, makePlan(true));
+  git(root, "add", "src/feature.ts", planPath);
+  git(root, "commit", "-m", "complete task 1");
+  const doneHead = head(root);
+  task(root, 1);
+
+  const mergeBase = git(root, "merge-base", "origin/main", doneHead).trim();
+  const pr: FakePrState = {
+    number: 42,
+    url: "https://github.com/org/repo/pull/42",
+    state: "OPEN",
+    isDraft: false,
+    isCrossRepository: false,
+    baseRefName: "main",
+    headRefOid: doneHead,
+    mergeable: "MERGEABLE",
+  };
+
+  const current = load(root)!;
+  save(root, {
+    ...current,
+    pr: { url: pr.url, number: pr.number },
+    ci: { head: doneHead, result: "passed", runId: 100, attempt: 1 },
+  });
+
+  review(root, makeReviewReport(doneHead, mergeBase, CORE_REVIEWERS, options?.findings ?? []), pr);
+
+  const reviewed = load(root)!;
+  save(root, {
+    ...reviewed,
+    landing: {
+      reviewed: doneHead,
+      laps: 0,
+      fixed: [],
+      ...(options?.hold ? { hold: options.hold } : {}),
+    },
+  });
+
+  return { planPath, planBlob, doneHead, mergeBase, pr };
+}
+
+function setupFullLanding(
+  root: string,
+  options?: {
+    configToml?: string;
+    autoMerge?: boolean;
+    findings?: Review["findings"];
+    hold?: string;
+  },
+): {
+  specPath: string;
+  specBlob: string;
+  planPath: string;
+  planBlob: string;
+  doneHead: string;
+  mergeBase: string;
+  pr: FakePrState;
+} {
+  if (options?.configToml) {
+    commitFile(root, ".servo/config.toml", options.configToml, "add servo config");
+    git(root, "push", "origin", "main");
+  }
+  const specPath = "docs/specs/demo.md";
+  const planPath = "docs/plans/demo.md";
+  git(root, "checkout", "-b", "feat/demo-full");
+  commitFile(root, specPath, makeSpec(), "add spec");
+  const specBlob = git(root, "rev-parse", `HEAD:${specPath}`).trim();
+
+  recordApproval({
+    root,
+    artifactPath: specPath,
+    mode: "full",
+    autoMerge: options?.autoMerge ?? true,
+    reviewPlan: false,
+    allowedRuleFiles: [],
+    source: "tty",
+    isTty: true,
+  });
+
+  start(root, specPath);
+  const planCommit = commitFile(root, planPath, makePlan(false), "add plan");
+  const planBlob = git(root, "rev-parse", `HEAD:${planPath}`).trim();
+  registerPhasePlan(root, planPath, planCommit);
+
+  writeRel(root, "src/feature.ts", "export const value = 2;\n");
+  writeRel(root, planPath, makePlan(true));
+  git(root, "add", "src/feature.ts", planPath);
+  git(root, "commit", "-m", "complete task 1");
+  const doneHead = head(root);
+  task(root, 1);
+
+  const mergeBase = git(root, "merge-base", "origin/main", doneHead).trim();
+  const pr: FakePrState = {
+    number: 99,
+    url: "https://github.com/org/repo/pull/99",
+    state: "OPEN",
+    isDraft: false,
+    isCrossRepository: false,
+    baseRefName: "main",
+    headRefOid: doneHead,
+    mergeable: "MERGEABLE",
+  };
+
+  const current = load(root)!;
+  save(root, {
+    ...current,
+    pr: { url: pr.url, number: pr.number },
+    ci: { head: doneHead, result: "passed", runId: 200, attempt: 1 },
+  });
+
+  review(root, makeReviewReport(doneHead, mergeBase, CORE_REVIEWERS, options?.findings ?? []), pr);
+
+  const reviewed = load(root)!;
+  save(root, {
+    ...reviewed,
+    landing: {
+      reviewed: doneHead,
+      laps: 0,
+      fixed: [],
+      ...(options?.hold ? { hold: options.hold } : {}),
+    },
+  });
+
+  return { specPath, specBlob, planPath, planBlob, doneHead, mergeBase, pr };
+}
+
+beforeEach(() => {
+  savedPath = process.env.PATH;
+  savedStateHome = process.env.SERVO_STATE_HOME;
+  process.env.SERVO_STATE_HOME = makeTempDir("servo-land-state-");
+});
+
+afterEach(() => {
+  process.env.PATH = savedPath;
+  if (savedStateHome === undefined) {
+    delete process.env.SERVO_STATE_HOME;
+  } else {
+    process.env.SERVO_STATE_HOME = savedStateHome;
+  }
+  for (const dir of tempRoots) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  tempRoots = [];
+});
+
+describe("land and update", () => {
+  test("full mode proves ownMerge, runs pre_land hooks, checks live approval, and runs gh pr merge --merge --match-head-commit", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const hookLog = join(makeTempDir("servo-land-hooklog-"), "pre-land.jsonl");
+    const hookScript = makeHookScript(
+      "pre-land.ts",
+      `import { appendFileSync, readFileSync } from "node:fs";
+const ctx = JSON.parse(readFileSync(0, "utf8"));
+appendFileSync(${JSON.stringify(hookLog)}, JSON.stringify(ctx) + "\\n");
+console.log(JSON.stringify({ ok: true }));`,
+    );
+
+    const { doneHead, pr } = setupFullLanding(root, {
+      configToml: `[hooks]\npre_land = ["${hookScript}"]\n`,
+    });
+    const mainAdvance = advanceOriginMain(origin, "OTHER.md", "upstream change\n", "advance main");
+    const fakeGh = installFakeGh(pr);
+
+    // First land() merges origin/main onto the branch cleanly, proves ownMerge, and runs pre_land hooks.
+    const afterMerge = land(root);
+    const mergeHead = head(root);
+    expect(mergeHead).not.toBe(doneHead);
+    expect(afterMerge.landing?.laps).toBe(1);
+    expect(afterMerge.landing?.reviewed).toBe(mergeHead);
+    expect(afterMerge.landing?.hold).toBeUndefined();
+    expect(afterMerge.next.step).toBe("publish");
+
+    const hookCalls = readFileSync(hookLog, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { ours: string; target: string; head: string; resolving: boolean });
+    expect(hookCalls.length).toBeGreaterThanOrEqual(2);
+    expect(hookCalls.some((c) => c.ours === doneHead && c.target === mainAdvance && c.head === mergeHead && c.resolving === false)).toBe(true);
+    expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+
+    // Simulate PR head update and CI passing on the new merge commit.
+    fakeGh.updatePr({ headRefOid: mergeHead });
+    const updatedRun = load(root)!;
+    save(root, {
+      ...updatedRun,
+      ci: { head: mergeHead, result: "passed", runId: 201, attempt: 1 },
+    });
+
+    const finalStatus = land(root);
+    expect(finalStatus.next.step).toBe("done");
+    expect(load(root)?.done).toBe(true);
+    const mergeCall = fakeGh.readCalls().find((args) => args[0] === "pr" && args[1] === "merge");
+    expect(mergeCall).toEqual([
+      "pr",
+      "merge",
+      String(pr.number),
+      "--merge",
+      "--match-head-commit",
+      mergeHead,
+    ]);
+  });
+
+  test("fast mode proves ownMerge, runs pre_land hooks, checks live approval with ticked plan, and merges", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const hookLog = join(makeTempDir("servo-land-hooklog-"), "pre-land-fast.jsonl");
+    const hookScript = makeHookScript(
+      "pre-land-fast.ts",
+      `import { appendFileSync, readFileSync } from "node:fs";
+const ctx = JSON.parse(readFileSync(0, "utf8"));
+appendFileSync(${JSON.stringify(hookLog)}, JSON.stringify(ctx) + "\\n");
+console.log(JSON.stringify({ ok: true }));`,
+    );
+
+    const { planPath, planBlob, pr } = setupFastLanding(root, {
+      configToml: `[hooks]\npre_land = ["${hookScript}"]\n`,
+    });
+    // Confirm ticked plan blob differs from the approved unticked planBlob.
+    expect(git(root, "rev-parse", `HEAD:${planPath}`).trim()).not.toBe(planBlob);
+
+    advanceOriginMain(origin, "UPSTREAM.md", "upstream change\n", "advance main");
+    const fakeGh = installFakeGh(pr);
+
+    const afterMerge = land(root);
+    const mergeHead = head(root);
+    expect(afterMerge.landing?.laps).toBe(1);
+    expect(afterMerge.landing?.reviewed).toBe(mergeHead);
+    expect(existsSync(hookLog)).toBe(true);
+
+    fakeGh.updatePr({ headRefOid: mergeHead });
+    const updatedRun = load(root)!;
+    save(root, {
+      ...updatedRun,
+      ci: { head: mergeHead, result: "passed", runId: 101, attempt: 1 },
+    });
+
+    const finalStatus = land(root);
+    expect(finalStatus.next.step).toBe("done");
+    const mergeCall = fakeGh.readCalls().find((args) => args[0] === "pr" && args[1] === "merge");
+    expect(mergeCall).toEqual([
+      "pr",
+      "merge",
+      String(pr.number),
+      "--merge",
+      "--match-head-commit",
+      mergeHead,
+    ]);
+  });
+
+  test("land refuses auto-merge and holds when approval is missing, chat, or revoked", () => {
+    // 1. Revoked approval (run.autoMerge still true, live SQLite row deleted).
+    {
+      const { root } = createRepoWithOrigin();
+      const { planPath, pr } = setupFastLanding(root);
+      const fakeGh = installFakeGh(pr);
+      revokeApproval(root, "feat/demo", planPath);
+
+      const res = land(root);
+      expect(res.next.step).toBe("held");
+      expect(res.landing?.hold).toMatch(/approval ledger/i);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+    }
+
+    // 2. Chat approval (autoMerge: false).
+    {
+      const { root } = createRepoWithOrigin();
+      const { pr } = setupFastLanding(root, { approvalSource: "chat" });
+      const fakeGh = installFakeGh(pr);
+
+      const res = land(root);
+      expect(res.next.step).toBe("held");
+      expect(res.landing?.hold).toMatch(/auto-merge/i);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+    }
+
+    // 3. Full mode revoked spec approval.
+    {
+      const { root } = createRepoWithOrigin();
+      const { specPath, pr } = setupFullLanding(root);
+      const fakeGh = installFakeGh(pr);
+      revokeApproval(root, "feat/demo-full", specPath);
+
+      const res = land(root);
+      expect(res.next.step).toBe("held");
+      expect(res.landing?.hold).toMatch(/approval ledger/i);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+    }
+  });
+
+  test("land refuses auto-merge when full-mode spec changed relative to run.specBlob", () => {
+    const { root } = createRepoWithOrigin();
+    const { specPath, pr } = setupFullLanding(root);
+    const tamperHead = commitFile(root, specPath, makeSpec("- Tampered requirement."), "tamper spec");
+    const current = load(root)!;
+    save(root, {
+      ...current,
+      head: tamperHead,
+      ci: { head: tamperHead, result: "passed", runId: 202, attempt: 1 },
+      review: current.review ? { ...current.review, head: tamperHead } : null,
+      landing: { ...current.landing!, reviewed: tamperHead },
+    });
+    const fakeGh = installFakeGh({ ...pr, headRefOid: tamperHead });
+
+    expect(() => land(root)).toThrow(/spec changed/i);
+    expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+  });
+
+  test("land holds when full-mode specBlob changed to an unapproved blob without SQLite approval", () => {
+    const { root } = createRepoWithOrigin();
+    const { specPath, pr } = setupFullLanding(root);
+    const newSpecHead = commitFile(root, specPath, makeSpec("- Unapproved spec change."), "edit spec");
+    const newSpecBlob = git(root, "rev-parse", `HEAD:${specPath}`).trim();
+    const current = load(root)!;
+    save(root, {
+      ...current,
+      head: newSpecHead,
+      specBlob: newSpecBlob,
+      ci: { head: newSpecHead, result: "passed", runId: 203, attempt: 1 },
+      review: current.review ? { ...current.review, head: newSpecHead } : null,
+      landing: { ...current.landing!, reviewed: newSpecHead },
+    });
+    const fakeGh = installFakeGh({ ...pr, headRefOid: newSpecHead });
+
+    const res = land(root);
+    expect(res.next.step).toBe("held");
+    expect(res.landing?.hold).toMatch(/approval ledger/i);
+    expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+  });
+
+  test("land refuses auto-merge when full-mode plan body changed relative to run.planBlob", () => {
+    const { root } = createRepoWithOrigin();
+    const { planPath, pr } = setupFullLanding(root);
+    const tamperHead = commitFile(root, planPath, makePlan(true, "Unapproved full-mode plan edit."), "tamper plan");
+    const current = load(root)!;
+    save(root, {
+      ...current,
+      head: tamperHead,
+      ci: { head: tamperHead, result: "passed", runId: 204, attempt: 1 },
+      review: current.review ? { ...current.review, head: tamperHead } : null,
+      landing: { ...current.landing!, reviewed: tamperHead },
+    });
+    const fakeGh = installFakeGh({ ...pr, headRefOid: tamperHead });
+
+    expect(() => land(root)).toThrow(/plan changed/i);
+    expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+  });
+
+  test("land refuses auto-merge when fast-mode plan body changed relative to run.planBlob", () => {
+    const { root } = createRepoWithOrigin();
+    const { planPath, pr } = setupFastLanding(root);
+    const tamperHead = commitFile(root, planPath, makePlan(true, "Added unapproved text."), "tamper plan");
+    const current = load(root)!;
+    save(root, {
+      ...current,
+      head: tamperHead,
+      ci: { head: tamperHead, result: "passed", runId: 102, attempt: 1 },
+      review: current.review ? { ...current.review, head: tamperHead } : null,
+      landing: { ...current.landing!, reviewed: tamperHead },
+    });
+    const fakeGh = installFakeGh({ ...pr, headRefOid: tamperHead });
+
+    expect(() => land(root)).toThrow(/plan changed/i);
+    expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+  });
+
+  test("land rejects landing merges that alter the approved spec or plan and resets HEAD", () => {
+    // Full mode: landing merge changing approved spec cleanly (no git conflict).
+    {
+      const { root, origin } = createRepoWithOrigin();
+      const specPath = "docs/specs/demo.md";
+      const planPath = "docs/plans/demo.md";
+      commitFile(root, specPath, makeSpec(), "add spec on main");
+      git(root, "push", "origin", "main");
+      git(root, "checkout", "-b", "feat/demo-full");
+      recordApproval({
+        root,
+        artifactPath: specPath,
+        mode: "full",
+        autoMerge: true,
+        reviewPlan: false,
+        allowedRuleFiles: [],
+        source: "tty",
+        isTty: true,
+      });
+      start(root, specPath);
+      const planCommit = commitFile(root, planPath, makePlan(false), "add plan");
+      registerPhasePlan(root, planPath, planCommit);
+      writeRel(root, "src/feature.ts", "export const value = 2;\n");
+      writeRel(root, planPath, makePlan(true));
+      git(root, "add", "src/feature.ts", planPath);
+      git(root, "commit", "-m", "complete task 1");
+      const doneHead = head(root);
+      task(root, 1);
+
+      const mergeBase = git(root, "merge-base", "origin/main", doneHead).trim();
+      const pr: FakePrState = {
+        number: 99,
+        url: "https://github.com/org/repo/pull/99",
+        state: "OPEN",
+        isDraft: false,
+        isCrossRepository: false,
+        baseRefName: "main",
+        headRefOid: doneHead,
+        mergeable: "MERGEABLE",
+      };
+      const cur = load(root)!;
+      save(root, {
+        ...cur,
+        pr: { url: pr.url, number: pr.number },
+        ci: { head: doneHead, result: "passed", runId: 205, attempt: 1 },
+      });
+      review(root, makeReviewReport(doneHead, mergeBase, CORE_REVIEWERS, []), pr);
+      const rev = load(root)!;
+      save(root, { ...rev, landing: { reviewed: doneHead, laps: 0, fixed: [] } });
+
+      advanceOriginMain(origin, specPath, makeSpec("- Upstream spec edit."), "edit spec on main");
+      const fakeGh = installFakeGh(pr);
+
+      expect(() => land(root)).toThrow(/changed the approved spec file/i);
+      expect(head(root)).toBe(doneHead);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+    }
+
+    // Fast mode: landing merge changing approved plan cleanly (no git conflict).
+    {
+      const { root, origin } = createRepoWithOrigin();
+      const planPath = "docs/plans/demo.md";
+      const planWithFooter = (done: boolean, footer: string): string =>
+        [
+          "# Demo Plan",
+          "",
+          "### Task 1: Implement feature",
+          "",
+          `- [${done ? "x" : " "}] Write implementation`,
+          "",
+          "## Context",
+          "",
+          "Line 1.",
+          "Line 2.",
+          "Line 3.",
+          "Line 4.",
+          "",
+          footer,
+          "",
+        ].join("\n");
+      commitFile(root, planPath, planWithFooter(false, "Initial footer."), "add plan on main");
+      git(root, "push", "origin", "main");
+      git(root, "checkout", "-b", "feat/demo");
+      recordApproval({
+        root,
+        artifactPath: planPath,
+        mode: "fast",
+        autoMerge: true,
+        reviewPlan: false,
+        allowedRuleFiles: [],
+        source: "tty",
+        isTty: true,
+      });
+      start(root, planPath);
+      writeRel(root, "src/feature.ts", "export const value = 1;\n");
+      writeRel(root, planPath, planWithFooter(true, "Initial footer."));
+      git(root, "add", "src/feature.ts", planPath);
+      git(root, "commit", "-m", "complete task 1");
+      const doneHead = head(root);
+      task(root, 1);
+
+      const mergeBase = git(root, "merge-base", "origin/main", doneHead).trim();
+      const pr: FakePrState = {
+        number: 42,
+        url: "https://github.com/org/repo/pull/42",
+        state: "OPEN",
+        isDraft: false,
+        isCrossRepository: false,
+        baseRefName: "main",
+        headRefOid: doneHead,
+        mergeable: "MERGEABLE",
+      };
+      const cur = load(root)!;
+      save(root, {
+        ...cur,
+        pr: { url: pr.url, number: pr.number },
+        ci: { head: doneHead, result: "passed", runId: 105, attempt: 1 },
+      });
+      review(root, makeReviewReport(doneHead, mergeBase, CORE_REVIEWERS, []), pr);
+      const rev = load(root)!;
+      save(root, { ...rev, landing: { reviewed: doneHead, laps: 0, fixed: [] } });
+
+      // Change only a non-overlapping footer line on main so git merges cleanly without conflict.
+      advanceOriginMain(origin, planPath, planWithFooter(false, "Upstream plan edit."), "edit plan on main");
+      const fakeGh = installFakeGh(pr);
+
+      expect(() => land(root)).toThrow(/changed the approved plan file/i);
+      expect(head(root)).toBe(doneHead);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+    }
+  });
+
+  test("land holds when a blocker was waived (including preserved waivers)", () => {
+    const { root } = createRepoWithOrigin();
+    const { doneHead, mergeBase, pr } = setupFastLanding(root, {
+      findings: [
+        {
+          severity: "blocker",
+          role: "correctness",
+          where: "src/feature.ts:1",
+          problem: "Edge case left unhandled",
+          breaks: ["main path"],
+          waived: "accepted for milestone 1",
+        },
+      ],
+    });
+    // Simulate follow-up review omitting the waived blocker; review() carries forward the waiver.
+    review(root, makeReviewReport(doneHead, mergeBase, CORE_REVIEWERS, []), pr);
+    const fakeGh = installFakeGh(pr);
+
+    const res = land(root);
+    expect(res.next.step).toBe("held");
+    expect(res.landing?.hold).toMatch(/waived/i);
+    expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+  });
+
+  test("land holds when a conflict was resolved during a landing merge", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root);
+    advanceOriginMain(origin, "src/feature.ts", "export const value = 999;\n", "conflicting main edit");
+    const fakeGh = installFakeGh(pr);
+
+    const conflictStatus = land(root);
+    expect(conflictStatus.next.step).toBe("resolve");
+    if (conflictStatus.next.step !== "resolve") {
+      throw new Error("Expected resolve step");
+    }
+    expect(conflictStatus.next.conflicts).toContain("src/feature.ts");
+
+    // Resolve merge conflict manually.
+    try {
+      git(root, "merge", "--no-ff", "--no-edit", conflictStatus.next.target);
+    } catch {
+      // Expected conflict.
+    }
+    writeRel(root, "src/feature.ts", "export const value = 1000;\n");
+    git(root, "add", "src/feature.ts");
+    git(root, "commit", "--no-edit");
+    const resolvedHead = head(root);
+
+    const afterResolve = land(root);
+    expect(afterResolve.landing?.hold).toMatch(/conflict resolved/i);
+    expect(afterResolve.resolved).toContain(resolvedHead);
+    expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+
+    // Even after CI passes and PR head matches, landing stays held (needs re-review, never auto-merges).
+    fakeGh.updatePr({ headRefOid: resolvedHead });
+    const current = load(root)!;
+    save(root, {
+      ...current,
+      ci: { head: resolvedHead, result: "passed", runId: 103, attempt: 1 },
+    });
+    const stillHeld = land(root);
+    expect(stillHeld.next.step).toBe("review");
+    expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+  });
+
+  test("land holds when a post-review fix landed during landing", () => {
+    const { root } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root);
+    const fixHead = commitFile(root, "src/feature.ts", "export const value = 42;\n", "post-review fix");
+    fix(root);
+    const afterFix = load(root)!;
+    expect(afterFix.landing?.hold).toMatch(/fixed after merging/i);
+
+    const mergeBase = git(root, "merge-base", "origin/main", fixHead).trim();
+    save(root, {
+      ...afterFix,
+      ci: { head: fixHead, result: "passed", runId: 104, attempt: 1 },
+    });
+    const fakeGh = installFakeGh({ ...pr, headRefOid: fixHead });
+    review(root, makeReviewReport(fixHead, mergeBase, ["correctness", "requirements", "testing"], []), {
+      ...pr,
+      headRefOid: fixHead,
+    });
+
+    const res = land(root);
+    expect(res.next.step).toBe("held");
+    expect(res.landing?.hold).toMatch(/fixed after merging/i);
+    expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+  });
+
+  test("land transitions to resolve when pre_land hook reports conflicts", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const conflictHook = makeHookScript(
+      "conflict.ts",
+      `console.log(JSON.stringify({ ok: false, conflicts: ["schema/v1.sql"] }));`,
+    );
+    const { doneHead, pr } = setupFastLanding(root, {
+      configToml: `[hooks]\npre_land = ["${conflictHook}"]\n`,
+    });
+    const target = advanceOriginMain(origin, "OTHER.md", "upstream\n", "advance main");
+    const fakeGh = installFakeGh(pr);
+
+    const res = land(root);
+    expect(res.next).toEqual({
+      step: "resolve",
+      target,
+      conflicts: ["schema/v1.sql"],
+    });
+    expect(head(root)).toBe(doneHead);
+    expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+  });
+
+  test("land fails closed when pre_land hook crashes or outputs invalid JSON", () => {
+    // Hook crash (non-zero exit without JSON) -> throws fail-closed and preserves HEAD.
+    {
+      const { root, origin } = createRepoWithOrigin();
+      const crashHook = makeHookScript(
+        "crash.ts",
+        `console.error("hook exploded"); process.exit(2);`,
+      );
+      const { doneHead, pr } = setupFastLanding(root, {
+        configToml: `[hooks]\npre_land = ["${crashHook}"]\n`,
+      });
+      advanceOriginMain(origin, "OTHER.md", "upstream\n", "advance main");
+      const fakeGh = installFakeGh(pr);
+
+      expect(() => land(root)).toThrow(/Pre-land hook failed/i);
+      expect(head(root)).toBe(doneHead);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+    }
+
+    // Hook outputs invalid JSON -> throws fail-closed and preserves HEAD.
+    {
+      const { root, origin } = createRepoWithOrigin();
+      const badJsonHook = makeHookScript("bad-json.ts", `console.log("not valid json {");`);
+      const { doneHead, pr } = setupFastLanding(root, {
+        configToml: `[hooks]\npre_land = ["${badJsonHook}"]\n`,
+      });
+      advanceOriginMain(origin, "OTHER.md", "upstream\n", "advance main");
+      const fakeGh = installFakeGh(pr);
+
+      expect(() => land(root)).toThrow(/Pre-land hook failed.*invalid JSON/i);
+      expect(head(root)).toBe(doneHead);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+    }
+  });
+
+  test("land enforces LAPS <= 5 and closes the run when GitHub reports MERGED", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root);
+    const fakeGh = installFakeGh(pr);
+
+    // Exhaust 5 landing laps.
+    for (let lap = 1; lap <= 5; lap += 1) {
+      advanceOriginMain(origin, `lap-${lap}.txt`, `lap ${lap}\n`, `advance main lap ${lap}`);
+      const res = land(root);
+      expect(res.landing?.laps).toBe(lap);
+    }
+
+    // 6th advance on origin/main must be refused.
+    advanceOriginMain(origin, "lap-6.txt", "lap 6\n", "advance main lap 6");
+    expect(() => land(root)).toThrow(/No landing laps left \(5 used\)/);
+    expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+
+    // When GitHub reports MERGED, land() closes the run cleanly.
+    fakeGh.updatePr({ state: "MERGED" });
+    const done = land(root);
+    expect(done.next.step).toBe("done");
+    expect(load(root)?.done).toBe(true);
+    expect(status(root)?.next.step).toBe("done");
+  });
+
+  test("update merges origin/main cleanly before landing and transitions to resolve on conflict", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const planPath = "docs/plans/update-demo.md";
+    git(root, "checkout", "-b", "feat/update-demo");
+    const startHead = commitFile(root, planPath, makePlan(false), "add plan");
+    recordApproval({
+      root,
+      artifactPath: planPath,
+      mode: "fast",
+      autoMerge: true,
+      reviewPlan: false,
+      allowedRuleFiles: [],
+      source: "tty",
+      isTty: true,
+    });
+    start(root, planPath);
+
+    const upstream1 = advanceOriginMain(origin, "UPSTREAM_A.md", "a\n", "upstream a");
+    const fakeGh = installFakeGh({
+      number: 55,
+      url: "https://github.com/org/repo/pull/55",
+      state: "OPEN",
+      isDraft: false,
+      isCrossRepository: false,
+      baseRefName: "main",
+      headRefOid: startHead,
+      mergeable: "MERGEABLE",
+    });
+
+    const merged = update(root);
+    expect(merged.head).not.toBe(startHead);
+    expect(load(root)?.base).toBe(upstream1);
+    expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+
+    // Create a conflict on the same file as our plan edit would touch, via src/shared.ts.
+    commitFile(root, "src/shared.ts", "ours\n", "add shared file");
+    const current = load(root)!;
+    save(root, { ...current, head: head(root) });
+    const conflictTarget = advanceOriginMain(origin, "src/shared.ts", "theirs\n", "conflicting shared file");
+
+    const conflictStatus = update(root);
+    expect(conflictStatus.next).toEqual({
+      step: "resolve",
+      target: conflictTarget,
+      conflicts: ["src/shared.ts"],
+    });
+  });
+});
