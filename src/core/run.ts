@@ -4,6 +4,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   writeFileSync,
 } from "node:fs";
@@ -509,6 +510,7 @@ export function draftPlan(
 export function registerPhasePlan(root: string, path: string, checkedCommit: string): Run | null {
   const config = loadConfig(root);
   checkArtifactPath(path, "plan", config);
+  assertRegularFile(root, path, "plan", true);
   const trimmedChecked = typeof checkedCommit === "string" ? checkedCommit.trim() : "";
   requireCondition(
     trimmedChecked.length > 0 && !trimmedChecked.startsWith("-"),
@@ -545,12 +547,21 @@ export function registerPhasePlan(root: string, path: string, checkedCommit: str
       "Cannot rebind a plan during a fast-track delivery run.",
     );
     requireCondition(
+      activeRun.planBlob === undefined || !activeRun.planReviewed,
+      "The plan is already bound and reviewed for this delivery run.",
+    );
+    requireCondition(
       !activeRun.plan || activeRun.plan === path,
       "The delivery already belongs to another plan.",
     );
+    requireCondition(isClean(root), "The checkout has uncommitted changes.");
     requireCondition(
       isAncestor(root, activeRun.head, "HEAD"),
       "The branch history was rewritten during the run.",
+    );
+    requireCondition(
+      !git(root, "rev-list", "--merges", `${activeRun.head}..HEAD`),
+      "The new commits include a merge.",
     );
     checkSpecUnchanged(root, activeRun);
   } else if (current) {
@@ -560,7 +571,6 @@ export function registerPhasePlan(root: string, path: string, checkedCommit: str
     );
   }
 
-  assertRegularFile(root, path, "plan", true);
   const plan = readCommittedPlan(root, path);
   checkPlan(plan);
   if (activeRun) {
@@ -627,6 +637,7 @@ export function validateWorkspaceArtifact(
 ): void {
   const config = loadConfig(root);
   checkArtifactPath(path, kind, config);
+  assertRegularFile(root, path, kind, true);
   const local = phaseWorkspace(root);
   if (local) {
     requireCondition(branch(root) === local.branch, `The phase's delivery branch is ${local.branch}.`);
@@ -635,12 +646,12 @@ export function validateWorkspaceArtifact(
   const run = load(root);
   const runBound = kind === "spec" ? run?.spec : run?.plan;
   if (localBound === path || (local && !localBound && runBound === path)) {
-    assertRegularFile(root, path, kind, true);
     readCommittedFile(root, path, kind);
     return;
   }
+  const resolvedRoot = realpathSync(root);
   const owners = workspaceRoots(root).filter((other) => {
-    if (other === root || !existsSync(other)) {
+    if (!existsSync(other) || realpathSync(other) === resolvedRoot) {
       return false;
     }
     const candidate = phaseWorkspace(other);
@@ -671,7 +682,6 @@ export function validateWorkspaceArtifact(
       `This workspace is registered for ${localBound ?? `no ${kind} yet`}; finish the ${kind} handoff first.`,
     );
   }
-  assertRegularFile(root, path, kind, true);
   readCommittedFile(root, path, kind);
 }
 
@@ -681,6 +691,12 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
   const config = loadConfig(root);
   const defaultBranch = config.defaultBranch;
   const defaultRef = `origin/${defaultBranch}`;
+  if (artifactPath !== undefined) {
+    const inferred = inferModeFromPath(artifactPath, config);
+    const kind = inferred === "fast" ? "plan" : "spec";
+    checkArtifactPath(artifactPath, kind, config);
+    assertRegularFile(root, artifactPath, kind, true);
+  }
   const current = load(root);
   const workBranch = branch(root);
   const workspace = phaseWorkspace(root);
@@ -746,42 +762,55 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
   requireCondition(isClean(root), "The checkout has uncommitted changes.");
 
   if (current && !current.done) {
-    fetchMain(root, defaultBranch);
-    const base = git(root, "merge-base", defaultRef, "HEAD");
     const targetPath = current.mode === "full" ? current.spec! : current.plan!;
     const kind = current.mode === "full" ? "spec" : "plan";
     checkArtifactPath(targetPath, kind, config);
     assertRegularFile(root, targetPath, kind, true);
+    if (current.mode === "full" && current.plan) {
+      checkArtifactPath(current.plan, "plan", config);
+      assertRegularFile(root, current.plan, "plan", true);
+    }
+    fetchMain(root, defaultBranch);
+    const base = git(root, "merge-base", defaultRef, "HEAD");
     readCommittedFile(root, targetPath, kind);
     assertRegularFile(root, targetPath, kind);
 
     const targetBlob = git(root, "rev-parse", `HEAD:${targetPath}`).trim();
-    const approval = requireApproval(root, workBranch, targetPath, targetBlob, current.mode);
-
+    let approvalBlob = targetBlob;
     let nextPlan = current.plan;
     let nextPlanBlob = current.planBlob;
     let nextPlanReviewed = current.planReviewed;
 
-    if (current.mode === "full") {
-      if (current.plan) {
-        checkArtifactPath(current.plan, "plan", config);
-        assertRegularFile(root, current.plan, "plan", true);
-        const plan = readCommittedPlan(root, current.plan);
-        assertRegularFile(root, current.plan, "plan");
-        checkPlan(plan);
-        checkPlanRuleSubset(plan, approval.allowedRuleFiles);
-        nextPlan = current.plan;
-        nextPlanBlob = git(root, "rev-parse", `HEAD:${current.plan}`).trim();
-        if (current.reviewPlan || approval.reviewPlan) {
-          nextPlanReviewed = true;
-        }
-      }
-    } else {
-      const plan = parsePlan(readCommittedFile(root, current.plan!, "plan"));
-      checkPlan(plan);
+    let fastPlan: Plan | null = null;
+    if (current.mode === "fast") {
+      fastPlan = parsePlan(readCommittedFile(root, current.plan!, "plan"));
+      checkPlan(fastPlan);
+      const planUnchanged = Boolean(
+        current.planBlob && fastPlan.body === approvedPlan(root, current).body,
+      );
+      approvalBlob = planUnchanged ? current.planBlob! : targetBlob;
       nextPlan = current.plan;
-      nextPlanBlob = targetBlob;
+      nextPlanBlob = approvalBlob;
       nextPlanReviewed = true;
+    }
+
+    const approval = requireApproval(root, workBranch, targetPath, approvalBlob, current.mode);
+
+    if (current.mode === "full" && current.plan) {
+      const plan = readCommittedPlan(root, current.plan);
+      assertRegularFile(root, current.plan, "plan");
+      checkPlan(plan);
+      checkPlanRuleSubset(plan, approval.allowedRuleFiles);
+      const planUnchanged = Boolean(
+        current.planBlob && plan.body === approvedPlan(root, current).body,
+      );
+      nextPlan = current.plan;
+      nextPlanBlob = planUnchanged
+        ? current.planBlob!
+        : git(root, "rev-parse", `HEAD:${current.plan}`).trim();
+      if (current.reviewPlan || approval.reviewPlan) {
+        nextPlanReviewed = true;
+      }
     }
 
     checkFiles(root, base, approval.allowedRuleFiles, config);
@@ -1207,6 +1236,10 @@ export function status(
   if (!run.landing && mergedMain(root, run, config.defaultBranch)) {
     return report({ step: "update" });
   }
+  const revision = head(root);
+  if (!run.landing && run.update && revision === run.head) {
+    return report({ step: "resolve", ...run.update });
+  }
   if (run.mode === "full" && !run.planBlob) {
     const drafted = draftedPlanPath(root, run, config);
     return report(drafted ? { step: "check-plan", plan: drafted } : { step: "plan" });
@@ -1215,10 +1248,6 @@ export function status(
     return report({ step: "review-plan", plan: run.plan! });
   }
   const pending = pendingTask(root, run);
-  const revision = head(root);
-  if (!run.landing && run.update && revision === run.head) {
-    return report({ step: "resolve", ...run.update });
-  }
   if (revision !== run.head) {
     if (run.landing && mergedMain(root, run, config.defaultBranch)) {
       return report({ step: "land" });

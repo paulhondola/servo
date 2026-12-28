@@ -190,10 +190,86 @@ describe("servo delivery state machine", () => {
     expect(approvedPlan(root, bound!).tasks).toHaveLength(2);
     expect(status(root)?.next).toEqual({ step: "task", task: 1, title: "First step" });
 
-    // Tamper with spec.md after plan bind — task() and status() must catch it.
+    // Tamper with spec.md after plan bind — task(), fix(), and status() must catch it.
     commitFile(root, "docs/specs/demo.md", specMarkdown("Tampered line."), "tamper spec");
     expect(status(root)?.next.step).toBe("ask");
     expect(() => task(root, 1)).toThrow(/spec changed/i);
+    expect(() => fix(root)).toThrow(/spec changed/i);
+  });
+
+  test("full mode refuses registerPhasePlan when spec changed, checkout is dirty, merge exists, or plan is already reviewed", () => {
+    const { root } = createRepoWithOrigin();
+    git(root, "checkout", "-b", "feat/bind-guards");
+    commitFile(root, "docs/specs/demo.md", specMarkdown(), "add spec");
+
+    recordApproval({
+      root,
+      artifactPath: "docs/specs/demo.md",
+      mode: "full",
+      autoMerge: false,
+      reviewPlan: true,
+      allowedRuleFiles: [],
+      source: "chat",
+    });
+
+    const started = start(root, "docs/specs/demo.md");
+    const planCommit = commitFile(root, "docs/plans/demo.md", planMarkdown(), "add plan");
+
+    // 1. Spec tampered before plan bind causes registerPhasePlan to refuse.
+    const tamperCommit = commitFile(
+      root,
+      "docs/specs/demo.md",
+      specMarkdown("Tampered before bind."),
+      "tamper spec before bind",
+    );
+    expect(() => registerPhasePlan(root, "docs/plans/demo.md", tamperCommit)).toThrow(/spec changed/i);
+    git(root, "reset", "--hard", planCommit);
+
+    // 2. Dirty checkout causes registerPhasePlan to refuse.
+    writeRel(root, "untracked.txt", "dirty\n");
+    expect(() => registerPhasePlan(root, "docs/plans/demo.md", planCommit)).toThrow(/uncommitted/i);
+    rmSync(join(root, "untracked.txt"));
+
+    // 3. Merge commit between activeRun.head and HEAD causes registerPhasePlan to refuse.
+    git(root, "checkout", "-b", "feat/side-plan");
+    commitFile(root, "side-plan.txt", "side\n", "side commit");
+    git(root, "checkout", "feat/bind-guards");
+    git(root, "merge", "--no-ff", "feat/side-plan", "-m", "merge side during plan");
+    expect(() => registerPhasePlan(root, "docs/plans/demo.md", head(root))).toThrow(/merge/i);
+    git(root, "reset", "--hard", planCommit);
+
+    // 4. Unresolved conflict state (run.update) takes precedence over plan/review-plan gates in status().
+    save(root, { ...started, head: planCommit, update: { target: "abc123", conflicts: ["README.md"] } });
+    expect(status(root)?.next).toEqual({
+      step: "resolve",
+      target: "abc123",
+      conflicts: ["README.md"],
+    });
+    save(root, started);
+
+    // 5. Initial bind succeeds while reviewPlan is pending, and pre-acceptance revision is allowed.
+    const firstBind = registerPhasePlan(root, "docs/plans/demo.md", planCommit);
+    expect(firstBind?.planReviewed).toBe(false);
+    const revisedPlanCommit = commitFile(
+      root,
+      "docs/plans/demo.md",
+      planMarkdown().replace("Verify first step", "Verify first step thoroughly"),
+      "revise plan before review acceptance",
+    );
+    const secondBind = registerPhasePlan(root, "docs/plans/demo.md", revisedPlanCommit);
+    expect(secondBind?.planBlob).not.toBe(firstBind?.planBlob);
+
+    // 6. After review acceptance, registerPhasePlan refuses rebinding the locked planBlob.
+    start(root, undefined, { accept: true });
+    const postAcceptCommit = commitFile(
+      root,
+      "docs/plans/demo.md",
+      planMarkdown().replace("Verify first step", "Verify post-accept"),
+      "edit plan after acceptance",
+    );
+    expect(() => registerPhasePlan(root, "docs/plans/demo.md", postAcceptCommit)).toThrow(
+      /already bound and reviewed/i,
+    );
   });
 
   test("full mode refuses plan bind when plan.md declares a protected rule file absent from approved spec.md", () => {
@@ -286,6 +362,13 @@ describe("servo delivery state machine", () => {
 
     // Fast-track planBlob cannot be rebound via registerPhasePlan.
     expect(() => registerPhasePlan(root, "docs/plans/fast.md", head(root))).toThrow(/fast-track/i);
+
+    // start(..., { accept: true }) in fast mode succeeds after Task 1 checkboxes are ticked and preserves planBlob.
+    commitFile(root, "docs/plans/fast.md", planMarkdown({ task1Done: true }), "complete task 1");
+    task(root, 1);
+    const accepted = start(root, undefined, { accept: true });
+    expect(accepted.planBlob).toBe(planBlob);
+    expect(status(root)?.next).toEqual({ step: "task", task: 2, title: "Second step" });
   });
 
   test("refuses symlinked spec or plan files and symlinked intermediate directories", () => {
@@ -300,6 +383,8 @@ describe("servo delivery state machine", () => {
     mkdirSync(join(root, "docs/plans"), { recursive: true });
     symlinkSync(join(outside, "real.md"), join(root, "docs/plans/leaf.md"));
     expect(() => draftPlan(root, "docs/plans/leaf.md")).toThrow(/symlink/i);
+    // registerPhasePlan refuses symlinked plan BEFORE git commit-SHA resolution fails.
+    expect(() => registerPhasePlan(root, "docs/plans/leaf.md", "not-a-real-sha")).toThrow(/symlink/i);
 
     // 2. Committed symlinked leaf plan
     git(root, "add", "docs/plans/leaf.md");
