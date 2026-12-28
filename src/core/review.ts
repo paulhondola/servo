@@ -1,6 +1,6 @@
 import { git, head, isAncestor, isClean, requireCondition } from "../adapters/git.ts";
 import { findPr, type PullRequest } from "../adapters/github.ts";
-import { loadConfig, type ServoConfig } from "./config.ts";
+import { loadBaseConfig, type ServoConfig } from "./config.ts";
 import {
   loadActive,
   openBlockers,
@@ -166,8 +166,8 @@ export function review(
   report: Review,
   pr?: PullRequest,
 ): { blockers: Finding[]; advice: Finding[] } {
-  const config = loadConfig(root);
   const run = loadActive(root);
+  const config = loadBaseConfig(root, run.base, run.allowedRuleFiles);
   assertPlanBoundAndReviewed(run);
   requireCondition(pendingTask(root, run) === null, "Finish all plan tasks before recording a review.");
   requireCondition(isClean(root), "The checkout has uncommitted changes.");

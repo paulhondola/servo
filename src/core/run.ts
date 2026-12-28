@@ -22,7 +22,7 @@ import {
 } from "../adapters/git.ts";
 import { runHooks } from "../adapters/hooks.ts";
 import { requireApproval } from "./approvals.ts";
-import { loadConfig, type ServoConfig } from "./config.ts";
+import { loadBaseConfig, type ServoConfig } from "./config.ts";
 import { parsePlan, parseSpec, type DocumentHeaders, type Plan } from "./plan.ts";
 import {
   bindWorkspacePlan,
@@ -177,16 +177,43 @@ function checkArtifactPath(path: string, kind: "spec" | "plan", config: ServoCon
   );
 }
 
-function inferModeFromPath(path: string, config: ServoConfig): DeliveryMode | null {
+/** Infer delivery mode (`"full"` or `"fast"`) from an artifact path, matching the more specific prefix first and consulting `workspaceMode` when `specsDir === plansDir`. */
+export function inferArtifactMode(
+  path: string,
+  config: ServoConfig,
+  workspaceMode?: DeliveryMode,
+): DeliveryMode | null {
+  const normalized = path.replace(/\\/g, "/");
   const specsDir = normalizeDir(config.paths.specsDir);
   const plansDir = normalizeDir(config.paths.plansDir);
-  if (path.startsWith(`${specsDir}/`)) {
+  const inSpecs = normalized.startsWith(`${specsDir}/`);
+  const inPlans = normalized.startsWith(`${plansDir}/`);
+  if (inSpecs && inPlans) {
+    if (specsDir.length > plansDir.length) {
+      return "full";
+    }
+    if (plansDir.length > specsDir.length) {
+      return "fast";
+    }
+    return workspaceMode ?? null;
+  }
+  if (inSpecs) {
     return "full";
   }
-  if (path.startsWith(`${plansDir}/`)) {
+  if (inPlans) {
     return "fast";
   }
   return null;
+}
+
+/** Infer artifact kind (`"spec"` or `"plan"`) from an artifact path using `inferArtifactMode`. */
+export function inferArtifactKind(
+  path: string,
+  config: ServoConfig,
+  workspaceMode?: DeliveryMode,
+): "spec" | "plan" {
+  const mode = inferArtifactMode(path, config, workspaceMode) ?? workspaceMode;
+  return mode === "fast" ? "plan" : "spec";
 }
 
 function assertRegularFile(
@@ -353,6 +380,12 @@ function draftedPlanPath(root: string, run: Run, config: ServoConfig): string | 
   if (workspace?.plan && workspace.plan.startsWith(`${plansDir}/`)) {
     return workspace.plan;
   }
+  let diffBase = run.base;
+  try {
+    diffBase = git(root, "merge-base", `origin/${config.defaultBranch}`, "HEAD").trim();
+  } catch {
+    // Fall back to run.base when origin/<defaultBranch> is unavailable.
+  }
   const committed = git(
     root,
     "diff",
@@ -360,7 +393,7 @@ function draftedPlanPath(root: string, run: Run, config: ServoConfig): string | 
     "--name-only",
     "--no-renames",
     "-z",
-    run.start,
+    diffBase,
     "HEAD",
     "--",
     plansDir,
@@ -451,7 +484,12 @@ export function checkFiles(
   const [delivery] = changedPaths(root, base, config.paths.forbiddenDelivery);
   requireCondition(!delivery, `The branch changes a forbidden delivery file: ${delivery}.`);
   const declared = new Set(allowedRuleFiles);
-  const rule = changedPaths(root, base, config.paths.protectedRules).find(
+  const protectedRules = config.paths.protectedRules.some(
+    (entry) => posix.normalize(entry.replaceAll("\\", "/")) === ".servo/config.toml",
+  )
+    ? config.paths.protectedRules
+    : [...config.paths.protectedRules, ".servo/config.toml"];
+  const rule = changedPaths(root, base, protectedRules).find(
     (filePath) => !declared.has(filePath),
   );
   requireCondition(
@@ -465,7 +503,8 @@ export function draftPlan(
   root: string,
   path: string,
 ): { tasks: { number: number; title: string; boxes: number }[]; headers: DocumentHeaders; warnings: string[] } {
-  const config = loadConfig(root);
+  const current = load(root);
+  const config = loadBaseConfig(root, current?.base, current?.allowedRuleFiles);
   checkArtifactPath(path, "plan", config);
   assertRegularFile(root, path, "plan");
   const plan = parsePlan(readFileSync(join(root, path), "utf8"));
@@ -508,7 +547,9 @@ export function draftPlan(
 
 /** Bind a committed plan to the active phase workspace and/or active full-mode run after verification. */
 export function registerPhasePlan(root: string, path: string, checkedCommit: string): Run | null {
-  const config = loadConfig(root);
+  const current = load(root);
+  const activeRun = current && !current.done ? current : null;
+  const config = loadBaseConfig(root, activeRun?.base, activeRun?.allowedRuleFiles);
   checkArtifactPath(path, "plan", config);
   assertRegularFile(root, path, "plan", true);
   const trimmedChecked = typeof checkedCommit === "string" ? checkedCommit.trim() : "";
@@ -534,8 +575,6 @@ export function registerPhasePlan(root: string, path: string, checkedCommit: str
   );
 
   const workspace = phaseWorkspace(root);
-  const current = load(root);
-  const activeRun = current && !current.done ? current : null;
   requireCondition(
     workspace !== null || activeRun !== null,
     "Open a registered phase workspace before binding a plan.",
@@ -635,7 +674,8 @@ export function validateWorkspaceArtifact(
   path: string,
   kind: "spec" | "plan",
 ): void {
-  const config = loadConfig(root);
+  const run = load(root);
+  const config = loadBaseConfig(root, run?.base, run?.allowedRuleFiles);
   checkArtifactPath(path, kind, config);
   assertRegularFile(root, path, kind, true);
   const local = phaseWorkspace(root);
@@ -643,7 +683,6 @@ export function validateWorkspaceArtifact(
     requireCondition(branch(root) === local.branch, `The phase's delivery branch is ${local.branch}.`);
   }
   const localBound = kind === "spec" ? local?.spec : local?.plan;
-  const run = load(root);
   const runBound = kind === "spec" ? run?.spec : run?.plan;
   if (localBound === path || (local && !localBound && runBound === path)) {
     readCommittedFile(root, path, kind);
@@ -688,18 +727,17 @@ export function validateWorkspaceArtifact(
 /** Start or resume a delivery run in `full` (spec-bound) or `fast` (plan-bound) mode. */
 export function start(root: string, artifactPath?: string, options?: { accept?: boolean }): Run {
   const accept = options?.accept ?? false;
-  const config = loadConfig(root);
+  const current = load(root);
+  const config = loadBaseConfig(root, current?.base, current?.allowedRuleFiles);
   const defaultBranch = config.defaultBranch;
   const defaultRef = `origin/${defaultBranch}`;
+  const workBranch = branch(root);
+  const workspace = phaseWorkspace(root);
   if (artifactPath !== undefined) {
-    const inferred = inferModeFromPath(artifactPath, config);
-    const kind = inferred === "fast" ? "plan" : "spec";
+    const kind = inferArtifactKind(artifactPath, config, workspace?.mode);
     checkArtifactPath(artifactPath, kind, config);
     assertRegularFile(root, artifactPath, kind, true);
   }
-  const current = load(root);
-  const workBranch = branch(root);
-  const workspace = phaseWorkspace(root);
 
   const effectivePath =
     artifactPath ??
@@ -813,7 +851,8 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
       }
     }
 
-    checkFiles(root, base, approval.allowedRuleFiles, config);
+    const acceptConfig = loadBaseConfig(root, base, approval.allowedRuleFiles);
+    checkFiles(root, base, approval.allowedRuleFiles, acceptConfig);
 
     const unchangedHead = head(root) === current.head;
     const review =
@@ -849,12 +888,18 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
     });
   }
 
-  const inferredMode = inferModeFromPath(effectivePath, config);
+  const inferredMode = inferArtifactMode(effectivePath, config, workspace?.mode);
   if (inferredMode === null) {
     const fallbackKind = workspace?.mode === "fast" ? "plan" : "spec";
     checkArtifactPath(effectivePath, fallbackKind, config);
     throw new Error(
       `Invalid artifact path: ${effectivePath} must be under ${normalizeDir(config.paths.specsDir)} or ${normalizeDir(config.paths.plansDir)}.`,
+    );
+  }
+  if (workspace) {
+    requireCondition(
+      workspace.mode === inferredMode,
+      `This workspace is registered for "${workspace.mode}" mode, not "${inferredMode}" mode.`,
     );
   }
 
@@ -888,7 +933,8 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
     resolved.length === 0,
     `Someone resolved a conflict with ${defaultBranch} before this run; inspect ${resolved.map((merge) => `git show --remerge-diff ${merge}`).join(", ")} first.`,
   );
-  checkFiles(root, base, approval.allowedRuleFiles, config);
+  const startConfig = loadBaseConfig(root, base, approval.allowedRuleFiles);
+  checkFiles(root, base, approval.allowedRuleFiles, startConfig);
 
   const rounds: Run["rounds"] = {
     plan: { heads: [], limit: BASE_LIMITS.plan },
@@ -938,7 +984,7 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
 }
 
 function acceptCommits(root: string, run: Run, number: number | null): Run {
-  const config = loadConfig(root);
+  const config = loadBaseConfig(root, run.base, run.allowedRuleFiles);
   requireCondition(isClean(root), "The checkout has uncommitted changes.");
   requireCondition(
     isAncestor(root, run.head, "HEAD"),
@@ -1008,7 +1054,7 @@ export function fix(root: string): Run {
     return accepted;
   }
   const kind = run.ci?.head === run.head && run.ci.result === "failed" ? "ci" : "review";
-  const defaultBranch = loadConfig(root).defaultBranch;
+  const defaultBranch = loadBaseConfig(root, run.base, run.allowedRuleFiles).defaultBranch;
   return save(root, {
     ...accepted,
     landing: {
@@ -1100,7 +1146,7 @@ export function pendingTask(root: string, run: Run): { number: number; title: st
 
 /** Return the `origin/<defaultBranch>` commit merged onto `run.head` by `HEAD`, or `null`. */
 export function mergedMain(root: string, run: Run, defaultBranch?: string): string | null {
-  const targetBranch = defaultBranch ?? loadConfig(root).defaultBranch;
+  const targetBranch = defaultBranch ?? loadBaseConfig(root, run.base, run.allowedRuleFiles).defaultBranch;
   const [ours, theirs, ...more] = git(root, "rev-list", "--parents", "-1", "HEAD").split(" ").slice(1);
   return ours === run.head &&
     theirs &&
@@ -1208,7 +1254,7 @@ export function status(
     return null;
   }
   const lookupPr = findPrFn ?? (() => null);
-  const config = loadConfig(root);
+  const config = loadBaseConfig(root, run.base, run.allowedRuleFiles);
   const deferred = run.review?.findings.filter((finding) => finding.deferred) ?? [];
   const report = (next: Next, pr: PullRequestLike | null = null): Status => ({
     mode: run.mode,

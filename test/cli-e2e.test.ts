@@ -312,13 +312,15 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
     const tmpBin = makeTempDir("servo-e2e-bin-");
     const skillDirA = makeTempDir("servo-e2e-skills-a-");
     const skillDirB = makeTempDir("servo-e2e-skills-b-");
+    const plainDir = makeTempDir("servo-e2e-plain-");
+    const fakeGh = installFakeGh({ pr: null, runs: [], mergeSetsMerged: true });
     const { root } = createRepoWithOrigin();
 
-    // Run `servo setup` from a directory outside the servo repo to confirm repoRoot discovery.
+    // Run `servo setup` from a plain non-git directory outside the servo repo.
     const setupRes = runCli(
-      root,
+      plainDir,
       ["setup", "--bin-dir", tmpBin, "--skill-dirs", `${skillDirA},${skillDirB}`],
-      { stateHome },
+      { stateHome, fakeBin: fakeGh.fakeBin },
     );
     const setupJson = parseJsonStdout<{
       shimPath: string;
@@ -331,7 +333,7 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
     expect(setupJson.bunPath).toBe(process.execPath);
     expect(setupJson.tools.bun.length).toBeGreaterThan(0);
     expect(setupJson.tools.git.length).toBeGreaterThan(0);
-    expect(setupJson.tools.gh.length).toBeGreaterThan(0);
+    expect(setupJson.tools.gh).toContain("fake");
 
     const shimMode = statSync(setupJson.shimPath).mode;
     expect(shimMode & 0o111).not.toBe(0);
@@ -360,23 +362,29 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
     writeRel(fakeRepo, "skills/demo-skill/SKILL.md", "---\nname: demo-skill\n---\n");
     writeRel(fakeRepo, "skills/not-a-skill/README.md", "No SKILL.md here\n");
 
-    const skillSetup = runSetup({
-      repoRoot: fakeRepo,
-      binDir: makeTempDir("servo-e2e-bin-2-"),
-      skillDirs: [skillDirA, skillDirB],
-    });
-    expect(skillSetup.linkedSkills).toEqual(["demo-skill"]);
-    expect(readlinkSync(join(skillDirA, "demo-skill"))).toBe(join(fakeRepo, "skills", "demo-skill"));
-    expect(readlinkSync(join(skillDirB, "demo-skill"))).toBe(join(fakeRepo, "skills", "demo-skill"));
-    expect(existsSync(join(skillDirA, "not-a-skill"))).toBe(false);
+    const origPath = process.env.PATH;
+    try {
+      process.env.PATH = `${fakeGh.fakeBin}${delimiter}${origPath ?? ""}`;
+      const skillSetup = runSetup({
+        repoRoot: fakeRepo,
+        binDir: makeTempDir("servo-e2e-bin-2-"),
+        skillDirs: [skillDirA, skillDirB],
+      });
+      expect(skillSetup.linkedSkills).toEqual(["demo-skill"]);
+      expect(readlinkSync(join(skillDirA, "demo-skill"))).toBe(join(fakeRepo, "skills", "demo-skill"));
+      expect(readlinkSync(join(skillDirB, "demo-skill"))).toBe(join(fakeRepo, "skills", "demo-skill"));
+      expect(existsSync(join(skillDirA, "not-a-skill"))).toBe(false);
 
-    // Re-running setup is idempotent.
-    const skillSetupAgain = runSetup({
-      repoRoot: fakeRepo,
-      binDir: makeTempDir("servo-e2e-bin-3-"),
-      skillDirs: [skillDirA, skillDirB],
-    });
-    expect(skillSetupAgain.linkedSkills).toEqual(["demo-skill"]);
+      // Re-running setup is idempotent.
+      const skillSetupAgain = runSetup({
+        repoRoot: fakeRepo,
+        binDir: makeTempDir("servo-e2e-bin-3-"),
+        skillDirs: [skillDirA, skillDirB],
+      });
+      expect(skillSetupAgain.linkedSkills).toEqual(["demo-skill"]);
+    } finally {
+      process.env.PATH = origPath;
+    }
   });
 
   test("zero-config repo fast-track E2E", () => {

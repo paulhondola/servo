@@ -192,6 +192,9 @@ export function parsePlan(text: string): Plan {
     const fenceUpdate = updateFenceState(line, fence);
     fence = fenceUpdate.next;
     if (fenceUpdate.isFenceLine || fence !== null) {
+      if (fenceUpdate.isFenceLine) {
+        activeHeader = null;
+      }
       normalizedLines.push(line);
       continue;
     }
@@ -268,6 +271,9 @@ export function parseSpec(text: string): SpecDocument {
     const fenceUpdate = updateFenceState(line, fence);
     fence = fenceUpdate.next;
     if (fenceUpdate.isFenceLine || fence !== null) {
+      if (fenceUpdate.isFenceLine) {
+        activeHeader = null;
+      }
       continue;
     }
 

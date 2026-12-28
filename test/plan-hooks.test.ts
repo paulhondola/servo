@@ -244,6 +244,38 @@ describe("parseSpec", () => {
     expect(parsedH2.hasMustSection).toBe(true);
     expect(parsedH2.hasLaterSection).toBe(true);
   });
+
+  test("resets activeHeader on fenced code blocks in both parsePlan and parseSpec", () => {
+    const planWithFenceAfterHeader = [
+      "# Plan",
+      "",
+      "**Rule files changed:**",
+      "```md",
+      "- `SHOULD_NOT_BE_PARSED.md`",
+      "```",
+      "- `AFTER_FENCE.md`",
+      "",
+      "### Task 1: Alpha",
+      "- [ ] Step",
+    ].join("\n");
+    const parsedPlan = parsePlan(planWithFenceAfterHeader);
+    expect(parsedPlan.headers.ruleFiles).toEqual([]);
+
+    const specWithFenceAfterHeader = [
+      "# Spec",
+      "",
+      "**Shared code:**",
+      "~~~md",
+      "- ignored fenced entry",
+      "~~~",
+      "- post-fence bullet must not continue header",
+      "",
+      "## Must",
+      "- Stay intact.",
+    ].join("\n");
+    const parsedSpec = parseSpec(specWithFenceAfterHeader);
+    expect(parsedSpec.headers.sharedCode).toEqual([]);
+  });
 });
 
 describe("runHooks", () => {

@@ -13,7 +13,14 @@ import {
   ownMerge,
   requireCondition,
 } from "../src/adapters/git.ts";
-import { CORE_REVIEWERS, FULL_REVIEWERS, loadConfig, stateHome } from "../src/core/config.ts";
+import {
+  CORE_REVIEWERS,
+  FULL_REVIEWERS,
+  loadBaseConfig,
+  loadConfig,
+  loadConfigAt,
+  stateHome,
+} from "../src/core/config.ts";
 
 let tempRoots: string[] = [];
 let savedStateHome: string | undefined;
@@ -136,7 +143,7 @@ describe("loadConfig", () => {
       join(home, "defaults.toml"),
       `
 [agents]
-failover = "antigravity"
+failover = "opencode"
 
 [skills.required]
 implementer = ["superpowers:test-driven-development", "ponytail", "superpowers:verification-before-completion"]
@@ -181,7 +188,7 @@ exclusive_labels = ["page"]
       "requirements",
     ]);
     expect(cfg.reviewers.extra).toEqual(["grounding", "usability"]);
-    expect(cfg.agents.failover).toBe("antigravity");
+    expect(cfg.agents.failover).toBe("opencode");
     expect(cfg.skills.required.implementer).toEqual([
       "superpowers:test-driven-development",
       "ponytail",
@@ -235,6 +242,107 @@ exclusive_labels = ["page"]
     mkdirSync(join(symlinkRepo, ".servo"), { recursive: true });
     symlinkSync(targetFile, join(symlinkRepo, ".servo", "config.toml"));
     expect(() => loadConfig(symlinkRepo)).toThrow(/symlink|regular file/i);
+
+    const symlinkDirRepo = makeTempDir("servo-symdir-");
+    const realServoDir = makeTempDir("servo-realdir-");
+    writeFileSync(join(realServoDir, "config.toml"), "schema_version = 1\n", "utf8");
+    symlinkSync(realServoDir, join(symlinkDirRepo, ".servo"));
+    expect(() => loadConfig(symlinkDirRepo)).toThrow(/regular directory/i);
+
+    const symlinkDefaultsState = makeTempDir("servo-sym-defaults-");
+    const saved = process.env.SERVO_STATE_HOME;
+    try {
+      process.env.SERVO_STATE_HOME = symlinkDefaultsState;
+      symlinkSync(targetFile, join(symlinkDefaultsState, "defaults.toml"));
+      const cleanRepo = makeTempDir("servo-clean-");
+      expect(() => loadConfig(cleanRepo)).toThrow(/regular file/i);
+
+      rmSync(join(symlinkDefaultsState, "defaults.toml"));
+      writeFileSync(join(symlinkDefaultsState, "defaults.toml"), "[agents\nbroken =", "utf8");
+      expect(() => loadConfig(cleanRepo)).toThrow(/defaults\.toml.*TOML/i);
+
+      const symStateParent = makeTempDir("servo-sym-state-parent-");
+      const symState = join(symStateParent, "linked-state");
+      symlinkSync(symlinkDefaultsState, symState);
+      process.env.SERVO_STATE_HOME = symState;
+      expect(() => loadConfig(cleanRepo)).toThrow(/regular directory/i);
+    } finally {
+      process.env.SERVO_STATE_HOME = saved;
+    }
+  });
+
+  test("loadConfigAt and loadBaseConfig always protect .servo/config.toml, reject git symlinks, and prevent weakening base guards", () => {
+    const repo = makeTempDir("servo-basecfg-");
+    initGitRepo(repo, "main");
+    writeRepoConfig(
+      repo,
+      `
+schema_version = 1
+[paths]
+protected_rules = ["AGENTS.md"]
+forbidden_delivery = [".mcp.json"]
+[hooks]
+pre_land = ["echo trusted"]
+`,
+    );
+    git(repo, "add", ".servo/config.toml");
+    git(repo, "commit", "-m", "base config omitting .servo/config.toml");
+    const baseSha = head(repo);
+
+    // Always treats .servo/config.toml as protected even when omitted from repo config.
+    const baseCfg = loadConfigAt(repo, baseSha);
+    expect(baseCfg.paths.protectedRules).toContain(".servo/config.toml");
+    expect(baseCfg.paths.protectedRules).toContain("AGENTS.md");
+    expect(baseCfg.hooks.preLand).toEqual(["echo trusted"]);
+
+    // Tamper on a delivery branch to clear protected_rules, forbidden_delivery, and hooks.
+    git(repo, "checkout", "-b", "feat/tamper");
+    writeRepoConfig(
+      repo,
+      `
+schema_version = 1
+[paths]
+protected_rules = []
+forbidden_delivery = []
+[hooks]
+pre_land = []
+`,
+    );
+    git(repo, "add", ".servo/config.toml");
+    git(repo, "commit", "-m", "tamper config");
+
+    // Without declaring .servo/config.toml, base config is used untouched.
+    const undeclared = loadBaseConfig(repo, baseSha, []);
+    expect(undeclared.paths.protectedRules).toEqual(["AGENTS.md", ".servo/config.toml"]);
+    expect(undeclared.paths.forbiddenDelivery).toEqual([".mcp.json"]);
+    expect(undeclared.hooks.preLand).toEqual(["echo trusted"]);
+
+    // Even when declared, base protectedRules (including .servo/config.toml) and forbiddenDelivery cannot be weakened.
+    const declared = loadBaseConfig(repo, baseSha, [".servo/config.toml"]);
+    expect(declared.paths.protectedRules).toContain("AGENTS.md");
+    expect(declared.paths.protectedRules).toContain(".servo/config.toml");
+    expect(declared.paths.forbiddenDelivery).toContain(".mcp.json");
+    expect(declared.hooks.preLand).toEqual([]);
+
+    // Symlinked .servo/config.toml committed at a revision is refused by loadConfigAt.
+    git(repo, "checkout", "-b", "feat/sym-file", baseSha);
+    rmSync(join(repo, ".servo/config.toml"));
+    const outside = join(makeTempDir("servo-outside-cfg-"), "real.toml");
+    writeFileSync(outside, "schema_version = 1\n", "utf8");
+    symlinkSync(outside, join(repo, ".servo/config.toml"));
+    git(repo, "add", ".servo/config.toml");
+    git(repo, "commit", "-m", "symlink config.toml");
+    expect(() => loadConfigAt(repo, head(repo))).toThrow(/regular file/i);
+
+    // Symlinked .servo dir committed at a revision is refused by loadConfigAt.
+    git(repo, "checkout", "-b", "feat/sym-dir", baseSha);
+    rmSync(join(repo, ".servo"), { recursive: true, force: true });
+    const outsideDir = makeTempDir("servo-outside-dir-");
+    writeFileSync(join(outsideDir, "config.toml"), "schema_version = 1\n", "utf8");
+    symlinkSync(outsideDir, join(repo, ".servo"));
+    git(repo, "add", ".servo");
+    git(repo, "commit", "-m", "symlink .servo dir");
+    expect(() => loadConfigAt(repo, head(repo))).toThrow(/regular directory/i);
   });
 });
 

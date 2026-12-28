@@ -1,6 +1,7 @@
 import { unguarded, type WriteGuard } from "../core/claim.ts";
-import { loadConfig } from "../core/config.ts";
+import { loadBaseConfig } from "../core/config.ts";
 import {
+  checkFiles,
   knownBlockers,
   loadActive,
   openBlockers,
@@ -406,8 +407,8 @@ export async function ci(
     whole?: boolean;
   },
 ): Promise<CiOutcome> {
-  const config = loadConfig(root);
   const run = loadActive(root);
+  const config = loadBaseConfig(root, run.base, run.allowedRuleFiles);
   assertPlanBoundAndReviewed(run);
   requireCondition(pendingTask(root, run) === null, "Finish all plan tasks before checking CI.");
   requireCondition(head(root) === run.head, "HEAD has commits this run hasn't accepted.");
@@ -497,13 +498,14 @@ export async function ready(
   root: string,
   options?: { wait?: (ms: number) => Promise<unknown>; write?: WriteGuard },
 ): Promise<ReadyResult> {
-  const config = loadConfig(root);
   const run = loadActive(root);
+  const config = loadBaseConfig(root, run.base, run.allowedRuleFiles);
   assertPlanBoundAndReviewed(run);
   requireCondition(pendingTask(root, run) === null, "Finish all plan tasks before marking the PR ready.");
   requireCondition(isClean(root), "The checkout has uncommitted changes.");
   requireCondition(head(root) === run.head, "HEAD has commits this run hasn't accepted.");
   requireCondition(!run.landing, "The PR is already in landing.");
+  checkFiles(root, run.base, run.allowedRuleFiles, config);
 
   const pr = findPr(root, run);
   assertPrMatchesRun(root, run, pr, config.defaultBranch);
@@ -592,14 +594,20 @@ export async function ready(
   const landing = writeGuard(() => {
     const latest = loadActive(root);
     requireCondition(latest.head === revision, "The delivery HEAD changed while finalizing ready state.");
+    const resolved = (latest.resolved?.length ?? 0) > 0;
     const waived = latest.review?.findings.some(
       (finding) => finding.severity === "blocker" && Boolean(finding.waived),
     ) ?? false;
+    const hold = resolved
+      ? "conflict resolved by an agent"
+      : waived
+        ? "a blocker was waived"
+        : undefined;
     const nextLanding: Landing = {
       reviewed: revision,
       laps: 0,
       fixed: [],
-      ...(waived ? { hold: "a blocker was waived" } : {}),
+      ...(hold ? { hold } : {}),
     };
     save(root, {
       ...withoutReadyPending(latest),

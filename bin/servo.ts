@@ -14,13 +14,14 @@ import {
   type Activity,
   type WriteGuard,
 } from "../src/core/claim.ts";
-import { loadConfig } from "../src/core/config.ts";
+import { loadBaseConfig } from "../src/core/config.ts";
 import { land, update } from "../src/core/land.ts";
 import { parsePlan, parseSpec } from "../src/core/plan.ts";
 import { review } from "../src/core/review.ts";
 import {
   draftPlan,
   fix,
+  inferArtifactKind,
   load,
   note,
   registerPhasePlan,
@@ -232,22 +233,12 @@ function normalizeDirPrefix(dir: string): string {
   return normalized.length > 0 ? `${normalized}/` : "";
 }
 
-function inferArtifactKind(root: string, artifactPath: string): "spec" | "plan" {
-  const config = loadConfig(root);
-  const normalized = artifactPath.replace(/\\/g, "/");
-  const plansPrefix = normalizeDirPrefix(config.paths.plansDir);
-  if (plansPrefix.length > 0 && normalized.startsWith(plansPrefix)) {
-    return "plan";
-  }
-  return "spec";
-}
-
 function assertNotOwnedByOtherWorkspace(
   root: string,
   artifactPath: string,
   kind: "spec" | "plan",
 ): void {
-  const config = loadConfig(root);
+  const config = loadBaseConfig(root, load(root)?.base);
   const resolvedRoot = realpathSync(root);
   const owners = workspaceRoots(root).filter((other) => {
     if (!existsSync(other) || realpathSync(other) === resolvedRoot) {
@@ -291,7 +282,7 @@ function validateArtifactForCommand(
     validateWorkspaceArtifact(root, artifactPath, kind);
     return;
   }
-  const config = loadConfig(root);
+  const config = loadBaseConfig(root, load(root)?.base);
   const expectedPrefix = normalizeDirPrefix(
     kind === "spec" ? config.paths.specsDir : config.paths.plansDir,
   );
@@ -623,7 +614,9 @@ async function main(): Promise<void> {
       );
       const result = runGuarded(root, token, argv, () => {
         if (artifactPath !== undefined) {
-          const kind = inferArtifactKind(root, artifactPath);
+          const local = phaseWorkspace(root);
+          const baseConfig = loadBaseConfig(root, load(root)?.base);
+          const kind = inferArtifactKind(artifactPath, baseConfig, local?.mode);
           validateArtifactForCommand(root, artifactPath, kind);
         }
         const started = start(root, artifactPath, { accept: flags.has("--accept") });

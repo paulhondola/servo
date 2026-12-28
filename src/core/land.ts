@@ -11,7 +11,7 @@ import {
 import { findPr } from "../adapters/github.ts";
 import { runHooks, type HookContext } from "../adapters/hooks.ts";
 import { findApproval } from "./approvals.ts";
-import { loadConfig, type ServoConfig } from "./config.ts";
+import { loadBaseConfig, type ServoConfig } from "./config.ts";
 import { parsePlan } from "./plan.ts";
 import {
   approvedPlan,
@@ -245,9 +245,9 @@ function hasWaivedBlocker(run: Run): boolean {
 /** Merge `origin/<defaultBranch>` onto the active delivery before entering landing, or verify a resolved merge. */
 export function update(root: string): Status {
   checkGitVersion(root);
-  const config = loadConfig(root);
-  const defaultBranch = config.defaultBranch;
   const run = loadActive(root);
+  const config = loadBaseConfig(root, run.base, run.allowedRuleFiles);
+  const defaultBranch = config.defaultBranch;
   requireCondition(!run.landing, "The PR is already in landing; use land instead.");
   requireCondition(isClean(root), "The checkout has uncommitted changes.");
 
@@ -308,9 +308,9 @@ export function update(root: string): Status {
 /** Advance a ready delivery through guarded `origin/<defaultBranch>` merges, live approval verification, and auto-merge. */
 export function land(root: string): Status {
   checkGitVersion(root);
-  const config = loadConfig(root);
-  const defaultBranch = config.defaultBranch;
   const run = loadActive(root);
+  const config = loadBaseConfig(root, run.base, run.allowedRuleFiles);
+  const defaultBranch = config.defaultBranch;
   requireCondition(run.landing !== undefined, "The PR isn't ready to land yet.");
   const landing = run.landing;
 
@@ -376,14 +376,19 @@ export function land(root: string): Status {
     return requireStatus(root);
   }
 
+  const resolved = (run.resolved?.length ?? 0) > 0;
   const waived = hasWaivedBlocker(run);
   const blockers = run.review ? openBlockers(run.review) : [];
-  if (!landing.hold && (waived || blockers.length > 0)) {
+  if (!landing.hold && (resolved || waived || blockers.length > 0)) {
     save(root, {
       ...run,
       landing: {
         ...landing,
-        hold: waived ? "a blocker was waived" : "open review blockers remain",
+        hold: resolved
+          ? "conflict resolved by an agent"
+          : waived
+            ? "a blocker was waived"
+            : "open review blockers remain",
       },
     });
     return requireStatus(root);
@@ -406,6 +411,8 @@ export function land(root: string): Status {
     acceptLandMerge(target, outcome.head, false);
     return requireStatus(root);
   }
+
+  checkFiles(root, target, run.allowedRuleFiles, config);
 
   if (openDifferences(run).length > 0) {
     return requireStatus(root);
@@ -457,6 +464,23 @@ export function land(root: string): Status {
       parsePlan(git(root, "show", `HEAD:${run.plan}`)).body === approvedPlan(root, run).body,
     "The plan changed since it was approved.",
   );
+
+  const preLandConflicts = runPreLand(root, config, {
+    root,
+    branch: run.branch,
+    head: run.head,
+    ours: run.head,
+    target,
+    base: run.base,
+    resolving: false,
+  });
+  if (preLandConflicts.length > 0) {
+    save(root, {
+      ...run,
+      landing: { ...landing, resolving: { target, conflicts: preLandConflicts } },
+    });
+    return requireStatus(root);
+  }
 
   gh(root, "pr", "merge", String(pr.number), "--merge", "--match-head-commit", run.head);
   const after = findPr(root, run);

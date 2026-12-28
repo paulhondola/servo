@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -13,6 +14,7 @@ import { dirname, join } from "node:path";
 
 import { git, head } from "../src/adapters/git.ts";
 import { recordApproval, revokeApproval } from "../src/core/approvals.ts";
+import { ready } from "../src/adapters/github.ts";
 import { CORE_REVIEWERS } from "../src/core/config.ts";
 import { land, update } from "../src/core/land.ts";
 import { review } from "../src/core/review.ts";
@@ -961,5 +963,152 @@ console.log(JSON.stringify({ ok: true }));`,
       target: conflictTarget,
       conflicts: ["src/shared.ts"],
     });
+  });
+
+  test("land fails closed on crashing, malformed, or failing pre_land hook even when origin/main has not advanced", () => {
+    // Crashing hook on already-up-to-date branch.
+    {
+      const { root } = createRepoWithOrigin();
+      const crashHook = makeHookScript(
+        "crash-uptodate.ts",
+        `console.error("boom"); process.exit(2);`,
+      );
+      const { pr } = setupFastLanding(root, {
+        configToml: `[hooks]\npre_land = ["${crashHook}"]\n`,
+      });
+      const fakeGh = installFakeGh(pr);
+
+      expect(() => land(root)).toThrow(/Pre-land hook failed/i);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+    }
+
+    // Malformed JSON hook on already-up-to-date branch.
+    {
+      const { root } = createRepoWithOrigin();
+      const badHook = makeHookScript("bad-uptodate.ts", `console.log("{broken");`);
+      const { pr } = setupFastLanding(root, {
+        configToml: `[hooks]\npre_land = ["${badHook}"]\n`,
+      });
+      const fakeGh = installFakeGh(pr);
+
+      expect(() => land(root)).toThrow(/Pre-land hook failed.*invalid JSON/i);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+    }
+
+    // Failing hook reporting conflicts on already-up-to-date branch transitions to resolve.
+    {
+      const { root } = createRepoWithOrigin();
+      const conflictHook = makeHookScript(
+        "conflict-uptodate.ts",
+        `console.log(JSON.stringify({ ok: false, conflicts: ["schema.sql"] }));`,
+      );
+      const { pr } = setupFastLanding(root, {
+        configToml: `[hooks]\npre_land = ["${conflictHook}"]\n`,
+      });
+      const fakeGh = installFakeGh(pr);
+
+      const res = land(root);
+      expect(res.next.step).toBe("resolve");
+      if (res.next.step === "resolve") {
+        expect(res.next.conflicts).toEqual(["schema.sql"]);
+      }
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+    }
+  });
+
+  test("ready and land hold PR when run.resolved contains a prior conflict resolution", async () => {
+    // ready() sets hold when run.resolved is non-empty.
+    {
+      const { root } = createRepoWithOrigin();
+      const { doneHead, pr } = setupFastLanding(root);
+      const cur = load(root)!;
+      save(root, {
+        ...cur,
+        landing: undefined,
+        resolved: ["deadbeef00000000000000000000000000000000"],
+      });
+      installFakeGh({ ...pr, isDraft: false, headRefOid: doneHead });
+
+      const readyRes = await ready(root, { wait: async () => {} });
+      expect(readyRes.landing.hold).toBe("conflict resolved by an agent");
+    }
+
+    // land() enforces hold when run.resolved is non-empty even if landing.hold was absent.
+    {
+      const { root } = createRepoWithOrigin();
+      const { pr } = setupFastLanding(root);
+      const cur = load(root)!;
+      save(root, {
+        ...cur,
+        resolved: ["deadbeef00000000000000000000000000000000"],
+      });
+      const fakeGh = installFakeGh(pr);
+
+      const landRes = land(root);
+      expect(landRes.next.step).toBe("held");
+      expect(landRes.landing?.hold).toBe("conflict resolved by an agent");
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+    }
+  });
+
+  test("land refuses forged non-conflicting merge commit whose tree does not match ownMerge", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root);
+    const target = advanceOriginMain(origin, "UPSTREAM.md", "upstream\n", "advance main");
+    git(root, "fetch", "origin", "main");
+
+    const mergeRes = spawnSync("git", ["merge", "--no-commit", "--no-ff", target], {
+      cwd: root,
+      encoding: "utf8",
+    });
+    expect(mergeRes.status).toBe(0);
+    writeRel(root, "src/sneaky.ts", "export const forged = true;\n");
+    git(root, "add", "src/sneaky.ts");
+    git(root, "commit", "--no-edit");
+
+    const fakeGh = installFakeGh(pr);
+    expect(() => land(root)).toThrow(/does not match a clean merge/i);
+    expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+  });
+
+  test("ready and land refuse delivery branch tampering with .servo/config.toml", async () => {
+    const { root } = createRepoWithOrigin();
+    const baseConfig = [
+      "schema_version = 1",
+      "[paths]",
+      'protected_rules = ["AGENTS.md"]',
+      'forbidden_delivery = [".mcp.json"]',
+      "[hooks]",
+      'pre_land = ["echo guard"]',
+      "",
+    ].join("\n");
+    const { pr } = setupFastLanding(root, { configToml: baseConfig });
+    const tamperHead = commitFile(
+      root,
+      ".servo/config.toml",
+      'schema_version = 1\n[paths]\nprotected_rules = []\nforbidden_delivery = []\n[hooks]\npre_land = []\n',
+      "tamper config on delivery branch",
+    );
+    const cur = load(root)!;
+    save(root, {
+      ...cur,
+      head: tamperHead,
+      ci: { head: tamperHead, result: "passed", runId: 901, attempt: 1 },
+      review: cur.review ? { ...cur.review, head: tamperHead } : null,
+      landing: undefined,
+    });
+    const fakeGh = installFakeGh({ ...pr, headRefOid: tamperHead });
+
+    await expect(ready(root, { wait: async () => {} })).rejects.toThrow(
+      /protected rule file.*\.servo\/config\.toml/i,
+    );
+
+    const afterAttempt = load(root)!;
+    save(root, {
+      ...afterAttempt,
+      landing: { reviewed: tamperHead, laps: 0, fixed: [] },
+    });
+    expect(() => land(root)).toThrow(/protected rule file.*\.servo\/config\.toml/i);
+    expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
   });
 });

@@ -14,12 +14,15 @@ import { dirname, join } from "node:path";
 import { git, head } from "../src/adapters/git.ts";
 import { recordApproval } from "../src/core/approvals.ts";
 import { loadConfig } from "../src/core/config.ts";
+import { update } from "../src/core/land.ts";
 import {
   BASE_LIMITS,
   approvedPlan,
   checkFiles,
   draftPlan,
   fix,
+  inferArtifactKind,
+  inferArtifactMode,
   knownBlockers,
   load,
   loadActive,
@@ -597,5 +600,181 @@ describe("servo delivery state machine", () => {
     const bound = registerPhasePlan(wtRoot, "docs/plans/phase-a.md", planCommit);
     expect(bound).toBeNull();
     expect(() => validateWorkspaceArtifact(wtRoot, "docs/plans/phase-a.md", "plan")).not.toThrow();
+  });
+
+  test("delivery branch editing or creating .servo/config.toml to disarm guards is refused by start, task, and plan bind", () => {
+    const baseConfig = [
+      "schema_version = 1",
+      "[paths]",
+      'protected_rules = ["AGENTS.md"]',
+      'forbidden_delivery = [".mcp.json"]',
+      "[hooks]",
+      'pre_land = ["echo guard"]',
+      "",
+    ].join("\n");
+    const tamperConfig =
+      'schema_version = 1\n[paths]\nprotected_rules = []\nforbidden_delivery = []\n[hooks]\npre_land = []\n';
+
+    // start() refuses branch that edited .servo/config.toml.
+    {
+      const { root } = createRepoWithOrigin();
+      commitFile(root, ".servo/config.toml", baseConfig, "base servo config");
+      git(root, "push", "origin", "main");
+      git(root, "checkout", "-b", "feat/tamper-start");
+      commitFile(root, "docs/plans/fast.md", planMarkdown(), "add plan");
+      commitFile(root, ".servo/config.toml", tamperConfig, "clear guards");
+      recordApproval({
+        root,
+        artifactPath: "docs/plans/fast.md",
+        mode: "fast",
+        autoMerge: false,
+        allowedRuleFiles: [],
+        source: "chat",
+      });
+      expect(() => start(root, "docs/plans/fast.md")).toThrow(/protected rule file.*\.servo\/config\.toml/i);
+    }
+
+    // task() refuses tampering introduced after start().
+    {
+      const { root } = createRepoWithOrigin();
+      commitFile(root, ".servo/config.toml", baseConfig, "base servo config");
+      git(root, "push", "origin", "main");
+      git(root, "checkout", "-b", "feat/tamper-task");
+      commitFile(root, "docs/plans/task-tamper.md", planMarkdown(), "add plan");
+      recordApproval({
+        root,
+        artifactPath: "docs/plans/task-tamper.md",
+        mode: "fast",
+        autoMerge: false,
+        allowedRuleFiles: [],
+        source: "chat",
+      });
+      start(root, "docs/plans/task-tamper.md");
+      writeRel(root, "docs/plans/task-tamper.md", planMarkdown({ task1Done: true }));
+      writeRel(root, ".servo/config.toml", tamperConfig);
+      git(root, "add", "docs/plans/task-tamper.md", ".servo/config.toml");
+      git(root, "commit", "-m", "task 1 plus tamper config");
+      expect(() => task(root, 1)).toThrow(/protected rule file.*\.servo\/config\.toml/i);
+    }
+
+    // plan bind refuses tampering introduced before registerPhasePlan().
+    {
+      const { root } = createRepoWithOrigin();
+      commitFile(root, ".servo/config.toml", baseConfig, "base servo config");
+      git(root, "push", "origin", "main");
+      git(root, "checkout", "-b", "feat/tamper-bind");
+      commitFile(root, "docs/specs/bind.md", specMarkdown(), "add spec");
+      recordApproval({
+        root,
+        artifactPath: "docs/specs/bind.md",
+        mode: "full",
+        autoMerge: false,
+        allowedRuleFiles: [],
+        source: "chat",
+      });
+      start(root, "docs/specs/bind.md");
+      writeRel(root, "docs/plans/bind.md", planMarkdown());
+      writeRel(root, ".servo/config.toml", tamperConfig);
+      git(root, "add", "docs/plans/bind.md", ".servo/config.toml");
+      git(root, "commit", "-m", "plan plus tamper config");
+      expect(() => registerPhasePlan(root, "docs/plans/bind.md", head(root))).toThrow(
+        /protected rule file.*\.servo\/config\.toml/i,
+      );
+    }
+
+    // Creating .servo/config.toml on a delivery branch in a zero-config repo is also refused.
+    {
+      const { root } = createRepoWithOrigin();
+      git(root, "checkout", "-b", "feat/create-cfg");
+      commitFile(root, "docs/plans/newcfg.md", planMarkdown(), "add plan");
+      commitFile(root, ".servo/config.toml", tamperConfig, "create config on branch");
+      recordApproval({
+        root,
+        artifactPath: "docs/plans/newcfg.md",
+        mode: "fast",
+        autoMerge: false,
+        allowedRuleFiles: [],
+        source: "chat",
+      });
+      expect(() => start(root, "docs/plans/newcfg.md")).toThrow(
+        /protected rule file.*\.servo\/config\.toml/i,
+      );
+    }
+  });
+
+  test("draftedPlanPath ignores unrelated plans merged in from origin/main", () => {
+    const { root, origin } = createRepoWithOrigin();
+    git(root, "checkout", "-b", "feat/draft-merge");
+    commitFile(root, "docs/specs/demo.md", specMarkdown(), "add spec");
+    recordApproval({
+      root,
+      artifactPath: "docs/specs/demo.md",
+      mode: "full",
+      autoMerge: false,
+      allowedRuleFiles: [],
+      source: "chat",
+    });
+    start(root, "docs/specs/demo.md");
+
+    // Advance origin/main with an unrelated plan.
+    const mainClone = makeTempDir("servo-main-plan-");
+    git(mainClone, "clone", "-b", "main", origin, ".");
+    git(mainClone, "config", "user.name", "Main User");
+    git(mainClone, "config", "user.email", "main@example.com");
+    commitFile(mainClone, "docs/plans/unrelated.md", planMarkdown(), "unrelated plan on main");
+    git(mainClone, "push", "origin", "main");
+
+    // Accept the merge from origin/main via update(root).
+    update(root);
+
+    // status() must stay at step: "plan", not mistake docs/plans/unrelated.md for our plan.
+    expect(status(root)?.next).toEqual({ step: "plan" });
+
+    // Once our branch commits its own plan, status() surfaces that one.
+    commitFile(root, "docs/plans/ours.md", planMarkdown(), "add our plan");
+    expect(status(root)?.next).toEqual({ step: "check-plan", plan: "docs/plans/ours.md" });
+  });
+
+  test("inferArtifactMode/inferArtifactKind handle nested prefixes and shared dirs, and start enforces workspace.mode", () => {
+    const { root } = createRepoWithOrigin();
+    const baseCfg = loadConfig(root);
+
+    // Nested plansDir under specsDir matches the longer prefix first.
+    const nestedPlansCfg = {
+      ...baseCfg,
+      paths: { ...baseCfg.paths, specsDir: "docs/work", plansDir: "docs/work/plans" },
+    };
+    expect(inferArtifactMode("docs/work/plans/item.md", nestedPlansCfg)).toBe("fast");
+    expect(inferArtifactKind("docs/work/plans/item.md", nestedPlansCfg)).toBe("plan");
+    expect(inferArtifactMode("docs/work/item.md", nestedPlansCfg)).toBe("full");
+    expect(inferArtifactKind("docs/work/item.md", nestedPlansCfg)).toBe("spec");
+
+    // Equal specsDir and plansDir consult workspaceMode.
+    const sharedDirCfg = {
+      ...baseCfg,
+      paths: { ...baseCfg.paths, specsDir: "docs/items", plansDir: "docs/items" },
+    };
+    expect(inferArtifactMode("docs/items/a.md", sharedDirCfg, "fast")).toBe("fast");
+    expect(inferArtifactKind("docs/items/a.md", sharedDirCfg, "fast")).toBe("plan");
+    expect(inferArtifactMode("docs/items/a.md", sharedDirCfg, "full")).toBe("full");
+    expect(inferArtifactKind("docs/items/a.md", sharedDirCfg, "full")).toBe("spec");
+    expect(inferArtifactMode("docs/items/a.md", sharedDirCfg)).toBeNull();
+
+    // start() refuses mismatched artifact mode for a registered workspace.
+    const wtRoot = join(makeTempDir("servo-wt-mode-"), "mode-check");
+    git(root, "worktree", "add", "--no-track", "-b", "feat/mode-check", wtRoot, "origin/main");
+    registerCurrentWorkspace(wtRoot, { mode: "full" });
+    commitFile(wtRoot, "docs/plans/wrong-mode.md", planMarkdown(), "add fast plan in full workspace");
+    recordApproval({
+      root: wtRoot,
+      artifactPath: "docs/plans/wrong-mode.md",
+      mode: "fast",
+      autoMerge: false,
+      allowedRuleFiles: [],
+      source: "chat",
+    });
+    expect(() => start(wtRoot, "docs/plans/wrong-mode.md")).toThrow(
+      /registered for "full" mode, not "fast" mode/i,
+    );
   });
 });
