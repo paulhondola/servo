@@ -1,0 +1,300 @@
+import { git, head, isAncestor, isClean, requireCondition } from "../adapters/git.ts";
+import { findPr, type PullRequest } from "../adapters/github.ts";
+import { loadBaseConfig, type ServoConfig } from "./config.ts";
+import {
+  loadActive,
+  openBlockers,
+  pendingTask,
+  save,
+  type Finding,
+  type Review,
+  type Run,
+} from "./run.ts";
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function assertPlanBoundAndReviewed(run: Run): void {
+  requireCondition(Boolean(run.plan && run.planBlob), "No plan has been bound to this run yet.");
+  requireCondition(
+    !(run.reviewPlan && !run.planReviewed),
+    "The bound plan is waiting for human review; run start --accept after reviewing it.",
+  );
+}
+
+function requiredRoles(run: Run, config: ServoConfig, openBlockerRoles: Set<string>): string[] {
+  if (run.landing?.hold) {
+    return [...new Set(config.reviewers.holdRoles)];
+  }
+  if (!run.review?.head) {
+    return [...new Set([...config.reviewers.activeCore, ...config.reviewers.extra])];
+  }
+  if (run.review.head === run.head) {
+    return [...new Set(run.review.coverage.map((entry) => entry.role))];
+  }
+  return [...new Set([...config.reviewers.followUpWholePr, ...openBlockerRoles])];
+}
+
+function deriveIssuesPrefix(prUrl: string): string {
+  requireCondition(
+    /\/pull\/\d+$/.test(prUrl),
+    `Cannot derive repository issues URL from PR URL: ${prUrl}.`,
+  );
+  return prUrl.replace(/\/pull\/\d+$/, "/issues/");
+}
+
+function validateFinding(
+  finding: unknown,
+  allowedRoles: Set<string>,
+  allowedInvariants: Set<string>,
+  issuesPrefix: string,
+): Finding {
+  requireCondition(
+    typeof finding === "object" && finding !== null && !Array.isArray(finding),
+    "Every review finding must be an object.",
+  );
+  const record = finding as Record<string, unknown>;
+  requireCondition(
+    record.severity === "blocker" || record.severity === "advice",
+    'Every review finding severity must be "blocker" or "advice".',
+  );
+  requireCondition(
+    isNonEmptyString(record.role) && allowedRoles.has(record.role),
+    `Review finding references unknown reviewer role "${String(record.role ?? "")}".`,
+  );
+  requireCondition(
+    isNonEmptyString(record.where),
+    "Every review finding must include a non-empty where location.",
+  );
+  requireCondition(
+    isNonEmptyString(record.problem),
+    "Every review finding must include a non-empty problem description.",
+  );
+
+  if (record.waived !== undefined) {
+    requireCondition(record.severity === "blocker", "Only blocker findings can be waived.");
+    requireCondition(
+      isNonEmptyString(record.waived),
+      "A waived blocker must include a non-empty waiver reason.",
+    );
+  }
+
+  let breaks: string[] | undefined;
+  if (record.severity === "blocker") {
+    requireCondition(
+      Array.isArray(record.breaks) &&
+        record.breaks.length > 0 &&
+        record.breaks.every(isNonEmptyString),
+      "Every blocker finding must declare a non-empty breaks array.",
+    );
+    const list = record.breaks as string[];
+    if (list.includes("none")) {
+      requireCondition(
+        list.length === 1,
+        'A blocker finding with "none" in breaks cannot list other invariants.',
+      );
+    } else {
+      const unknown = list.find((entry) => !allowedInvariants.has(entry));
+      requireCondition(
+        unknown === undefined,
+        `Blocker finding lists unknown invariant "${unknown}".`,
+      );
+      requireCondition(
+        new Set(list).size === list.length,
+        "Blocker finding contains duplicate entries in breaks.",
+      );
+    }
+    breaks = [...list];
+  } else if (record.breaks !== undefined) {
+    requireCondition(
+      Array.isArray(record.breaks) && record.breaks.every(isNonEmptyString),
+      "Advice finding breaks field must be an array of non-empty strings when provided.",
+    );
+    breaks = [...(record.breaks as string[])];
+  }
+
+  if (record.deferred !== undefined) {
+    requireCondition(record.severity === "blocker", "Only blocker findings can be deferred.");
+    requireCondition(
+      breaks !== undefined && breaks.length === 1 && breaks[0] === "none",
+      'Deferred blocker findings must declare breaks: ["none"].',
+    );
+    requireCondition(
+      typeof record.deferred === "string" &&
+        record.deferred.startsWith(issuesPrefix) &&
+        /^\d+$/.test(record.deferred.slice(issuesPrefix.length)),
+      `Deferred blocker URL must match ${issuesPrefix}<number>.`,
+    );
+  }
+
+  return {
+    severity: record.severity,
+    role: record.role,
+    where: record.where,
+    problem: record.problem,
+    ...(record.waived !== undefined ? { waived: record.waived as string } : {}),
+    ...(breaks !== undefined ? { breaks } : {}),
+    ...(record.deferred !== undefined ? { deferred: record.deferred as string } : {}),
+  };
+}
+
+function carryForwardFindings(previous: Review | null, current: readonly Finding[]): Finding[] {
+  if (!previous) {
+    return [];
+  }
+  return previous.findings.filter((old) => {
+    if (old.severity !== "advice" && !old.waived && !old.deferred) {
+      return false;
+    }
+    // Preserve prior waivers unless re-filed as a waived blocker (ignoring unwaived advice/deferred/blocker downgrades).
+    const replaced = current.some(
+      (found) =>
+        found.role === old.role &&
+        found.where === old.where &&
+        found.problem === old.problem &&
+        (old.severity === "advice" ||
+          (found.severity === "blocker" && !(old.waived && !found.waived))),
+    );
+    return !replaced;
+  });
+}
+
+/** Validate and record a review report against configured preset roles, invariants, deferral rules, and waiver carry-forward. */
+export function review(
+  root: string,
+  report: Review,
+  pr?: PullRequest,
+): { blockers: Finding[]; advice: Finding[] } {
+  const run = loadActive(root);
+  const config = loadBaseConfig(root, run.base, run.allowedRuleFiles);
+  assertPlanBoundAndReviewed(run);
+  requireCondition(
+    pendingTask(root, run) === null,
+    "Finish all plan tasks before recording a review.",
+  );
+  requireCondition(isClean(root), "The checkout has uncommitted changes.");
+  requireCondition(head(root) === run.head, "HEAD has commits this run hasn't accepted.");
+
+  const resolvedPr = pr ?? findPr(root, run);
+  requireCondition(resolvedPr !== null, "No open pull request matches this delivery.");
+  requireCondition(
+    resolvedPr.state === "OPEN",
+    `PR ${resolvedPr.url} is ${resolvedPr.state.toLowerCase()}, not open.`,
+  );
+  requireCondition(
+    !resolvedPr.isCrossRepository,
+    `PR ${resolvedPr.url} is from a fork and cannot be reviewed for delivery.`,
+  );
+  requireCondition(
+    resolvedPr.baseRefName === config.defaultBranch,
+    `PR ${resolvedPr.url} doesn't target ${config.defaultBranch}.`,
+  );
+  requireCondition(
+    !run.pr || resolvedPr.number === run.pr.number,
+    `PR ${resolvedPr.url} does not match the delivery's bound PR #${run.pr?.number}.`,
+  );
+  requireCondition(
+    run.pr !== undefined || isAncestor(root, run.start, resolvedPr.headRefOid),
+    `The open PR does not contain this delivery's starting commit: ${resolvedPr.url}.`,
+  );
+  requireCondition(
+    resolvedPr.headRefOid === run.head,
+    `PR ${resolvedPr.url} head does not match the delivery commit ${run.head}.`,
+  );
+
+  requireCondition(
+    typeof report === "object" && report !== null && !Array.isArray(report),
+    "The review report must be a JSON object.",
+  );
+  requireCondition(report.head === run.head, `Review report head does not match ${run.head}.`);
+  const expectedBase = git(root, "merge-base", `origin/${config.defaultBranch}`, run.head).trim();
+  requireCondition(
+    report.mergeBase === expectedBase,
+    `Review report mergeBase does not match ${expectedBase}.`,
+  );
+  requireCondition(Array.isArray(report.coverage), "Review report coverage must be an array.");
+  requireCondition(Array.isArray(report.findings), "Review report findings must be an array.");
+
+  const previous = run.review;
+  const openBlockerRoles = previous
+    ? new Set(openBlockers(previous).map((finding) => finding.role))
+    : new Set<string>();
+  const neededRoles = requiredRoles(run, config, openBlockerRoles);
+  const allowedRoles = new Set([
+    ...config.reviewers.activeCore,
+    ...config.reviewers.extra,
+    ...config.reviewers.followUpWholePr,
+    ...config.reviewers.holdRoles,
+    ...neededRoles,
+    ...(previous?.findings.map((finding) => finding.role) ?? []),
+  ]);
+
+  const seenRoles = new Set<string>();
+  const normalizedCoverage: Review["coverage"] = report.coverage.map((entry) => {
+    requireCondition(
+      typeof entry === "object" && entry !== null && !Array.isArray(entry),
+      "Every coverage entry must be an object.",
+    );
+    requireCondition(
+      isNonEmptyString(entry.role) && allowedRoles.has(entry.role),
+      `Coverage entry references unknown reviewer role "${String(entry.role ?? "")}".`,
+    );
+    requireCondition(
+      !seenRoles.has(entry.role),
+      `Duplicate coverage entry for role "${entry.role}".`,
+    );
+    seenRoles.add(entry.role);
+    requireCondition(
+      entry.head === run.head,
+      `Coverage entry for role "${entry.role}" does not match commit ${run.head}.`,
+    );
+    requireCondition(
+      isNonEmptyString(entry.status) && isNonEmptyString(entry.evidence),
+      `Coverage entry for role "${entry.role}" must include non-empty status and evidence.`,
+    );
+    requireCondition(
+      !(
+        entry.status.trim().toLowerCase() === "no applicable change" &&
+        openBlockerRoles.has(entry.role)
+      ),
+      `Role "${entry.role}" cannot report "no applicable change" while it has an open blocker.`,
+    );
+    return {
+      role: entry.role,
+      head: entry.head,
+      status: entry.status,
+      evidence: entry.evidence,
+    };
+  });
+
+  const missingRoles = neededRoles.filter((role) => !seenRoles.has(role));
+  requireCondition(
+    missingRoles.length === 0,
+    `Review is missing required roles: ${missingRoles.join(", ")}.`,
+  );
+
+  const allowedInvariants = new Set(config.invariants);
+  const issuesPrefix = deriveIssuesPrefix(resolvedPr.url);
+  const normalizedFindings = report.findings.map((finding) =>
+    validateFinding(finding, allowedRoles, allowedInvariants, issuesPrefix),
+  );
+  const carried = carryForwardFindings(previous, normalizedFindings);
+  const combined: Review = {
+    head: report.head,
+    mergeBase: report.mergeBase,
+    coverage: normalizedCoverage,
+    findings: [...normalizedFindings, ...carried],
+  };
+
+  save(root, {
+    ...run,
+    review: combined,
+    ...(run.landing?.hold ? { landing: { ...run.landing, reviewed: run.head } } : {}),
+  });
+
+  return {
+    blockers: openBlockers(combined),
+    advice: combined.findings.filter((finding) => finding.severity === "advice"),
+  };
+}
