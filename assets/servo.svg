@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#24272C" />
+      <stop offset="100%" stop-color="#101215" />
+    </linearGradient>
+
+    <path id="arm" d="M 68 0 L 39.74 -244.59 A 40 40 0 0 0 -39.74 -244.59 L -68 0 Z" />
+
+    <g id="arm-holes" fill="#000000">
+      <circle cx="0" cy="-126" r="16" />
+      <circle cx="0" cy="-183" r="16" />
+      <circle cx="0" cy="-240" r="16" />
+    </g>
+
+    <mask id="cutouts" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect width="512" height="512" fill="#FFFFFF" />
+      <g transform="translate(256 256)">
+        <circle r="56" fill="none" stroke="#000000" stroke-width="14" />
+        <circle r="28" fill="none" stroke="#000000" stroke-width="14" />
+        <use href="#arm-holes" transform="rotate(45)" />
+        <use href="#arm-holes" transform="rotate(135)" />
+        <use href="#arm-holes" transform="rotate(225)" />
+        <use href="#arm-holes" transform="rotate(315)" />
+      </g>
+    </mask>
+  </defs>
+
+  
+  <rect width="512" height="512" fill="url(#bg)" />
+
+  <g mask="url(#cutouts)">
+    <g transform="translate(256 256)" fill="#FFFFFF">
+      <circle r="90" />
+      <use href="#arm" transform="rotate(45)" />
+      <use href="#arm" transform="rotate(135)" />
+      <use href="#arm" transform="rotate(225)" />
+      <use href="#arm" transform="rotate(315)" />
+    </g>
+  </g>
+</svg>

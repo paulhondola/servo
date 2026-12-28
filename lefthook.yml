@@ -1,0 +1,46 @@
+pre-commit:
+  piped: true
+  jobs:
+    - name: format
+      glob: "*.ts"
+      run: bun run biome format --write --no-errors-on-unmatched {staged_files}
+      stage_fixed: true
+
+    - name: lint
+      glob: "*.ts"
+      run: bun run biome lint --write --no-errors-on-unmatched {staged_files}
+      stage_fixed: true
+
+    - name: typecheck-and-build
+      group:
+        parallel: true
+        jobs:
+          - name: check
+            glob: "*.{ts,json}"
+            run: bun run check
+
+          - name: build
+            glob: "*.{ts,json}"
+            run: bun run build
+
+pre-push:
+  piped: true
+  jobs:
+    - name: static-checks
+      group:
+        parallel: true
+        jobs:
+          - name: format-check
+            run: bun run format:check
+
+          - name: lint
+            run: bun run lint
+
+          - name: check
+            run: bun run check
+
+          - name: build
+            run: bun run build
+
+    - name: test
+      run: unset $(git rev-parse --local-env-vars) && bun test
