@@ -2,3 +2,7 @@ node_modules/
 dist/
 .codegraph/
 .superpowers/
+
+# MacOS
+Icon?
+.DS_Store
