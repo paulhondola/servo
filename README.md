@@ -1,26 +1,198 @@
-# `servo`
+<div align="center">
+  <img src="assets/servo-icon.svg" alt="servo logo" width="120" height="120" />
+  <h1>servo</h1>
+  <p><strong>A standalone, Orca-native autonomous software factory.</strong></p>
+  <p>Human-directed planning upfront. Deterministic Bun guardrails and Orca-supervised autonomous delivery downstream.</p>
 
-A standalone, Orca-native autonomous software factory built around a thin, zero-dependency Bun TypeScript gatekeeper CLI and portable role prompts, skills, and an Orca Bot playbook.
+  <p>
+    <img src="https://img.shields.io/badge/status-M1%20implemented-2ea043?style=flat-square" alt="Status: M1 implemented" />
+    <img src="https://img.shields.io/badge/bun-%3E%3D%201.5-f9f1e1?style=flat-square&logo=bun&logoColor=14151a" alt="Bun >= 1.5" />
+    <img src="https://img.shields.io/badge/dependencies-zero-1f6feb?style=flat-square" alt="Zero runtime dependencies" />
+    <a href="https://orca.dev"><img src="https://img.shields.io/badge/runtime-Orca--native-24272c?style=flat-square" alt="Orca-native" /></a>
+  </p>
 
-- **Interactive planning** happens in an Orca worktree chat (`/phase` or `/fast`).
-- **One local-TTY Green Flag** stamps the committed spec (or fast-track mini-plan) in `~/.local/state/servo/approvals.sqlite`.
-- **Autonomous execution** runs through Orca's native CLI (`orca worktree`, `orca orchestration`, `orca automations`, `orca browser`/`computer`/`emulator`) while `servo` deterministically enforces every safety invariant: commit linearity, immutable `specBlob`/`planBlob`, task checkboxes, protected/forbidden paths, `Differs from the spec:` gates, waiver carry-forward, fail-closed repo hooks, `ownMerge` clean-merge proofs, and guarded auto-merge vs. human hold.
+  <p>
+    <a href="#how-an-iteration-works">How It Works</a> ·
+    <a href="#sprints-waves-and-retros">Waves &amp; Retros</a> ·
+    <a href="#the-self-improvement-loop">Self-Improvement</a> ·
+    <a href="#how-servo-uses-orca">Orca Integration</a> ·
+    <a href="#quick-start">Quick Start</a> ·
+    <a href="#roadmap">Roadmap</a>
+  </p>
+</div>
 
-See [docs/spec.md](docs/spec.md) for the full architecture specification.
+> [!NOTE]
+> **Early Preview:** **Milestone 1** (the zero-dependency deterministic core CLI, `.servo/config.toml`, Spec-level Green Flag, `--fast` mode, and zero-network test suite) is implemented and usable today. **Milestones 2–5** (canonical prompts & skill enforcement, the `servo` Orca Bot, parallel `/wave` sprints, and two-tier `/retro` self-improvement) are in active development—see [docs/spec.md](docs/spec.md) for the full architecture specification.
 
 ---
 
-## Requirements
+## Why `servo`?
 
-- [Bun](https://bun.sh) `>= 1.5` (native TypeScript execution, `Bun.TOML.parse`, built-in `node:sqlite` and `bun test`)
-- `git >= 2.38` (required for `git merge-tree --write-tree`)
-- [GitHub CLI](https://cli.github.com/) (`gh`), authenticated
-- [Orca](https://orca.app) CLI (`orca`, optional for headless/M1 CLI use; used by M2+ skills and Bot orchestration)
+- **Human taste upfront, machine discipline downstream:** Interactive planning (`/phase`) explores, grills open decisions, tests unproven doubts in disposable worktrees, and produces a committed `spec.md`. One local-TTY **Green Flag** hands execution off to an autonomous pipeline.
+- **Deterministic gatekeeper, not prompt hope:** An LLM conducts judgment calls; a thin, zero-dependency Bun CLI mechanically enforces commit linearity, immutable `specBlob` / `planBlob`, protected paths, waiver carry-forward, `ownMerge` byte-for-byte proofs, retry caps, and guarded auto-merge.
+- **Orca-native, zero custom daemon:** `servo` never rebuilds terminal orchestration, webhook servers, or token-burning polling loops. Orca supervises every live worker, sleeps at zero tokens with `watch-pr`, and surfaces decisions as desktop/mobile `Needs you` cards.
+- **Closed-loop self-improvement:** Just like a servo actuator correcting against feedback, every development iteration closes with a two-tier `/retro` that audits real transcripts and feeds lessons, hooks, and rules straight into the next iteration.
+
+---
+
+## How an Iteration Works
+
+Every feature or fix moves through a strict trust boundary: interactive design in an Orca **Worktree Chat**, one tamper-proof **Local-TTY Green Flag**, and autonomous delivery conducted by the **`servo` Orca Bot** under deterministic CLI gates.
+
+```mermaid
+flowchart TD
+    subgraph FRONT["1. Interactive Front End — Orca Worktree Chat"]
+        PHASE["/phase<br/>Explore · Grill · Test Doubts · spec.md"]
+        FAST["/fast<br/>Brief + 1–3 task mini-plan"]
+    end
+
+    GF{"2. Local-TTY Green Flag<br/>servo greenflag stamps approvals.sqlite<br/>(pins specBlob or planBlob)"}
+
+    subgraph AUTO["3. Autonomous Delivery — servo Orca Bot + servo CLI Gates"]
+        PLAN["Autonomous Planning<br/>planner + dual cross-model plan-check<br/>(claude:opus + antigravity · max 3 rounds)"]
+        BUILD["Task-by-Task Build & Real Verification<br/>implementer + 'Check it for real'<br/>(browser · computer · emulator · benchmark)<br/>gated by servo task"]
+        REVIEW["Publish PR · Event-Driven CI · Parallel Review<br/>watch-pr / short-job overlap + core 4 / full 8 reviewers<br/>+ cause-first ci-fixer & review-fixer"]
+        LAND{"Guarded Landing<br/>ownMerge proof + pre_land hooks"}
+        MERGE["Auto-Merge<br/>(TTY green flag · clean · zero waivers)"]
+        HOLD["Held — Needs you card<br/>(waiver, conflict, post-review fix, or --chat)"]
+    end
+
+    PHASE --> GF
+    FAST --> GF
+    GF -- "full mode" --> PLAN
+    GF -- "--fast mode" --> BUILD
+    PLAN -- "planBlob locked" --> BUILD
+    BUILD --> REVIEW
+    REVIEW -- "fix round" --> REVIEW
+    REVIEW -- "CI green & 0 blockers" --> LAND
+    LAND -- "clean & authorized" --> MERGE
+    LAND -- "human sign-off required" --> HOLD
+```
+
+### Hard Guardrails & Circuit Breakers
+
+| Invariant | Mechanical Enforcement |
+| --- | --- |
+| **Auto-merge authority** | Requires a live local-TTY entry in `~/.local/state/servo/approvals.sqlite` matching the exact committed `specBlob` (or `planBlob` in `--fast`). Chat/mobile approvals (`--chat`) always pause at `held`. |
+| **Protected & forbidden paths** | Delivery branches can never touch `servo` itself or `forbidden_delivery` paths (e.g., `.servo/hooks`, `.mcp.json`). Edits to `protected_rules` must be declared upfront on the approved spec/plan header. |
+| **Bounded retry budgets** | CLI-enforced caps: max **3** plan-check rounds, **3** CI fix rounds (1 rerun per flake signature), **2** review fix rounds (+1 `--extra` for invariant-breaking defects), and **5** landing merge laps. |
+| **No silent drops** | Spec differences (`Differs from the spec:`), waivers, and review advice carry forward deterministically across rounds; `pre_plan_check`, `pre_ready`, and `pre_land` repo hooks fail closed. |
+| **Quota failover** | Claude rate limits fail over automatically to `antigravity` at **zero retry-round cost** and switch back once the cooldown expires. |
+
+---
+
+## Sprints, Waves, and Retros
+
+Rather than running one monolithic agent session across a sprint, `servo` breaks work into isolated **phases** (single cards or features) that can run sequentially or in parallel **waves** (`/wave`, up to 3 concurrent phases). Every merged iteration closes with its own `/retro` before its worktree is torn down.
+
+```mermaid
+flowchart LR
+    BOARD["Sprint Backlog / Component Spec<br/>(opt-in GitHub Projects v2 · blockedBy · exclusive_labels)"]
+
+    subgraph WAVE["Concurrent /wave Execution — Isolated Orca Worktrees"]
+        W1["Phase A Worktree<br/>Bot Item #1"]
+        W2["Phase B Worktree<br/>Bot Item #2"]
+        W3["Phase C Worktree<br/>Bot Item #3"]
+    end
+
+    RES[("resources.sqlite<br/>• Disjoint localhost port blocks<br/>• Exclusive emulator / GUI / benchmark leases<br/>• Serialized per-repo land queue (Lands after)")]
+
+    RETRO["Per-Iteration /retro<br/>Audit · Score · Archive · Teardown<br/>(orca worktree rm)"]
+
+    BOARD --> W1
+    BOARD --> W2
+    BOARD --> W3
+    W1 <--> RES
+    W2 <--> RES
+    W3 <--> RES
+    W1 -- "merged" --> RETRO
+    W2 -- "merged" --> RETRO
+    W3 -- "merged" --> RETRO
+    RETRO -- "unblocked cards + fresh lessons" --> BOARD
+```
+
+- **Zero cross-phase interference:** Port blocks (reconciled with `orca ports`), shared Mac verification surfaces (`ios-simulator`, `android-emulator`, `gui`, `benchmark`), and final landing (`**Lands after:**` DAG ordering) are coordinated in `resources.sqlite`, not agent memory.
+- **Full observability:** Every phase is tracked as an Orca Bot Item (`In progress` / `Waiting` / `Needs you` / `Done`), and every active worker stays live and inspectable under its worktree tab.
+
+---
+
+## The Self-Improvement Loop
+
+A software factory that never learns repeats the same review churn and CI flakes on every sprint. After each merged iteration, `/retro` runs a governed feedback loop that never silently mutates rules behind your back.
+
+```mermaid
+flowchart LR
+    COLLECT["1. Collect Evidence<br/>servo retro resolve<br/>• slug.jsonl & PR / CI history<br/>• Claude & Antigravity transcripts<br/>• Skill-attestation audit<br/>• 1 brief human check-in"]
+    AUDIT["2. Audit & Score<br/>• Reviewer precision vs. misses<br/>• Deferred 'later' fallout<br/>• Verify previous retro helped<br/>  (prune rules that didn't)"]
+    GRAD{"3. Graduation Rule<br/>Seen 2x or 1x severe?<br/>Strongest lever first:<br/>Check / Linter → Rule → Prompt"}
+    WATCH["lessons/watch.jsonl<br/>(singletons tracked<br/>for future runs)"]
+    PRS["Two-Tier Human-Reviewed PRs<br/>• Universal fixes → servo<br/>• Repo rules / hooks → target repo<br/>+ telemetry.sqlite (servo stats)"]
+    NEXT["Next Iteration<br/>servo context + servo prepare<br/>hydrates watch items, rules & hooks"]
+
+    COLLECT --> AUDIT --> GRAD
+    GRAD -- "seen once" --> WATCH
+    GRAD -- "graduated" --> PRS
+    WATCH --> NEXT
+    PRS --> NEXT
+    NEXT -. "next phase / wave" .-> COLLECT
+```
+
+- **No silent prompt drift:** Every change to `servo` or the target repository lands as a small, human-reviewed PR.
+- **Anti-bloat check:** Each retro evaluates whether the *previous* retro's changes actually reduced rework—and proposes deleting rules or prompt lines that did not pull their weight.
+- **Transcript-verified skill enforcement:** `/retro` cross-checks the resolved `SKILL.md` paths injected by `servo prepare` against actual Orca worker transcripts to catch fake skill attestations.
+
+---
+
+## How `servo` Uses Orca
+
+`servo` splits into three strict layers: a thin deterministic CLI, a per-repo contract, and [**Orca**](https://orca.dev) as the local Mac execution runtime. The `servo` CLI never hardcodes `orca` flags in TypeScript; instead, canonical skills and the thin `bot/SOUL.md` playbook invoke Orca's native CLI directly.
+
+```mermaid
+flowchart TB
+    subgraph L1["Layer 1 — Standalone servo (Bun >= 1.5 · Zero Deps)"]
+        CLI["servo CLI (~/.local/bin/servo)<br/>State machine · Invariant gates · servo prepare (--spec-file)"]
+        STATE[("~/.local/state/servo/<br/>approvals.sqlite · resources.sqlite<br/>telemetry.sqlite · lessons/watch.jsonl")]
+        ASSETS["Portable Assets<br/>prompts/ · skills/ · bot/SOUL.md"]
+    end
+
+    subgraph L2["Layer 2 — Per-Repo Contract (Zero-Config Defaults)"]
+        REPO[".servo/config.toml<br/>Invariants · Reviewer presets · Skill bindings<br/>Optional fail-closed hooks & extra briefs"]
+    end
+
+    subgraph L3["Layer 3 — Orca Local Mac Runtime (No Custom Daemon)"]
+        WT["orca worktree<br/>Isolated phase, wave & probe worktrees"]
+        BOT["orca bot<br/>Bot Items · Needs you desktop/mobile cards"]
+        ORCH["orca orchestration<br/>Live Claude / Antigravity workers · worker-read"]
+        AUTO["orca automations<br/>watch-pr · workflow_finished · reset wakeups"]
+        VER["orca browser · computer · emulator · ports<br/>Real verification on leased local resources"]
+    end
+
+    L1 --> L2 --> L3
+```
+
+| Orca Primitive | Role in `servo` |
+| --- | --- |
+| **Worktree Chat & `orca worktree`** | Hosts interactive `/phase` and `/fast` sessions in isolated `<kind>/<slug>` worktrees (plus disposable child worktrees for probing unproven assumptions). |
+| **`servo` Orca Bot (`orca bot`)** | Drives autonomous `/deliver` and `/wave` runs with one tracked **Item** per phase (`In progress`, `Waiting`, `Needs you`, `Done`) and quick-reply escalation cards on desktop and mobile. |
+| **Live Workers (`orca orchestration`)** | Spawns fresh per-step workers (`planner`, `plan-checker`, `implementer`, `reviewers`, `ci-fixer`, `review-fixer`) from deterministic `--spec-file` payloads, supporting automatic Claude → Antigravity quota failover and provider-neutral transcript reads (`worker-read`, `orca search`). |
+| **Event-Driven Waits (`orca automations`)** | Uses `watch-pr` and `github.workflow_finished` to sleep at zero tokens until CI finishes, fails, conflicts, or gets review comments—and schedules one-shot wakeups when both model quotas hit cooldown. |
+| **Real Verification (`browser`, `computer`, `emulator`, `ports`)** | Executes each phase's `"Check it for real"` task against live local services, browsers, desktop apps, and iOS/Android simulators inside isolated data directories and leased port blocks. |
+
+---
 
 ## Quick Start
 
+### Requirements
+
+- [Bun](https://bun.sh) `>= 1.5` (native TypeScript execution, `Bun.TOML.parse`, built-in `node:sqlite`, and `bun test`)
+- `git >= 2.38` (required for `git merge-tree --write-tree`)
+- [GitHub CLI](https://cli.github.com/) (`gh`), authenticated
+- [Orca](https://orca.dev) CLI (`orca`, optional for headless M1 CLI usage; used by M2+ skills and Bot orchestration)
+
+### Install & Verify (M1)
+
 ```sh
-# Install dev tooling (TypeScript types only; zero runtime dependencies)
+# Install dev tooling (TypeScript types & Biome only; zero runtime dependencies)
 bun install
 
 # Type-check and run the zero-network test suite
@@ -31,17 +203,16 @@ bun test
 bun bin/servo.ts setup
 ```
 
-## Configuration (`.servo/config.toml`)
+### Configuration (`.servo/config.toml`)
 
-Any repository works with zero configuration using lean defaults (`core` 4 reviewers: `correctness`, `requirements`, `security`, `testing`; universal invariants: `main path`, `data integrity`, `privacy`, `security`).
+Any repository works with **zero configuration** using lean universal defaults (`core` 4 reviewers: `correctness`, `requirements`, `security`, `testing`; universal invariants: `main path`, `data integrity`, `privacy`, `security`).
 
-To customize invariants, reviewer presets (`core` or `full` + `extra`), CI `slow_jobs`, protected paths, external skill enforcement, opt-in GitHub Projects v2 board sync, or JSON stdin/stdout repo hooks, add `.servo/config.toml`. Optional user-wide overrides live in `~/.local/state/servo/defaults.toml`.
+Add `.servo/config.toml` to customize invariants, reviewer presets (`core` or `full` + repo `extra`), CI `slow_jobs`, protected paths, external skill enforcement, opt-in GitHub Projects v2 board sync, or fail-closed JSON stdin/stdout repo hooks. User-wide defaults live in `~/.local/state/servo/defaults.toml`.
 
 See [examples/groundly.config.toml](examples/groundly.config.toml) and [examples/schema-clash.hook.ts](examples/schema-clash.hook.ts) for a complete reference configuration and `pre_land` hook.
 
-## M1 CLI Surface
-
-All commands emit JSON on stdout on success and a single-sentence refusal on stderr with exit code `1` on failure.
+<details>
+<summary><strong>Current M1 CLI Surface</strong> — JSON on stdout, single-sentence refusal on stderr (exit 1)</summary>
 
 | Command | Purpose |
 | --- | --- |
@@ -56,12 +227,18 @@ All commands emit JSON on stdout on success and a single-sentence refusal on std
 | `servo task <n> \| fix \| note <text> \| round <plan\|ci\|review> [--extra]` | Gate commits, track spec differences, and enforce bounded retry budgets |
 | `servo ci [--wait] \| review <report.json> \| ready \| update \| land` | Run short-job CI overlap, validate preset review coverage & waivers, prove `ownMerge`, run hooks, and merge or hold |
 
+</details>
+
+---
+
 ## Roadmap
+
+Full design details live in [docs/spec.md](docs/spec.md).
 
 | Milestone | Scope | Status |
 | --- | --- | --- |
-| **M1** | Generalized Core CLI on Bun, `.servo/config.toml`, Spec-level Green Flag, `--fast`, `servo setup` ([plan](docs/plans/2026-12-28-milestone-1-core-cli.md)) | Implemented |
-| **M2** | Canonical `prompts/`, `src/core/skills.ts` (4-layer skill enforcement), `servo prepare`, global Orca skills | Planned |
+| **M1** | Generalized Core CLI on Bun, `.servo/config.toml`, Spec-level Green Flag, `--fast`, `servo setup` ([plan](docs/plans/2026-12-28-milestone-1-core-cli.md)) | **Implemented** |
+| **M2** | Canonical `prompts/`, `src/core/skills.ts` (4-layer skill enforcement), `servo prepare`, global Orca skills ([design](docs/specs/2026-12-28-milestone-2-design.md) · [plan](docs/plans/2026-12-28-milestone-2-prompts-skills-prepare.md)) | Planned |
 | **M3** | `servo` Orca Bot (`bot/SOUL.md`), `watch-pr`, opt-in GitHub Projects v2 board & scrubbed `later` issues | Planned |
 | **M4** | Orca-native `/wave`, `resources.sqlite` local Mac leases, automatic Claude → Antigravity quota failover | Planned |
 | **M5** | Two-tier `/retro`, `telemetry.sqlite` + `servo stats`, transcript skill-attestation audit | Planned |
