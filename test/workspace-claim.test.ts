@@ -136,6 +136,13 @@ describe("workspace lifecycle and registration", () => {
     expect(updated.spec).toBe("docs/specs/orca-ws.md");
     expect(updated.card).toBe("orca-ws");
 
+    // Once run.json exists, re-registering with the same mode succeeds, switching mode is refused.
+    writeRunFile(wsRoot);
+    expect(registerCurrentWorkspace(wsRoot, { mode: "fast" }).mode).toBe("fast");
+    expect(() => registerCurrentWorkspace(wsRoot, { mode: "full" })).toThrow(
+      /already started in "fast" mode and cannot switch to "full"/i,
+    );
+
     // Refuses registering the main repository checkout.
     const mainFeatureBranch = main;
     git(mainFeatureBranch, "checkout", "-b", "feat/main-checkout");
@@ -232,8 +239,17 @@ describe("workspace lifecycle and registration", () => {
     const { main } = createRepoWithOrigin();
     const customHome = makeTempDir("servo-home-");
 
-    // 1. Planning-only clean worktree can be removed.
+    // 1. Planning-only clean worktree refuses removal from a subdirectory inside itself, then removes cleanly from main.
     const planning = ensureWorkspace(main, "feat/planning-only", customHome);
+    const planningSubdir = join(planning.root, "nested", "dir");
+    mkdirSync(planningSubdir, { recursive: true });
+    writeFileSync(join(planningSubdir, "note.txt"), "ok\n", "utf8");
+    git(planning.root, "add", "nested/dir/note.txt");
+    git(planning.root, "commit", "-m", "add nested dir");
+    expect(existsSync(planning.root)).toBe(true);
+    expect(() => removeWorkspace(planningSubdir, "planning-only")).toThrow(
+      /outside the worktree/i,
+    );
     expect(existsSync(planning.root)).toBe(true);
     removeWorkspace(main, "planning-only");
     expect(existsSync(planning.root)).toBe(false);

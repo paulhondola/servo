@@ -435,6 +435,13 @@ export function registerCurrentWorkspace(
       `Phase "${phase}" already has a registered workspace at "${other?.root ?? ""}".`,
     );
 
+    if (requestedMode !== undefined && requestedMode !== base.mode) {
+      requireCondition(
+        !existsSync(join(stateDirectory(resolvedRoot), "run.json")),
+        `Phase "${phase}" already started in "${base.mode}" mode and cannot switch to "${requestedMode}".`,
+      );
+    }
+
     const spec = requestedSpec ?? base.spec;
     const card = requestedCard ?? base.card;
     return registerWorkspace({
@@ -603,7 +610,7 @@ export function removeWorkspace(root: string, phase: string): void {
       "Cannot remove the main repository worktree.",
     );
     requireCondition(
-      realpathSync(root) !== realpathSync(workspace.root),
+      gitDir(root) !== workspace.gitDir,
       "Run removeWorkspace from outside the worktree being removed.",
     );
     requireCondition(
