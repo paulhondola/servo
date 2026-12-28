@@ -132,7 +132,10 @@ function makeReviewReport(
   };
 }
 
-function installFakeGh(pr: FakePrState, mergeSetsMerged = true): {
+function installFakeGh(
+  pr: FakePrState,
+  mergeSetsMerged = true,
+): {
   logPath: string;
   readCalls: () => string[][];
   updatePr: (patch: Partial<FakePrState>) => void;
@@ -191,7 +194,12 @@ process.exit(1);
   };
 }
 
-function advanceOriginMain(origin: string, relPath: string, content: string, message: string): string {
+function advanceOriginMain(
+  origin: string,
+  relPath: string,
+  content: string,
+  message: string,
+): string {
   const mainClone = makeTempDir("servo-land-main-");
   git(mainClone, "clone", "-b", "main", origin, ".");
   git(mainClone, "config", "user.name", "Main User");
@@ -424,9 +432,20 @@ console.log(JSON.stringify({ ok: true }));`,
     const hookCalls = readFileSync(hookLog, "utf8")
       .split("\n")
       .filter(Boolean)
-      .map((line) => JSON.parse(line) as { ours: string; target: string; head: string; resolving: boolean });
+      .map(
+        (line) =>
+          JSON.parse(line) as { ours: string; target: string; head: string; resolving: boolean },
+      );
     expect(hookCalls.length).toBeGreaterThanOrEqual(2);
-    expect(hookCalls.some((c) => c.ours === doneHead && c.target === mainAdvance && c.head === mergeHead && c.resolving === false)).toBe(true);
+    expect(
+      hookCalls.some(
+        (c) =>
+          c.ours === doneHead &&
+          c.target === mainAdvance &&
+          c.head === mergeHead &&
+          c.resolving === false,
+      ),
+    ).toBe(true);
     expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
 
     // Simulate PR head update and CI passing on the new merge commit.
@@ -508,7 +527,9 @@ console.log(JSON.stringify({ ok: true }));`,
       const res = land(root);
       expect(res.next.step).toBe("held");
       expect(res.landing?.hold).toMatch(/approval ledger/i);
-      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(
+        false,
+      );
     }
 
     // 2. Chat approval (autoMerge: false).
@@ -520,7 +541,9 @@ console.log(JSON.stringify({ ok: true }));`,
       const res = land(root);
       expect(res.next.step).toBe("held");
       expect(res.landing?.hold).toMatch(/auto-merge/i);
-      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(
+        false,
+      );
     }
 
     // 3. Full mode revoked spec approval.
@@ -533,14 +556,21 @@ console.log(JSON.stringify({ ok: true }));`,
       const res = land(root);
       expect(res.next.step).toBe("held");
       expect(res.landing?.hold).toMatch(/approval ledger/i);
-      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(
+        false,
+      );
     }
   });
 
   test("land refuses auto-merge when full-mode spec changed relative to run.specBlob", () => {
     const { root } = createRepoWithOrigin();
     const { specPath, pr } = setupFullLanding(root);
-    const tamperHead = commitFile(root, specPath, makeSpec("- Tampered requirement."), "tamper spec");
+    const tamperHead = commitFile(
+      root,
+      specPath,
+      makeSpec("- Tampered requirement."),
+      "tamper spec",
+    );
     const current = load(root)!;
     save(root, {
       ...current,
@@ -558,7 +588,12 @@ console.log(JSON.stringify({ ok: true }));`,
   test("land holds when full-mode specBlob changed to an unapproved blob without SQLite approval", () => {
     const { root } = createRepoWithOrigin();
     const { specPath, pr } = setupFullLanding(root);
-    const newSpecHead = commitFile(root, specPath, makeSpec("- Unapproved spec change."), "edit spec");
+    const newSpecHead = commitFile(
+      root,
+      specPath,
+      makeSpec("- Unapproved spec change."),
+      "edit spec",
+    );
     const newSpecBlob = git(root, "rev-parse", `HEAD:${specPath}`).trim();
     const current = load(root)!;
     save(root, {
@@ -580,7 +615,12 @@ console.log(JSON.stringify({ ok: true }));`,
   test("land refuses auto-merge when full-mode plan body changed relative to run.planBlob", () => {
     const { root } = createRepoWithOrigin();
     const { planPath, pr } = setupFullLanding(root);
-    const tamperHead = commitFile(root, planPath, makePlan(true, "Unapproved full-mode plan edit."), "tamper plan");
+    const tamperHead = commitFile(
+      root,
+      planPath,
+      makePlan(true, "Unapproved full-mode plan edit."),
+      "tamper plan",
+    );
     const current = load(root)!;
     save(root, {
       ...current,
@@ -598,7 +638,12 @@ console.log(JSON.stringify({ ok: true }));`,
   test("land refuses auto-merge when fast-mode plan body changed relative to run.planBlob", () => {
     const { root } = createRepoWithOrigin();
     const { planPath, pr } = setupFastLanding(root);
-    const tamperHead = commitFile(root, planPath, makePlan(true, "Added unapproved text."), "tamper plan");
+    const tamperHead = commitFile(
+      root,
+      planPath,
+      makePlan(true, "Added unapproved text."),
+      "tamper plan",
+    );
     const current = load(root)!;
     save(root, {
       ...current,
@@ -668,7 +713,9 @@ console.log(JSON.stringify({ ok: true }));`,
 
       expect(() => land(root)).toThrow(/changed the approved spec file/i);
       expect(head(root)).toBe(doneHead);
-      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(
+        false,
+      );
     }
 
     // Fast mode: landing merge changing approved plan cleanly (no git conflict).
@@ -736,12 +783,19 @@ console.log(JSON.stringify({ ok: true }));`,
       save(root, { ...rev, landing: { reviewed: doneHead, laps: 0, fixed: [] } });
 
       // Change only a non-overlapping footer line on main so git merges cleanly without conflict.
-      advanceOriginMain(origin, planPath, planWithFooter(false, "Upstream plan edit."), "edit plan on main");
+      advanceOriginMain(
+        origin,
+        planPath,
+        planWithFooter(false, "Upstream plan edit."),
+        "edit plan on main",
+      );
       const fakeGh = installFakeGh(pr);
 
       expect(() => land(root)).toThrow(/changed the approved plan file/i);
       expect(head(root)).toBe(doneHead);
-      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(
+        false,
+      );
     }
   });
 
@@ -772,7 +826,12 @@ console.log(JSON.stringify({ ok: true }));`,
   test("land holds when a conflict was resolved during a landing merge", () => {
     const { root, origin } = createRepoWithOrigin();
     const { pr } = setupFastLanding(root);
-    advanceOriginMain(origin, "src/feature.ts", "export const value = 999;\n", "conflicting main edit");
+    advanceOriginMain(
+      origin,
+      "src/feature.ts",
+      "export const value = 999;\n",
+      "conflicting main edit",
+    );
     const fakeGh = installFakeGh(pr);
 
     const conflictStatus = land(root);
@@ -813,7 +872,12 @@ console.log(JSON.stringify({ ok: true }));`,
   test("land holds when a post-review fix landed during landing", () => {
     const { root } = createRepoWithOrigin();
     const { pr } = setupFastLanding(root);
-    const fixHead = commitFile(root, "src/feature.ts", "export const value = 42;\n", "post-review fix");
+    const fixHead = commitFile(
+      root,
+      "src/feature.ts",
+      "export const value = 42;\n",
+      "post-review fix",
+    );
     fix(root);
     const afterFix = load(root)!;
     expect(afterFix.landing?.hold).toMatch(/fixed after merging/i);
@@ -824,10 +888,14 @@ console.log(JSON.stringify({ ok: true }));`,
       ci: { head: fixHead, result: "passed", runId: 104, attempt: 1 },
     });
     const fakeGh = installFakeGh({ ...pr, headRefOid: fixHead });
-    review(root, makeReviewReport(fixHead, mergeBase, ["correctness", "requirements", "testing"], []), {
-      ...pr,
-      headRefOid: fixHead,
-    });
+    review(
+      root,
+      makeReviewReport(fixHead, mergeBase, ["correctness", "requirements", "testing"], []),
+      {
+        ...pr,
+        headRefOid: fixHead,
+      },
+    );
 
     const res = land(root);
     expect(res.next.step).toBe("held");
@@ -873,7 +941,9 @@ console.log(JSON.stringify({ ok: true }));`,
 
       expect(() => land(root)).toThrow(/Pre-land hook failed/i);
       expect(head(root)).toBe(doneHead);
-      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(
+        false,
+      );
     }
 
     // Hook outputs invalid JSON -> throws fail-closed and preserves HEAD.
@@ -888,7 +958,9 @@ console.log(JSON.stringify({ ok: true }));`,
 
       expect(() => land(root)).toThrow(/Pre-land hook failed.*invalid JSON/i);
       expect(head(root)).toBe(doneHead);
-      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(
+        false,
+      );
     }
   });
 
@@ -955,7 +1027,12 @@ console.log(JSON.stringify({ ok: true }));`,
     commitFile(root, "src/shared.ts", "ours\n", "add shared file");
     const current = load(root)!;
     save(root, { ...current, head: head(root) });
-    const conflictTarget = advanceOriginMain(origin, "src/shared.ts", "theirs\n", "conflicting shared file");
+    const conflictTarget = advanceOriginMain(
+      origin,
+      "src/shared.ts",
+      "theirs\n",
+      "conflicting shared file",
+    );
 
     const conflictStatus = update(root);
     expect(conflictStatus.next).toEqual({
@@ -979,7 +1056,9 @@ console.log(JSON.stringify({ ok: true }));`,
       const fakeGh = installFakeGh(pr);
 
       expect(() => land(root)).toThrow(/Pre-land hook failed/i);
-      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(
+        false,
+      );
     }
 
     // Malformed JSON hook on already-up-to-date branch.
@@ -992,7 +1071,9 @@ console.log(JSON.stringify({ ok: true }));`,
       const fakeGh = installFakeGh(pr);
 
       expect(() => land(root)).toThrow(/Pre-land hook failed.*invalid JSON/i);
-      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(
+        false,
+      );
     }
 
     // Failing hook reporting conflicts on already-up-to-date branch transitions to resolve.
@@ -1012,7 +1093,9 @@ console.log(JSON.stringify({ ok: true }));`,
       if (res.next.step === "resolve") {
         expect(res.next.conflicts).toEqual(["schema.sql"]);
       }
-      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(
+        false,
+      );
     }
   });
 
@@ -1047,7 +1130,9 @@ console.log(JSON.stringify({ ok: true }));`,
       const landRes = land(root);
       expect(landRes.next.step).toBe("held");
       expect(landRes.landing?.hold).toBe("conflict resolved by an agent");
-      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
+      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(
+        false,
+      );
     }
   });
 
@@ -1086,7 +1171,7 @@ console.log(JSON.stringify({ ok: true }));`,
     const tamperHead = commitFile(
       root,
       ".servo/config.toml",
-      'schema_version = 1\n[paths]\nprotected_rules = []\nforbidden_delivery = []\n[hooks]\npre_land = []\n',
+      "schema_version = 1\n[paths]\nprotected_rules = []\nforbidden_delivery = []\n[hooks]\npre_land = []\n",
       "tamper config on delivery branch",
     );
     const cur = load(root)!;

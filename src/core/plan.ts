@@ -35,12 +35,7 @@ interface FenceState {
 }
 
 type HeaderField =
-  | "ruleFiles"
-  | "landsAfter"
-  | "sharedCode"
-  | "card"
-  | "approvedRuns"
-  | "takesOver";
+  "ruleFiles" | "landsAfter" | "sharedCode" | "card" | "approvedRuns" | "takesOver";
 
 const FENCE_LINE_PATTERN = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
 const TASK_HEADING_PATTERN = /^[ ]{0,3}###[ \t]+Task[ \t]+(\d+):[ \t]*(.+)$/;
@@ -111,11 +106,7 @@ function extractBacktickTokens(text: string): string[] {
   return tokens;
 }
 
-function appendHeaderContent(
-  headers: DocumentHeaders,
-  field: HeaderField,
-  text: string,
-): void {
+function appendHeaderContent(headers: DocumentHeaders, field: HeaderField, text: string): void {
   if (field === "ruleFiles") {
     headers.ruleFiles.push(...extractBacktickTokens(text));
     return;

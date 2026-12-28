@@ -271,11 +271,7 @@ function makeSpec(): string {
   ].join("\n");
 }
 
-function makeReviewReport(
-  revision: string,
-  mergeBase: string,
-  roles: readonly string[],
-): Review {
+function makeReviewReport(revision: string, mergeBase: string, roles: readonly string[]): Review {
   return {
     head: revision,
     mergeBase,
@@ -371,8 +367,12 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
         skillDirs: [skillDirA, skillDirB],
       });
       expect(skillSetup.linkedSkills).toEqual(["demo-skill"]);
-      expect(readlinkSync(join(skillDirA, "demo-skill"))).toBe(join(fakeRepo, "skills", "demo-skill"));
-      expect(readlinkSync(join(skillDirB, "demo-skill"))).toBe(join(fakeRepo, "skills", "demo-skill"));
+      expect(readlinkSync(join(skillDirA, "demo-skill"))).toBe(
+        join(fakeRepo, "skills", "demo-skill"),
+      );
+      expect(readlinkSync(join(skillDirB, "demo-skill"))).toBe(
+        join(fakeRepo, "skills", "demo-skill"),
+      );
       expect(existsSync(join(skillDirA, "not-a-skill"))).toBe(false);
 
       // Re-running setup is idempotent.
@@ -560,12 +560,8 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
     );
     expect(landStatus.next.step).toBe("done");
 
-    const mergeCalls = fakeGh
-      .readLog()
-      .filter((args) => args[0] === "pr" && args[1] === "merge");
-    expect(mergeCalls).toEqual([
-      ["pr", "merge", "42", "--merge", "--match-head-commit", taskHead],
-    ]);
+    const mergeCalls = fakeGh.readLog().filter((args) => args[0] === "pr" && args[1] === "merge");
+    expect(mergeCalls).toEqual([["pr", "merge", "42", "--merge", "--match-head-commit", taskHead]]);
 
     const finalStatus = parseJsonStdout<{ next: { step: string } }>(
       runCli(ws.root, ["status"], { stateHome, fakeBin: fakeGh.fakeBin }),
@@ -829,9 +825,7 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
     expect(heldStatus.next.step).toBe("held");
     expect(heldStatus.next.reason).toBe("conflict resolved by an agent");
 
-    const mergeCalls = fakeGh
-      .readLog()
-      .filter((args) => args[0] === "pr" && args[1] === "merge");
+    const mergeCalls = fakeGh.readLog().filter((args) => args[0] === "pr" && args[1] === "merge");
     expect(mergeCalls).toEqual([]);
   });
 
@@ -842,7 +836,9 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
 
     const wtRoot = join(makeTempDir("servo-e2e-guard-"), "guard-phase");
     git(root, "worktree", "add", "--no-track", "-b", "feat/guard-phase", wtRoot, "origin/main");
-    parseJsonStdout(runCli(wtRoot, ["workspace", "register"], { stateHome, fakeBin: fakeGh.fakeBin }));
+    parseJsonStdout(
+      runCli(wtRoot, ["workspace", "register"], { stateHome, fakeBin: fakeGh.fakeBin }),
+    );
 
     const specPath = "docs/specs/guard-phase.md";
     commitFile(wtRoot, specPath, makeSpec(), "add spec");

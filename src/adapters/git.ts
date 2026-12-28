@@ -41,16 +41,18 @@ function runSubprocess(command: string, root: string, args: readonly string[]): 
         stderr?: string | Buffer;
       };
       if (typeof execErr.status === "number") {
-        const stdout = typeof execErr.stdout === "string"
-          ? execErr.stdout
-          : Buffer.isBuffer(execErr.stdout)
-            ? execErr.stdout.toString("utf8")
-            : "";
-        const stderr = typeof execErr.stderr === "string"
-          ? execErr.stderr
-          : Buffer.isBuffer(execErr.stderr)
-            ? execErr.stderr.toString("utf8")
-            : execErr.message;
+        const stdout =
+          typeof execErr.stdout === "string"
+            ? execErr.stdout
+            : Buffer.isBuffer(execErr.stdout)
+              ? execErr.stdout.toString("utf8")
+              : "";
+        const stderr =
+          typeof execErr.stderr === "string"
+            ? execErr.stderr
+            : Buffer.isBuffer(execErr.stderr)
+              ? execErr.stderr.toString("utf8")
+              : execErr.message;
         return { status: execErr.status, stdout, stderr };
       }
       throw formatCommandError(command, args, err.message);
@@ -101,7 +103,11 @@ export function ownMerge(root: string, ours: string, theirs: string): string | n
   if (outcome.status === 1) {
     return null;
   }
-  throw formatCommandError("git", ["merge-tree", "--write-tree", ours, theirs], outcome.stderr || outcome.stdout);
+  throw formatCommandError(
+    "git",
+    ["merge-tree", "--write-tree", ours, theirs],
+    outcome.stderr || outcome.stdout,
+  );
 }
 
 /** Return the current HEAD commit SHA in `root`. */
@@ -128,7 +134,11 @@ export function isAncestor(root: string, older: string, newer: string): boolean 
   if (outcome.status === 1) {
     return false;
   }
-  throw formatCommandError("git", ["merge-base", "--is-ancestor", older, newer], outcome.stderr || outcome.stdout);
+  throw formatCommandError(
+    "git",
+    ["merge-base", "--is-ancestor", older, newer],
+    outcome.stderr || outcome.stdout,
+  );
 }
 
 /** Assert an invariant condition or throw an Error with a plain-English refusal message. */

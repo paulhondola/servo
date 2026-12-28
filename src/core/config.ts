@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, posix, resolve } from "node:path";
 
@@ -173,10 +173,7 @@ export const DEFAULT_CONFIG: Omit<ServoConfig, "name"> = deepFreeze({
         "superpowers:verification-before-completion",
       ],
       implementer_ui: ["impeccable", "modern-web-guidance"],
-      fixer: [
-        "superpowers:systematic-debugging",
-        "superpowers:verification-before-completion",
-      ],
+      fixer: ["superpowers:systematic-debugging", "superpowers:verification-before-completion"],
       reviewer_simplicity: ["ponytail-review"],
       reviewer_testing: ["mattpocock:tdd", "superpowers:test-driven-development"],
       reviewer_architecture: ["mattpocock:codebase-design", "mattpocock:domain-modeling"],
@@ -214,7 +211,11 @@ function asTable(value: unknown, label: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function readOptionalTable(parent: Record<string, unknown>, key: string, prefix = ""): Record<string, unknown> {
+function readOptionalTable(
+  parent: Record<string, unknown>,
+  key: string,
+  prefix = "",
+): Record<string, unknown> {
   const raw = parent[key];
   if (raw === undefined) {
     return {};
@@ -352,7 +353,10 @@ function readRelativePathArray(
   if (raw === undefined) {
     return [...fallback];
   }
-  requireCondition(Array.isArray(raw), `Config field "${label}" must be an array of relative paths.`);
+  requireCondition(
+    Array.isArray(raw),
+    `Config field "${label}" must be an array of relative paths.`,
+  );
   return raw.map((item, idx) => {
     requireCondition(
       typeof item === "string",
@@ -364,7 +368,10 @@ function readRelativePathArray(
 
 function readBranchKinds(obj: Record<string, unknown>, fallback: readonly string[]): string[] {
   const kinds = readStringArray(obj, "branch_kinds", fallback, "branch_kinds");
-  requireCondition(kinds.length > 0, `Config field "branch_kinds" must contain at least one branch kind.`);
+  requireCondition(
+    kinds.length > 0,
+    `Config field "branch_kinds" must contain at least one branch kind.`,
+  );
   requireCondition(
     new Set(kinds).size === kinds.length,
     `Config field "branch_kinds" must not contain duplicate entries.`,
@@ -372,7 +379,10 @@ function readBranchKinds(obj: Record<string, unknown>, fallback: readonly string
   return kinds;
 }
 
-function readReviewerPreset(obj: Record<string, unknown>, fallback: ReviewerPreset): ReviewerPreset {
+function readReviewerPreset(
+  obj: Record<string, unknown>,
+  fallback: ReviewerPreset,
+): ReviewerPreset {
   const raw = obj.preset;
   if (raw === undefined) {
     return fallback;
@@ -471,7 +481,7 @@ function parseTomlLayer(content: string, displayName: string): Record<string, un
 }
 
 function inspectDirSafe(dirPath: string, displayName: string): boolean {
-  let stat;
+  let stat: Stats;
   try {
     stat = lstatSync(dirPath);
   } catch (err: unknown) {
@@ -497,7 +507,7 @@ function readOptionalTomlFile(
   }
 
   const filePath = join(parentDir, fileName);
-  let stat;
+  let stat: Stats;
   try {
     stat = lstatSync(filePath);
   } catch (err: unknown) {
@@ -628,7 +638,13 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
     },
     ci: {
       workflow: readString(rawCi, "workflow", base.ci.workflow, "ci.workflow"),
-      fastWorkflow: readString(rawCi, "fast_workflow", base.ci.fastWorkflow, "ci.fast_workflow", true),
+      fastWorkflow: readString(
+        rawCi,
+        "fast_workflow",
+        base.ci.fastWorkflow,
+        "ci.fast_workflow",
+        true,
+      ),
       slowJobs: readStringArray(rawCi, "slow_jobs", base.ci.slowJobs, "ci.slow_jobs"),
       earlyReviewOnShortJobs: readBoolean(
         rawCi,
@@ -724,8 +740,18 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
       ),
     },
     github: {
-      publicRepo: readBoolean(rawGithub, "public_repo", base.github.publicRepo, "github.public_repo"),
-      laterLabel: readString(rawGithub, "later_label", base.github.laterLabel, "github.later_label"),
+      publicRepo: readBoolean(
+        rawGithub,
+        "public_repo",
+        base.github.publicRepo,
+        "github.public_repo",
+      ),
+      laterLabel: readString(
+        rawGithub,
+        "later_label",
+        base.github.laterLabel,
+        "github.later_label",
+      ),
       bugLabel: readString(rawGithub, "bug_label", base.github.bugLabel, "github.bug_label"),
       upgradeLabel: readString(
         rawGithub,
@@ -734,7 +760,12 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
         "github.upgrade_label",
       ),
       board: {
-        enabled: readBoolean(rawBoard, "enabled", base.github.board.enabled, "github.board.enabled"),
+        enabled: readBoolean(
+          rawBoard,
+          "enabled",
+          base.github.board.enabled,
+          "github.board.enabled",
+        ),
         projectNumber: readOptionalPositiveInt(
           rawBoard,
           "project_number",
@@ -828,10 +859,7 @@ export function loadBaseConfig(
     paths: {
       ...structuredClone(branchConfig.paths),
       protectedRules: ensureMandatoryProtected(
-        uniqueStrings([
-          ...baseConfig.paths.protectedRules,
-          ...branchConfig.paths.protectedRules,
-        ]),
+        uniqueStrings([...baseConfig.paths.protectedRules, ...branchConfig.paths.protectedRules]),
       ),
       forbiddenDelivery: uniqueStrings([
         ...baseConfig.paths.forbiddenDelivery,

@@ -67,7 +67,9 @@ function normalizeAllowedRuleFiles(files: readonly string[] | undefined): string
     return [];
   }
   requireCondition(Array.isArray(files), "Allowed rule files must be an array of strings.");
-  const normalized = files.map((entry, idx) => requireNonEmpty(entry, `Allowed rule file [${idx}]`));
+  const normalized = files.map((entry, idx) =>
+    requireNonEmpty(entry, `Allowed rule file [${idx}]`),
+  );
   return Array.from(new Set(normalized)).sort();
 }
 
@@ -274,9 +276,13 @@ export function findApproval(
          FROM approvals
          WHERE repo_root = ? AND branch = ? AND artifact_path = ? AND artifact_blob = ? AND mode = ?`,
       )
-      .get(repoRoot, validatedBranch, validatedArtifactPath, validatedArtifactBlob, validatedMode) as
-      | Record<string, unknown>
-      | undefined;
+      .get(
+        repoRoot,
+        validatedBranch,
+        validatedArtifactPath,
+        validatedArtifactBlob,
+        validatedMode,
+      ) as Record<string, unknown> | undefined;
 
     return row ? toApprovalRecord(row) : null;
   }, null);

@@ -42,9 +42,10 @@ function parseHookResult(
     const stderrDetail = stderr.trim().replace(/\s+/g, " ");
     if (status !== 0) {
       return {
-        error: stderrDetail.length > 0
-          ? `Hook exited with status ${status}: ${stderrDetail}`
-          : `Hook exited with status ${status} with empty output.`,
+        error:
+          stderrDetail.length > 0
+            ? `Hook exited with status ${status}: ${stderrDetail}`
+            : `Hook exited with status ${status} with empty output.`,
       };
     }
     return { error: "Hook exited 0 with empty output instead of JSON." };
@@ -100,7 +101,10 @@ export function runHooks(
   context: HookContext,
   options?: { timeoutMs?: number },
 ): HookRunSummary {
-  requireCondition(typeof root === "string" && root.length > 0, "Hook runner requires a repository root path.");
+  requireCondition(
+    typeof root === "string" && root.length > 0,
+    "Hook runner requires a repository root path.",
+  );
   const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   requireCondition(
     Number.isFinite(timeoutMs) && timeoutMs > 0,
@@ -122,9 +126,10 @@ export function runHooks(
 
     if (execResult.error) {
       const err = execResult.error as NodeJS.ErrnoException;
-      const reason = err.code === "ETIMEDOUT"
-        ? `Hook timed out after ${timeoutMs}ms.`
-        : `Hook execution failed: ${err.message}`;
+      const reason =
+        err.code === "ETIMEDOUT"
+          ? `Hook timed out after ${timeoutMs}ms.`
+          : `Hook execution failed: ${err.message}`;
       failures.push({ command, reason });
       continue;
     }
@@ -178,11 +183,12 @@ export function runHooks(
     }
 
     const reasonDetail = result.reason?.trim();
-    const reason = reasonDetail && reasonDetail.length > 0
-      ? reasonDetail
-      : execResult.status !== 0
-        ? `Hook exited with status ${execResult.status}.`
-        : "Hook reported ok: false.";
+    const reason =
+      reasonDetail && reasonDetail.length > 0
+        ? reasonDetail
+        : execResult.status !== 0
+          ? `Hook exited with status ${execResult.status}.`
+          : "Hook reported ok: false.";
     failures.push({ command, reason });
   }
 

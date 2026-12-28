@@ -11,29 +11,14 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import {
-  branchPrs,
-  ci,
-  ciRun,
-  findPr,
-  ready,
-  type PullRequest,
-} from "../src/adapters/github.ts";
+import { branchPrs, ci, ciRun, findPr, ready, type PullRequest } from "../src/adapters/github.ts";
 import { git, head } from "../src/adapters/git.ts";
 import { recordApproval } from "../src/core/approvals.ts";
 import { CORE_REVIEWERS, FULL_REVIEWERS } from "../src/core/config.ts";
 import { review } from "../src/core/review.ts";
-import {
-  fix,
-  load,
-  registerPhasePlan,
-  save,
-  start,
-  task,
-  type Review,
-} from "../src/core/run.ts";
+import { fix, load, registerPhasePlan, save, start, task, type Review } from "../src/core/run.ts";
 
-let tempRoots: string[] = [];
+const tempRoots: string[] = [];
 let savedPath: string | undefined;
 let savedStateHome: string | undefined;
 
@@ -196,12 +181,10 @@ interface FakeGhHandle {
   calls: () => string[][];
 }
 
-function installFakeGh(
-  script: {
-    responses: Record<string, FakeGhResponse[]>;
-    fallback?: FakeGhResponse;
-  },
-): FakeGhHandle {
+function installFakeGh(script: {
+  responses: Record<string, FakeGhResponse[]>;
+  fallback?: FakeGhResponse;
+}): FakeGhHandle {
   const binDir = makeTempDir("servo-fake-gh-");
   const statePath = join(binDir, "state.json");
   const logPath = join(binDir, "calls.jsonl");
@@ -301,12 +284,7 @@ describe("review gate", () => {
     const fullRepo = createRepoWithOrigin();
     const fullRun = startFastRun(
       fullRepo.root,
-      [
-        "[reviewers]",
-        'preset = "full"',
-        'extra = ["ux"]',
-        "",
-      ].join("\n"),
+      ["[reviewers]", 'preset = "full"', 'extra = ["ux"]', ""].join("\n"),
     );
     const fullPr = makePr({ headRefOid: fullRun.doneHead });
 
@@ -414,7 +392,12 @@ describe("review gate", () => {
     expect(round1.blockers).toHaveLength(1);
     expect(round1.advice).toHaveLength(1);
 
-    const fixHead = commitFile(root, "src/feature.ts", "export const value = 2;\n", "fix edge case");
+    const fixHead = commitFile(
+      root,
+      "src/feature.ts",
+      "export const value = 2;\n",
+      "fix edge case",
+    );
     fix(root);
     const prRound2 = makePr({ headRefOid: fixHead });
 
@@ -681,7 +664,12 @@ describe("review gate", () => {
     const unboundRepo = createRepoWithOrigin();
     const unbound = startFullRun(unboundRepo.root, { bindPlan: false });
     const unboundPr = makePr({ headRefOid: unbound.head });
-    const mergeBaseUnbound = git(unboundRepo.root, "merge-base", "origin/main", unbound.head).trim();
+    const mergeBaseUnbound = git(
+      unboundRepo.root,
+      "merge-base",
+      "origin/main",
+      unbound.head,
+    ).trim();
 
     expect(() =>
       review(
@@ -740,7 +728,11 @@ describe("github adapter", () => {
   test("branchPrs, findPr, and ciRun parse gh JSON and pick the newest matching run", () => {
     const { root } = createRepoWithOrigin();
     const { doneHead } = startFastRun(root);
-    const openPr = makePr({ number: 5, url: "https://github.com/acme/demo/pull/5", headRefOid: doneHead });
+    const openPr = makePr({
+      number: 5,
+      url: "https://github.com/acme/demo/pull/5",
+      headRefOid: doneHead,
+    });
     const forkPr = makePr({
       number: 6,
       url: "https://github.com/fork/demo/pull/6",
@@ -757,9 +749,27 @@ describe("github adapter", () => {
         "run list": [
           {
             stdout: JSON.stringify([
-              { databaseId: 10, headSha: "deadbeef", status: "completed", conclusion: "success", attempt: 1 },
-              { databaseId: 20, headSha: doneHead, status: "completed", conclusion: "failure", attempt: 1 },
-              { databaseId: 20, headSha: doneHead, status: "completed", conclusion: "success", attempt: 2 },
+              {
+                databaseId: 10,
+                headSha: "deadbeef",
+                status: "completed",
+                conclusion: "success",
+                attempt: 1,
+              },
+              {
+                databaseId: 20,
+                headSha: doneHead,
+                status: "completed",
+                conclusion: "failure",
+                attempt: 1,
+              },
+              {
+                databaseId: 20,
+                headSha: doneHead,
+                status: "completed",
+                conclusion: "success",
+                attempt: 2,
+              },
             ]),
           },
         ],
@@ -821,7 +831,13 @@ describe("github adapter", () => {
         "run list": [
           {
             stdout: JSON.stringify([
-              { databaseId: 301, headSha: earlyRun.doneHead, status: "in_progress", conclusion: null, attempt: 1 },
+              {
+                databaseId: 301,
+                headSha: earlyRun.doneHead,
+                status: "in_progress",
+                conclusion: null,
+                attempt: 1,
+              },
             ]),
           },
         ],
@@ -871,7 +887,13 @@ describe("github adapter", () => {
         "run list": [
           {
             stdout: JSON.stringify([
-              { databaseId: 302, headSha: failRun.doneHead, status: "in_progress", conclusion: null, attempt: 2 },
+              {
+                databaseId: 302,
+                headSha: failRun.doneHead,
+                status: "in_progress",
+                conclusion: null,
+                attempt: 2,
+              },
             ]),
           },
         ],
@@ -968,7 +990,9 @@ describe("github adapter", () => {
       responses: {
         "pr list": [{ stdout: JSON.stringify([racePr]) }],
         "pr ready": [{ stdout: "" }, { stdout: "" }],
-        "pr view": [{ stdout: JSON.stringify({ ...racePr, isDraft: false, headRefOid: "raced-commit" }) }],
+        "pr view": [
+          { stdout: JSON.stringify({ ...racePr, isDraft: false, headRefOid: "raced-commit" }) },
+        ],
       },
     });
     await expect(ready(raceRepo.root, { wait: async () => {} })).rejects.toThrow(

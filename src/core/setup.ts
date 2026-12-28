@@ -51,7 +51,8 @@ function probeVersion(command: string, required: boolean): string | null {
     if (!required) {
       return null;
     }
-    const detail = error instanceof Error ? error.message.replace(/\s+/g, " ").trim() : String(error);
+    const detail =
+      error instanceof Error ? error.message.replace(/\s+/g, " ").trim() : String(error);
     throw new Error(`Required tool "${command}" is unavailable: ${detail}.`);
   }
 }
@@ -63,7 +64,9 @@ function linkSkillDirectories(repoRoot: string, skillDirs: readonly string[]): s
   }
 
   const skillEntries = readdirSync(sourceSkillsDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && existsSync(join(sourceSkillsDir, entry.name, "SKILL.md")))
+    .filter(
+      (entry) => entry.isDirectory() && existsSync(join(sourceSkillsDir, entry.name, "SKILL.md")),
+    )
     .map((entry) => entry.name)
     .sort();
 
@@ -105,7 +108,10 @@ export function runSetup(options: {
 }): SetupResult {
   const repoRoot = resolve(options.repoRoot);
   const entrypoint = join(repoRoot, "bin", "servo.ts");
-  requireCondition(existsSync(entrypoint), `Servo CLI entrypoint was not found at "${entrypoint}".`);
+  requireCondition(
+    existsSync(entrypoint),
+    `Servo CLI entrypoint was not found at "${entrypoint}".`,
+  );
 
   const bunPath = process.execPath;
   const binDir = resolve(options.binDir ?? join(homedir(), ".local", "bin"));

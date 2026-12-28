@@ -168,7 +168,9 @@ function checkArtifactPath(path: string, kind: "spec" | "plan", config: ServoCon
   );
   const segments = path.split("/");
   requireCondition(
-    !segments.includes("..") && !segments.includes(".") && segments.every((segment) => segment.length > 0),
+    !segments.includes("..") &&
+      !segments.includes(".") &&
+      segments.every((segment) => segment.length > 0),
     `Invalid ${kind} path: ${path} contains invalid path segments.`,
   );
   requireCondition(
@@ -370,14 +372,15 @@ function resolvedMerges(root: string, from: string, defaultBranch: string): stri
     .split("\n")
     .filter(Boolean)
     .filter(
-      (merge) => ownMerge(root, `${merge}^1`, `${merge}^2`) !== git(root, "rev-parse", `${merge}^{tree}`),
+      (merge) =>
+        ownMerge(root, `${merge}^1`, `${merge}^2`) !== git(root, "rev-parse", `${merge}^{tree}`),
     );
 }
 
 function draftedPlanPath(root: string, run: Run, config: ServoConfig): string | null {
   const workspace = phaseWorkspace(root);
   const plansDir = normalizeDir(config.paths.plansDir);
-  if (workspace?.plan && workspace.plan.startsWith(`${plansDir}/`)) {
+  if (workspace?.plan?.startsWith(`${plansDir}/`)) {
     return workspace.plan;
   }
   let diffBase = run.base;
@@ -489,9 +492,7 @@ export function checkFiles(
   )
     ? config.paths.protectedRules
     : [...config.paths.protectedRules, ".servo/config.toml"];
-  const rule = changedPaths(root, base, protectedRules).find(
-    (filePath) => !declared.has(filePath),
-  );
+  const rule = changedPaths(root, base, protectedRules).find((filePath) => !declared.has(filePath));
   requireCondition(
     !rule,
     `The branch changes a protected rule file that is not declared: ${rule}.`,
@@ -502,7 +503,11 @@ export function checkFiles(
 export function draftPlan(
   root: string,
   path: string,
-): { tasks: { number: number; title: string; boxes: number }[]; headers: DocumentHeaders; warnings: string[] } {
+): {
+  tasks: { number: number; title: string; boxes: number }[];
+  headers: DocumentHeaders;
+  warnings: string[];
+} {
   const current = load(root);
   const config = loadBaseConfig(root, current?.base, current?.allowedRuleFiles);
   checkArtifactPath(path, "plan", config);
@@ -580,7 +585,10 @@ export function registerPhasePlan(root: string, path: string, checkedCommit: str
     "Open a registered phase workspace before binding a plan.",
   );
   if (activeRun) {
-    requireCondition(branch(root) === activeRun.branch, `The run belongs to branch ${activeRun.branch}.`);
+    requireCondition(
+      branch(root) === activeRun.branch,
+      `The run belongs to branch ${activeRun.branch}.`,
+    );
     requireCondition(
       activeRun.mode === "full",
       "Cannot rebind a plan during a fast-track delivery run.",
@@ -658,9 +666,7 @@ export function registerPhasePlan(root: string, path: string, checkedCommit: str
       ...activeRun,
       plan: path,
       planBlob,
-      planReviewed: activeRun.reviewPlan
-        ? (planChanged ? false : activeRun.planReviewed)
-        : true,
+      planReviewed: activeRun.reviewPlan ? (planChanged ? false : activeRun.planReviewed) : true,
       head: head(root),
     });
   }
@@ -669,18 +675,17 @@ export function registerPhasePlan(root: string, path: string, checkedCommit: str
 }
 
 /** Confirm a spec or plan artifact is valid, non-symlinked, committed, and owned by the current workspace. */
-export function validateWorkspaceArtifact(
-  root: string,
-  path: string,
-  kind: "spec" | "plan",
-): void {
+export function validateWorkspaceArtifact(root: string, path: string, kind: "spec" | "plan"): void {
   const run = load(root);
   const config = loadBaseConfig(root, run?.base, run?.allowedRuleFiles);
   checkArtifactPath(path, kind, config);
   assertRegularFile(root, path, kind, true);
   const local = phaseWorkspace(root);
   if (local) {
-    requireCondition(branch(root) === local.branch, `The phase's delivery branch is ${local.branch}.`);
+    requireCondition(
+      branch(root) === local.branch,
+      `The phase's delivery branch is ${local.branch}.`,
+    );
   }
   const localBound = kind === "spec" ? local?.spec : local?.plan;
   const runBound = kind === "spec" ? run?.spec : run?.plan;
@@ -770,9 +775,7 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
 
   if (current && !current.done) {
     const matchesArtifact =
-      artifactPath === undefined ||
-      artifactPath === current.spec ||
-      artifactPath === current.plan;
+      artifactPath === undefined || artifactPath === current.spec || artifactPath === current.plan;
     requireCondition(
       current.branch === workBranch && matchesArtifact,
       `A run is unfinished for ${current.spec ?? current.plan ?? "this branch"} on branch ${current.branch}.`,
@@ -1069,7 +1072,10 @@ export function fix(root: string): Run {
 export function note(root: string, text: string): Run {
   const trimmed = text.trim();
   requireCondition(trimmed.length > 0, "The note is empty.");
-  requireCondition(!trimmed.startsWith("--"), `A note can't be an option: ${trimmed} starts with --.`);
+  requireCondition(
+    !trimmed.startsWith("--"),
+    `A note can't be an option: ${trimmed} starts with --.`,
+  );
   const run = loadActive(root);
   const decided = DECIDED.exec(trimmed)?.[1];
   requireCondition(
@@ -1100,10 +1106,7 @@ export function round(root: string, kind: RoundKind, options?: { extra?: boolean
   let allowed = limit;
   if (extra) {
     requireCondition(kind === "review", "Extra rounds are only allowed for review.");
-    requireCondition(
-      limit === BASE_LIMITS.review,
-      "The extra review round has already been used.",
-    );
+    requireCondition(limit === BASE_LIMITS.review, "The extra review round has already been used.");
     requireCondition(
       heads.length >= limit,
       "Base review rounds must be exhausted before granting an extra round.",
@@ -1146,8 +1149,11 @@ export function pendingTask(root: string, run: Run): { number: number; title: st
 
 /** Return the `origin/<defaultBranch>` commit merged onto `run.head` by `HEAD`, or `null`. */
 export function mergedMain(root: string, run: Run, defaultBranch?: string): string | null {
-  const targetBranch = defaultBranch ?? loadBaseConfig(root, run.base, run.allowedRuleFiles).defaultBranch;
-  const [ours, theirs, ...more] = git(root, "rev-list", "--parents", "-1", "HEAD").split(" ").slice(1);
+  const targetBranch =
+    defaultBranch ?? loadBaseConfig(root, run.base, run.allowedRuleFiles).defaultBranch;
+  const [ours, theirs, ...more] = git(root, "rev-list", "--parents", "-1", "HEAD")
+    .split(" ")
+    .slice(1);
   return ours === run.head &&
     theirs &&
     more.length === 0 &&

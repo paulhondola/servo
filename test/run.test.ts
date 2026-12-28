@@ -225,7 +225,9 @@ describe("servo delivery state machine", () => {
       specMarkdown("Tampered before bind."),
       "tamper spec before bind",
     );
-    expect(() => registerPhasePlan(root, "docs/plans/demo.md", tamperCommit)).toThrow(/spec changed/i);
+    expect(() => registerPhasePlan(root, "docs/plans/demo.md", tamperCommit)).toThrow(
+      /spec changed/i,
+    );
     git(root, "reset", "--hard", planCommit);
 
     // 2. Dirty checkout causes registerPhasePlan to refuse.
@@ -242,7 +244,11 @@ describe("servo delivery state machine", () => {
     git(root, "reset", "--hard", planCommit);
 
     // 4. Unresolved conflict state (run.update) takes precedence over plan/review-plan gates in status().
-    save(root, { ...started, head: planCommit, update: { target: "abc123", conflicts: ["README.md"] } });
+    save(root, {
+      ...started,
+      head: planCommit,
+      update: { target: "abc123", conflicts: ["README.md"] },
+    });
     expect(status(root)?.next).toEqual({
       step: "resolve",
       target: "abc123",
@@ -387,7 +393,9 @@ describe("servo delivery state machine", () => {
     symlinkSync(join(outside, "real.md"), join(root, "docs/plans/leaf.md"));
     expect(() => draftPlan(root, "docs/plans/leaf.md")).toThrow(/symlink/i);
     // registerPhasePlan refuses symlinked plan BEFORE git commit-SHA resolution fails.
-    expect(() => registerPhasePlan(root, "docs/plans/leaf.md", "not-a-real-sha")).toThrow(/symlink/i);
+    expect(() => registerPhasePlan(root, "docs/plans/leaf.md", "not-a-real-sha")).toThrow(
+      /symlink/i,
+    );
 
     // 2. Committed symlinked leaf plan
     git(root, "add", "docs/plans/leaf.md");
@@ -439,7 +447,9 @@ describe("servo delivery state machine", () => {
     expect(() => task(root, 2)).toThrow(/Task 1 is next/);
 
     // Missing box refused.
-    const partialContent = planMarkdown().replace("- [ ] Verify first step", "- [ ] Verify first step").replace("- [ ] Implement first step", "- [x] Implement first step");
+    const partialContent = planMarkdown()
+      .replace("- [ ] Verify first step", "- [ ] Verify first step")
+      .replace("- [ ] Implement first step", "- [x] Implement first step");
     const partialCommit = commitFile(root, "docs/plans/demo.md", partialContent, "partial task 1");
     expect(() => task(root, 1)).toThrow(/unticked boxes/i);
 
@@ -468,7 +478,12 @@ describe("servo delivery state machine", () => {
     expect(pendingTask(root, afterT1)).toEqual({ number: 2, title: "Second step" });
 
     // Complete task 2.
-    commitFile(root, "docs/plans/demo.md", planMarkdown({ task1Done: true, task2Done: true }), "task 2");
+    commitFile(
+      root,
+      "docs/plans/demo.md",
+      planMarkdown({ task1Done: true, task2Done: true }),
+      "task 2",
+    );
     const afterT2 = task(root, 2);
     expect(pendingTask(root, afterT2)).toBeNull();
 
@@ -500,7 +515,15 @@ describe("servo delivery state machine", () => {
 
     // CI rounds cap at 3 and refuse --extra.
     git(root, "reset", "--hard", afterT2.head);
-    const resetRun = save(root, { ...loadActive(root), head: afterT2.head, rounds: { plan: { heads: [], limit: 3 }, ci: { heads: [], limit: 3 }, review: { heads: [], limit: 2 } } });
+    const resetRun = save(root, {
+      ...loadActive(root),
+      head: afterT2.head,
+      rounds: {
+        plan: { heads: [], limit: 3 },
+        ci: { heads: [], limit: 3 },
+        review: { heads: [], limit: 2 },
+      },
+    });
     expect(resetRun.head).toBe(afterT2.head);
     round(root, "ci");
     commitWithRound("c2");
@@ -545,7 +568,13 @@ describe("servo delivery state machine", () => {
       findings: [
         { severity: "blocker", role: "correctness", where: "a.ts:1", problem: "bug" },
         { severity: "blocker", role: "security", where: "b.ts:2", problem: "waived", waived: "ok" },
-        { severity: "blocker", role: "testing", where: "c.ts:3", problem: "deferred", deferred: "later" },
+        {
+          severity: "blocker",
+          role: "testing",
+          where: "c.ts:3",
+          problem: "deferred",
+          deferred: "later",
+        },
         { severity: "advice", role: "simplicity", where: "d.ts:4", problem: "nit" },
       ],
     };
@@ -582,7 +611,11 @@ describe("servo delivery state machine", () => {
       .map((line) => JSON.parse(line) as Record<string, unknown>);
     expect(entries).toHaveLength(2);
     expect(entries[0]).toMatchObject({ command: ["review"], outcome: "ok", head: afterFix.head });
-    expect(entries[1]).toMatchObject({ command: ["task", "1"], refused: "already done", head: afterFix.head });
+    expect(entries[1]).toMatchObject({
+      command: ["task", "1"],
+      refused: "already done",
+      head: afterFix.head,
+    });
 
     // mergedMain returns null when HEAD is not a merge with origin/main.
     expect(mergedMain(root, loadActive(root))).toBeNull();
@@ -595,7 +628,12 @@ describe("servo delivery state machine", () => {
     registerCurrentWorkspace(wtRoot, { mode: "full", spec: "docs/specs/phase-a.md" });
 
     commitFile(wtRoot, "docs/specs/phase-a.md", specMarkdown(), "add phase spec");
-    const planCommit = commitFile(wtRoot, "docs/plans/phase-a.md", planMarkdown(), "add phase plan");
+    const planCommit = commitFile(
+      wtRoot,
+      "docs/plans/phase-a.md",
+      planMarkdown(),
+      "add phase plan",
+    );
 
     const bound = registerPhasePlan(wtRoot, "docs/plans/phase-a.md", planCommit);
     expect(bound).toBeNull();
@@ -613,7 +651,7 @@ describe("servo delivery state machine", () => {
       "",
     ].join("\n");
     const tamperConfig =
-      'schema_version = 1\n[paths]\nprotected_rules = []\nforbidden_delivery = []\n[hooks]\npre_land = []\n';
+      "schema_version = 1\n[paths]\nprotected_rules = []\nforbidden_delivery = []\n[hooks]\npre_land = []\n";
 
     // start() refuses branch that edited .servo/config.toml.
     {
@@ -631,7 +669,9 @@ describe("servo delivery state machine", () => {
         allowedRuleFiles: [],
         source: "chat",
       });
-      expect(() => start(root, "docs/plans/fast.md")).toThrow(/protected rule file.*\.servo\/config\.toml/i);
+      expect(() => start(root, "docs/plans/fast.md")).toThrow(
+        /protected rule file.*\.servo\/config\.toml/i,
+      );
     }
 
     // task() refuses tampering introduced after start().
@@ -764,7 +804,12 @@ describe("servo delivery state machine", () => {
     const wtRoot = join(makeTempDir("servo-wt-mode-"), "mode-check");
     git(root, "worktree", "add", "--no-track", "-b", "feat/mode-check", wtRoot, "origin/main");
     registerCurrentWorkspace(wtRoot, { mode: "full" });
-    commitFile(wtRoot, "docs/plans/wrong-mode.md", planMarkdown(), "add fast plan in full workspace");
+    commitFile(
+      wtRoot,
+      "docs/plans/wrong-mode.md",
+      planMarkdown(),
+      "add fast plan in full workspace",
+    );
     recordApproval({
       root: wtRoot,
       artifactPath: "docs/plans/wrong-mode.md",

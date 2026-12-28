@@ -147,7 +147,9 @@ function findArchiveEntry(
 function refuseArchivedPhase(root: string, phase: string, branchKinds: readonly string[]): void {
   const archived = findArchiveEntry(root, phase, branchKinds);
   if (archived !== null) {
-    throw new Error(`Phase "${phase}" is already archived and cannot be reopened${archived.detail}.`);
+    throw new Error(
+      `Phase "${phase}" is already archived and cannot be reopened${archived.detail}.`,
+    );
   }
 }
 
@@ -167,9 +169,9 @@ function readActiveClaim(
     if (!table) {
       return undefined;
     }
-    return db
-      .prepare("SELECT owner, activity, session FROM writer WHERE slot = 1")
-      .get() as { owner: string; activity: string; session: string } | undefined;
+    return db.prepare("SELECT owner, activity, session FROM writer WHERE slot = 1").get() as
+      | { owner: string; activity: string; session: string }
+      | undefined;
   } finally {
     db.close();
   }

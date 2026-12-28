@@ -137,7 +137,9 @@ function parseWorkflowJob(value: unknown): WorkflowJob {
     "GitHub returned a workflow job with an invalid status.",
   );
   requireCondition(
-    record.conclusion === undefined || record.conclusion === null || typeof record.conclusion === "string",
+    record.conclusion === undefined ||
+      record.conclusion === null ||
+      typeof record.conclusion === "string",
     "GitHub returned a workflow job with an invalid conclusion.",
   );
   return {
@@ -150,7 +152,9 @@ function parseWorkflowJob(value: unknown): WorkflowJob {
 function parseWorkflowRun(value: unknown): WorkflowRun {
   const record = asRecord(value, "GitHub returned an invalid workflow run record.");
   requireCondition(
-    typeof record.databaseId === "number" && Number.isInteger(record.databaseId) && record.databaseId > 0,
+    typeof record.databaseId === "number" &&
+      Number.isInteger(record.databaseId) &&
+      record.databaseId > 0,
     "GitHub returned a workflow run with an invalid databaseId.",
   );
   requireCondition(
@@ -162,7 +166,9 @@ function parseWorkflowRun(value: unknown): WorkflowRun {
     "GitHub returned a workflow run with an invalid status.",
   );
   requireCondition(
-    record.conclusion === undefined || record.conclusion === null || typeof record.conclusion === "string",
+    record.conclusion === undefined ||
+      record.conclusion === null ||
+      typeof record.conclusion === "string",
     "GitHub returned a workflow run with an invalid conclusion.",
   );
   const attempt = record.attempt === undefined ? 1 : record.attempt;
@@ -186,11 +192,17 @@ function parseWorkflowRun(value: unknown): WorkflowRun {
 }
 
 function isFailedJob(job: WorkflowJob): boolean {
-  return job.status === "completed" && job.conclusion !== null && !PASSING_CONCLUSIONS.has(job.conclusion);
+  return (
+    job.status === "completed" &&
+    job.conclusion !== null &&
+    !PASSING_CONCLUSIONS.has(job.conclusion)
+  );
 }
 
 function isPassingJob(job: WorkflowJob): boolean {
-  return job.status === "completed" && job.conclusion !== null && PASSING_CONCLUSIONS.has(job.conclusion);
+  return (
+    job.status === "completed" && job.conclusion !== null && PASSING_CONCLUSIONS.has(job.conclusion)
+  );
 }
 
 function workflowJobs(root: string, runId: number): WorkflowJob[] {
@@ -267,7 +279,11 @@ function collectOpenBranches(root: string, currentBranch: string, defaultBranch:
   return [...names].sort();
 }
 
-function formatHookFailure(label: string, conflicts: string[], failures: { reason: string }[]): string {
+function formatHookFailure(
+  label: string,
+  conflicts: string[],
+  failures: { reason: string }[],
+): string {
   const details = [
     ...conflicts.map((item) => `conflict: ${item}`),
     ...failures.map((item) => item.reason),
@@ -295,8 +311,14 @@ function assertPrMatchesRun(
 ): asserts pr is PullRequest {
   requireCondition(pr !== null, "No open pull request matches this delivery.");
   requireCondition(pr.state === "OPEN", `PR ${pr.url} is ${pr.state.toLowerCase()}, not open.`);
-  requireCondition(!pr.isCrossRepository, `PR ${pr.url} is from a fork and cannot be used for delivery.`);
-  requireCondition(pr.baseRefName === defaultBranch, `PR ${pr.url} doesn't target ${defaultBranch}.`);
+  requireCondition(
+    !pr.isCrossRepository,
+    `PR ${pr.url} is from a fork and cannot be used for delivery.`,
+  );
+  requireCondition(
+    pr.baseRefName === defaultBranch,
+    `PR ${pr.url} doesn't target ${defaultBranch}.`,
+  );
   requireCondition(
     !run.pr || pr.number === run.pr.number,
     `PR ${pr.url} does not match the delivery's bound PR #${run.pr?.number}.`,
@@ -319,17 +341,7 @@ function withoutReadyPending(run: Run): Run {
 
 /** List all GitHub pull requests whose head branch matches `branchName`. */
 export function branchPrs(root: string, branchName: string): PullRequest[] {
-  const raw = gh(
-    root,
-    "pr",
-    "list",
-    "--head",
-    branchName,
-    "--state",
-    "all",
-    "--json",
-    PR_FIELDS,
-  );
+  const raw = gh(root, "pr", "list", "--head", branchName, "--state", "all", "--json", PR_FIELDS);
   const parsed = parseJson(raw || "[]", "GitHub returned invalid JSON for pull request list.");
   requireCondition(Array.isArray(parsed), "GitHub returned an invalid pull request list.");
   return parsed.map(parsePullRequest);
@@ -387,9 +399,7 @@ export function ciRun(root: string, revision: string, workflow: string): Workflo
   );
   const parsed = parseJson(raw || "[]", "GitHub returned invalid JSON for workflow runs.");
   requireCondition(Array.isArray(parsed), "GitHub returned an invalid workflow run list.");
-  const runs = parsed
-    .map(parseWorkflowRun)
-    .filter((entry) => entry.headSha === revision);
+  const runs = parsed.map(parseWorkflowRun).filter((entry) => entry.headSha === revision);
   if (runs.length === 0) {
     return null;
   }
@@ -453,7 +463,10 @@ export async function ci(
       const result: "passed" | "failed" = current.conclusion === "success" ? "passed" : "failed";
       const saved = writeGuard(() => {
         const latest = loadActive(root);
-        requireCondition(latest.head === revision, "The delivery HEAD changed while waiting for CI.");
+        requireCondition(
+          latest.head === revision,
+          "The delivery HEAD changed while waiting for CI.",
+        );
         return save(root, {
           ...latest,
           pr: latest.pr ?? { url: pr.url, number: pr.number },
@@ -501,7 +514,10 @@ export async function ready(
   const run = loadActive(root);
   const config = loadBaseConfig(root, run.base, run.allowedRuleFiles);
   assertPlanBoundAndReviewed(run);
-  requireCondition(pendingTask(root, run) === null, "Finish all plan tasks before marking the PR ready.");
+  requireCondition(
+    pendingTask(root, run) === null,
+    "Finish all plan tasks before marking the PR ready.",
+  );
   requireCondition(isClean(root), "The checkout has uncommitted changes.");
   requireCondition(head(root) === run.head, "HEAD has commits this run hasn't accepted.");
   requireCondition(!run.landing, "The PR is already in landing.");
@@ -539,7 +555,9 @@ export async function ready(
       openBranches,
     });
     if (hookResult.failures.length > 0 || hookResult.conflicts.length > 0) {
-      throw new Error(formatHookFailure("Pre-ready hook", hookResult.conflicts, hookResult.failures));
+      throw new Error(
+        formatHookFailure("Pre-ready hook", hookResult.conflicts, hookResult.failures),
+      );
     }
     warnings.push(...hookResult.warnings);
   }
@@ -553,7 +571,10 @@ export async function ready(
   if (pr.isDraft) {
     writeGuard(() => {
       const latest = loadActive(root);
-      requireCondition(latest.head === revision, "The delivery HEAD changed before marking the PR ready.");
+      requireCondition(
+        latest.head === revision,
+        "The delivery HEAD changed before marking the PR ready.",
+      );
       save(root, { ...latest, pr: latest.pr ?? boundRef, readyPending: true });
     });
     gh(root, "pr", "ready", String(pr.number));
@@ -587,17 +608,30 @@ export async function ready(
     );
   }
 
-  requireCondition(after.state === "OPEN", `PR ${after.url} is ${after.state.toLowerCase()}, not open.`);
-  requireCondition(after.baseRefName === config.defaultBranch, `PR ${after.url} doesn't target ${config.defaultBranch}.`);
-  requireCondition(!after.isDraft, `GitHub still reports PR ${after.url} as a draft after marking it ready.`);
+  requireCondition(
+    after.state === "OPEN",
+    `PR ${after.url} is ${after.state.toLowerCase()}, not open.`,
+  );
+  requireCondition(
+    after.baseRefName === config.defaultBranch,
+    `PR ${after.url} doesn't target ${config.defaultBranch}.`,
+  );
+  requireCondition(
+    !after.isDraft,
+    `GitHub still reports PR ${after.url} as a draft after marking it ready.`,
+  );
 
   const landing = writeGuard(() => {
     const latest = loadActive(root);
-    requireCondition(latest.head === revision, "The delivery HEAD changed while finalizing ready state.");
+    requireCondition(
+      latest.head === revision,
+      "The delivery HEAD changed while finalizing ready state.",
+    );
     const resolved = (latest.resolved?.length ?? 0) > 0;
-    const waived = latest.review?.findings.some(
-      (finding) => finding.severity === "blocker" && Boolean(finding.waived),
-    ) ?? false;
+    const waived =
+      latest.review?.findings.some(
+        (finding) => finding.severity === "blocker" && Boolean(finding.waived),
+      ) ?? false;
     const hold = resolved
       ? "conflict resolved by an agent"
       : waived

@@ -101,7 +101,10 @@ function parseSetupArgs(rest: string[]): { binDir?: string; skillDirs?: string[]
         .split(",")
         .map((entry) => entry.trim())
         .filter((entry) => entry.length > 0);
-      requireCondition(skillDirs.length > 0, "The --skill-dirs option must list at least one directory.");
+      requireCondition(
+        skillDirs.length > 0,
+        "The --skill-dirs option must list at least one directory.",
+      );
       i += 1;
       continue;
     }
@@ -307,7 +310,10 @@ function validateArtifactForCommand(
       basename(artifactPath).length > 3,
     `Invalid ${kind} path: ${artifactPath} must be a .md file under ${expectedPrefix.replace(/\/$/, "")}.`,
   );
-  requireCondition(branch(root) === local.branch, `The phase's delivery branch is ${local.branch}.`);
+  requireCondition(
+    branch(root) === local.branch,
+    `The phase's delivery branch is ${local.branch}.`,
+  );
   for (let i = 1; i <= segments.length; i += 1) {
     const prefix = segments.slice(0, i).join("/");
     const treeEntry = git(root, "ls-tree", "HEAD", "--", prefix).trim();
@@ -316,10 +322,7 @@ function validateArtifactForCommand(
       `The ${kind} path "${prefix}" is not committed in HEAD.`,
     );
     const entryMode = treeEntry.split(/\s+/, 1)[0] ?? "";
-    requireCondition(
-      entryMode !== "120000",
-      `The ${kind} path "${prefix}" must not be a symlink.`,
-    );
+    requireCondition(entryMode !== "120000", `The ${kind} path "${prefix}" must not be a symlink.`);
     if (i === segments.length) {
       requireCondition(
         entryMode === "100644" || entryMode === "100755",
@@ -350,12 +353,7 @@ function readReviewReport(reportPath: string): Review {
   }
 }
 
-function runGuarded<T>(
-  root: string,
-  token: string,
-  argv: string[],
-  operation: () => T,
-): T {
+function runGuarded<T>(root: string, token: string, argv: string[], operation: () => T): T {
   try {
     return withClaim(root, token, () => {
       const result = operation();
@@ -424,7 +422,9 @@ async function runGreenFlag(root: string, rest: string[]): Promise<unknown> {
   } else {
     const plan = parsePlan(content);
     requireCondition(
-      plan.tasks.length > 0 && plan.stray === 0 && plan.tasks.every((item) => item.marks.length > 0),
+      plan.tasks.length > 0 &&
+        plan.stray === 0 &&
+        plan.tasks.every((item) => item.marks.length > 0),
       "Every box must sit under a numbered task, and every task needs a box.",
     );
     allowedRuleFiles = plan.headers.ruleFiles;
@@ -641,10 +641,7 @@ async function main(): Promise<void> {
     }
 
     case "task": {
-      requireCondition(
-        rest.length === 1 && /^\d+$/.test(rest[0]!),
-        "Usage: servo task <n>.",
-      );
+      requireCondition(rest.length === 1 && /^\d+$/.test(rest[0]!), "Usage: servo task <n>.");
       const taskNumber = Number(rest[0]!);
       printJson(runGuarded(root, token, argv, () => task(root, taskNumber)));
       return;
@@ -674,9 +671,7 @@ async function main(): Promise<void> {
         requireCondition(flag === "--extra", "Usage: servo round <plan|ci|review> [--extra].");
         extra = true;
       }
-      printJson(
-        runGuarded(root, token, argv, () => round(root, kind as RoundKind, { extra })),
-      );
+      printJson(runGuarded(root, token, argv, () => round(root, kind as RoundKind, { extra })));
       return;
     }
 
@@ -691,9 +686,7 @@ async function main(): Promise<void> {
         withClaim(root, token, () => undefined);
         const outcome = await ci(root, { write: guard, bind: guard, whole });
         const meta =
-          outcome.result === "passed" || outcome.result === "failed"
-            ? undefined
-            : { outcome };
+          outcome.result === "passed" || outcome.result === "failed" ? undefined : { outcome };
         withClaim(root, token, () => remember(root, argv, meta));
         printJson(outcome);
         if (outcome.result !== "passed" && outcome.result !== "review") {

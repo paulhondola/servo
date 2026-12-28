@@ -75,7 +75,12 @@ describe("approvals ledger", () => {
     const root = createRepo();
     git(root, "checkout", "-b", "feat/auth");
     const specBlob = commitFile(root, "docs/specs/auth.md", "# Auth Spec v1\n", "add auth spec");
-    const planBlob = commitFile(root, "docs/plans/auth-fast.md", "# Fast Plan v1\n", "add fast plan");
+    const planBlob = commitFile(
+      root,
+      "docs/plans/auth-fast.md",
+      "# Fast Plan v1\n",
+      "add fast plan",
+    );
     const commitSha = head(root);
 
     const fullRecord = recordApproval({
@@ -128,11 +133,19 @@ describe("approvals ledger", () => {
       source: "chat",
     });
 
-    expect(findApproval(root, "feat/auth", "docs/specs/auth.md", specBlob, "full")).toEqual(fullRecord);
+    expect(findApproval(root, "feat/auth", "docs/specs/auth.md", specBlob, "full")).toEqual(
+      fullRecord,
+    );
     expect(findApproval(root, "feat/auth", "docs/specs/auth.md", specBlob, "fast")).toBeNull();
-    expect(findApproval(root, "feat/auth", "docs/plans/auth-fast.md", planBlob, "fast")).toEqual(fastRecord);
-    expect(requireApproval(root, "feat/auth", "docs/specs/auth.md", specBlob, "full")).toEqual(fullRecord);
-    expect(requireApproval(root, "feat/auth", "docs/plans/auth-fast.md", planBlob, "fast")).toEqual(fastRecord);
+    expect(findApproval(root, "feat/auth", "docs/plans/auth-fast.md", planBlob, "fast")).toEqual(
+      fastRecord,
+    );
+    expect(requireApproval(root, "feat/auth", "docs/specs/auth.md", specBlob, "full")).toEqual(
+      fullRecord,
+    );
+    expect(requireApproval(root, "feat/auth", "docs/plans/auth-fast.md", planBlob, "fast")).toEqual(
+      fastRecord,
+    );
     expect(findLatestBranchApproval(root, "feat/auth")).toEqual(fastRecord);
   });
 
@@ -163,7 +176,9 @@ describe("approvals ledger", () => {
       }),
     ).toThrow(/chat/i);
 
-    expect(findApproval(root, "feat/automerge", "docs/specs/automerge.md", specBlob, "full")).toBeNull();
+    expect(
+      findApproval(root, "feat/automerge", "docs/specs/automerge.md", specBlob, "full"),
+    ).toBeNull();
 
     const chatRecord = recordApproval({
       root,
@@ -284,11 +299,15 @@ describe("approvals ledger", () => {
       source: "chat",
     });
 
-    expect(findApproval(root, "feat/linked", "docs/specs/linked.md", specBlob, "full")).toEqual(record);
+    expect(findApproval(root, "feat/linked", "docs/specs/linked.md", specBlob, "full")).toEqual(
+      record,
+    );
     expect(findLatestBranchApproval(root, "feat/linked")).toEqual(record);
 
     revokeApproval(root, "feat/linked", "docs/specs/linked.md");
-    expect(findApproval(wtRoot, "feat/linked", "docs/specs/linked.md", specBlob, "full")).toBeNull();
+    expect(
+      findApproval(wtRoot, "feat/linked", "docs/specs/linked.md", specBlob, "full"),
+    ).toBeNull();
     expect(findLatestBranchApproval(wtRoot, "feat/linked")).toBeNull();
 
     // Detached HEAD is refused.

@@ -207,9 +207,7 @@ function mergeMain(
   try {
     git(root, "merge", "--no-ff", "--no-edit", target);
   } catch (error) {
-    const gitConflicts = dedupe(
-      git(root, "diff", "--name-only", "--diff-filter=U").split(/\r?\n/),
-    );
+    const gitConflicts = dedupe(git(root, "diff", "--name-only", "--diff-filter=U").split(/\r?\n/));
     abortMergeIfActive(root);
     if (gitConflicts.length > 0) {
       return { ok: false, conflicts: dedupe([...gitConflicts, ...preConflicts]) };

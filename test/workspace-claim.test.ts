@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -54,17 +62,16 @@ function createRepoWithOrigin(): { bare: string; main: string } {
   return { bare, main };
 }
 
-function writeArchiveEntry(
-  root: string,
-  filename: string,
-  payload: Record<string, unknown>,
-): void {
+function writeArchiveEntry(root: string, filename: string, payload: Record<string, unknown>): void {
   const dir = archiveDirectory(root);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, filename), `${JSON.stringify(payload, null, 2)}\n`, "utf8");
 }
 
-function writeRunFile(root: string, payload: Record<string, unknown> = { status: "running" }): void {
+function writeRunFile(
+  root: string,
+  payload: Record<string, unknown> = { status: "running" },
+): void {
   const dir = stateDirectory(root);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "run.json"), `${JSON.stringify(payload, null, 2)}\n`, "utf8");
@@ -150,7 +157,9 @@ describe("workspace lifecycle and registration", () => {
     git(mainFeatureBranch, "checkout", "main");
 
     // Refuses target mismatch.
-    expect(() => registerCurrentWorkspace(wsRoot, { target: "feat/other-ws" })).toThrow(/does not match/i);
+    expect(() => registerCurrentWorkspace(wsRoot, { target: "feat/other-ws" })).toThrow(
+      /does not match/i,
+    );
 
     // Refuses invalid branch kind on an external worktree.
     const badWs = join(makeTempDir("servo-bad-"), "bad-ws");
@@ -194,9 +203,13 @@ describe("workspace lifecycle and registration", () => {
     expect(reopened).toEqual(withPlan);
 
     // Invalid kind and invalid slugs are refused.
-    expect(() => ensureWorkspace(main, "bogus/bad-kind", customHome)).toThrow(/Unknown branch kind/i);
+    expect(() => ensureWorkspace(main, "bogus/bad-kind", customHome)).toThrow(
+      /Unknown branch kind/i,
+    );
     expect(() => ensureWorkspace(main, "feat/Bad_Slug", customHome)).toThrow(/Invalid phase name/i);
-    expect(() => ensureWorkspace(main, "feat/no--double", customHome)).toThrow(/Invalid phase name/i);
+    expect(() => ensureWorkspace(main, "feat/no--double", customHome)).toThrow(
+      /Invalid phase name/i,
+    );
 
     // Omitting branch kind for a brand-new phase is refused.
     expect(() => ensureWorkspace(main, "brand-new", customHome)).toThrow(/does not exist/i);
@@ -247,9 +260,7 @@ describe("workspace lifecycle and registration", () => {
     git(planning.root, "add", "nested/dir/note.txt");
     git(planning.root, "commit", "-m", "add nested dir");
     expect(existsSync(planning.root)).toBe(true);
-    expect(() => removeWorkspace(planningSubdir, "planning-only")).toThrow(
-      /outside the worktree/i,
-    );
+    expect(() => removeWorkspace(planningSubdir, "planning-only")).toThrow(/outside the worktree/i);
     expect(existsSync(planning.root)).toBe(true);
     removeWorkspace(main, "planning-only");
     expect(existsSync(planning.root)).toBe(false);

@@ -169,14 +169,23 @@ export function review(
   const run = loadActive(root);
   const config = loadBaseConfig(root, run.base, run.allowedRuleFiles);
   assertPlanBoundAndReviewed(run);
-  requireCondition(pendingTask(root, run) === null, "Finish all plan tasks before recording a review.");
+  requireCondition(
+    pendingTask(root, run) === null,
+    "Finish all plan tasks before recording a review.",
+  );
   requireCondition(isClean(root), "The checkout has uncommitted changes.");
   requireCondition(head(root) === run.head, "HEAD has commits this run hasn't accepted.");
 
   const resolvedPr = pr ?? findPr(root, run);
   requireCondition(resolvedPr !== null, "No open pull request matches this delivery.");
-  requireCondition(resolvedPr.state === "OPEN", `PR ${resolvedPr.url} is ${resolvedPr.state.toLowerCase()}, not open.`);
-  requireCondition(!resolvedPr.isCrossRepository, `PR ${resolvedPr.url} is from a fork and cannot be reviewed for delivery.`);
+  requireCondition(
+    resolvedPr.state === "OPEN",
+    `PR ${resolvedPr.url} is ${resolvedPr.state.toLowerCase()}, not open.`,
+  );
+  requireCondition(
+    !resolvedPr.isCrossRepository,
+    `PR ${resolvedPr.url} is from a fork and cannot be reviewed for delivery.`,
+  );
   requireCondition(
     resolvedPr.baseRefName === config.defaultBranch,
     `PR ${resolvedPr.url} doesn't target ${config.defaultBranch}.`,
@@ -231,7 +240,10 @@ export function review(
       isNonEmptyString(entry.role) && allowedRoles.has(entry.role),
       `Coverage entry references unknown reviewer role "${String(entry.role ?? "")}".`,
     );
-    requireCondition(!seenRoles.has(entry.role), `Duplicate coverage entry for role "${entry.role}".`);
+    requireCondition(
+      !seenRoles.has(entry.role),
+      `Duplicate coverage entry for role "${entry.role}".`,
+    );
     seenRoles.add(entry.role);
     requireCondition(
       entry.head === run.head,
