@@ -104,6 +104,7 @@ Any repository without `.servo/config.toml` works out of the box with lean unive
 - `paths`: `specs_dir = "docs/specs"`, `plans_dir = "docs/plans"`, `retros_dir = "docs/retros"`, `protected_rules = ["AGENTS.md", "CLAUDE.md", ".github", ".servo/config.toml"]`, `forbidden_delivery = [".servo/hooks", ".mcp.json"]`
 - `reviewers.preset = "core"` (4 roles: `correctness`, `requirements`, `security`, `testing`; `"full"` enables all 8 universal roles: `correctness`, `architecture`, `security`, `simplicity`, `testing`, `reliability`, `performance`, `requirements`), `follow_up_whole_pr = ["requirements", "security"]`, `hold_roles = ["correctness", "requirements", "testing"]`, `max_parallel = 4`
 - `agents.default = "claude"`, `agents.failover = "antigravity"`
+- `skills`: zero-config defaults mark built-in role bindings as `recommended` (`phase_grill = ["mattpocock:grilling"]`, `planner = ["superpowers:writing-plans"]`, `implementer = ["superpowers:test-driven-development", "ponytail", "superpowers:verification-before-completion"]`, `implementer_ui = ["impeccable", "modern-web-guidance"]`, `fixer = ["superpowers:systematic-debugging", "superpowers:verification-before-completion"]`, `reviewer_simplicity = ["ponytail-review"]`, `reviewer_testing = ["mattpocock:tdd", "superpowers:test-driven-development"]`, `reviewer_architecture = ["mattpocock:codebase-design", "mattpocock:domain-modeling"]`, `reviewer_correctness = ["ponytail-review", "superpowers:systematic-debugging"]`, `reviewer_requirements = ["mattpocock:code-review"]`, `reviewer_usability_ui = ["impeccable", "break-ui", "review-animations"]`) with `ui_globs = ["**/*.svelte", "**/*.tsx", "**/*.jsx", "**/*.css"]`; optional user-wide `~/.local/state/servo/defaults.toml` or per-repo `.servo/config.toml` promotes any subset to `[skills.required]` for hard enforcement
 - `github.board.enabled = false`
 
 ### Groundly Reference Configuration (`.servo/config.toml`)
@@ -157,6 +158,24 @@ ports_per_worktree = 10
 pre_plan_check = []
 pre_ready = []
 pre_land = ["bun .servo/hooks/schema-clash.ts"]
+
+[skills]
+ui_globs = ["apps/ui/**", "web/**", "**/*.svelte", "**/*.css"]
+[skills.required]
+phase_grill = ["mattpocock:grilling"]
+phase_ui_direction = ["design-taste-frontend"]  # single primary UI direction skill (e.g., design-taste-frontend / unslop / ui-ux-pro-max)
+planner = ["superpowers:writing-plans"]
+implementer = ["superpowers:test-driven-development", "ponytail", "superpowers:verification-before-completion"]
+implementer_ui = ["impeccable", "modern-web-guidance"]
+fixer = ["superpowers:systematic-debugging", "superpowers:verification-before-completion"]
+reviewer_simplicity = ["ponytail-review"]
+reviewer_testing = ["mattpocock:tdd", "superpowers:test-driven-development"]
+reviewer_usability_ui = ["impeccable", "break-ui"]
+[skills.recommended]
+reviewer_architecture = ["mattpocock:codebase-design", "mattpocock:domain-modeling"]
+reviewer_correctness = ["ponytail-review", "superpowers:systematic-debugging"]
+reviewer_requirements = ["mattpocock:code-review"]
+reviewer_usability_ui = ["review-animations"]
 
 [github]
 public_repo = true
@@ -248,6 +267,21 @@ Replaces Groundly's single-session `phase-lead` multiplexer with true parallel O
 3. **Graduation Rule:** Only graduate lessons seen **twice** (within a run or across retros) or **once if severe**; singletons log to `lessons/watch.jsonl` for future `servo context`. Always prefer the strongest lever: **Deterministic Check / Linter / Test → Repo Rule → Agent Prompt**.
 4. **Two-Tier Outputs & Teardown:** Proposes small, human-reviewed PRs (never silent edits) to **`~/Developer/servo`** (universal guards, prompts, skills) and/or the **target repo** (repo rules, linters, hooks), records run metrics to `telemetry.sqlite`, archives via `servo retro archive`, verifies cleanliness (including ignored files), and removes the worktree via `orca worktree rm`.
 
+### 4.5 External Skill Enforcement (4-Layer Model)
+To enforce external engineering and UI skills (such as `superpowers`, `mattpocock-skills`, `ponytail`, `impeccable`, `design-taste-frontend` / `unslop`, `ui-ux-pro-max`, `break-ui`, and `modern-web-guidance`) reliably across Claude, Antigravity, and OpenCode without prompt bloat or conflicting UI aesthetics:
+
+1. **Layer 1 — Conditional Resolution & Injection (`servo prepare`):**
+   - `src/core/skills.ts` resolves every skill named in `[skills.required]` and `[skills.recommended]` against **trusted local skill roots only** (`~/.agents/skills`, `~/.claude/skills`, `~/.claude/plugins/cache`, `~/.gemini/config/plugins`, overridable via `SERVO_SKILL_ROOTS` in tests — never from untrusted PR worktrees).
+   - Skills are filtered by **role** and by **touched file globs / surfaces** (`skills.ui_globs`). UI skills inject *only* when a task or PR touches UI paths or UI verification surfaces; planning designates **one** primary UI direction skill (`phase_ui_direction`) while `implementer_ui` and `reviewer_usability_ui` enforce execution and audit criteria so aesthetic skills never clash.
+   - `servo prepare` fails fast if a `required` skill cannot be resolved locally, and injects the **exact resolved absolute `SKILL.md` path** as Mandatory Step 1 of the rendered `--spec-file`. Because the path is explicit, workers on Antigravity or OpenCode load Claude-only plugins (such as `mattpocock-skills`) identically to Claude workers.
+2. **Layer 2 — Structured Evidence Gates (`servo task` & `servo review`):**
+   - `servo review <report.json>` requires each role's coverage entry to declare `skills_applied: [{ name, status: "applied" | "not_applicable", evidence }]` and refuses the report if any `required` skill active for that role and diff is omitted or lacks concrete evidence (or claims `not_applicable` on a matching diff without justification).
+   - `servo task <n>` requires matching structured skill evidence in the task note/commit message for `required` implementer skills (e.g., failing-then-passing test proof for TDD, desktop/mobile viewport evidence for `implementer_ui`), refusing acceptance when missing.
+3. **Layer 3 — Transcript Attestation Audit (`/retro`):**
+   - Rather than slowing active workers with real-time transcript parsing, `/retro` compares the resolved `SKILL.md` paths injected by `servo prepare` (logged in `<slug>.jsonl`) against each worker's Orca transcript (`orca orchestration worker-read --source transcript`) to flag fake attestations (skills claimed in reports but never read or invoked) and track whether required skills actually reduced defects in `telemetry.sqlite`.
+4. **Layer 4 — Deterministic Skill Hooks (`pre_ready` & Live Verification):**
+   - Objective checks shipped by skills (e.g., `impeccable` CLI/browser audits, anti-slop DOM/CSS inspectors, `ponytail` shortcut/debt checks) plug directly into `[hooks].pre_ready` or the `"Check it for real"` task so outcomes are verified mechanically rather than by prompt compliance alone.
+
 ---
 
 ## 5. Storage Layout, CLI Surface & Error/Failover Handling
@@ -265,7 +299,7 @@ All commands print structured JSON to stdout on success, or one plain-English re
 
 | Group | Commands | Responsibility |
 | --- | --- | --- |
-| **Setup & Workspace** | `setup`, `workspace register\|current\|list\|rename\|remove`, `claim acquire\|recover\|release`, `context` | Install `~/.local/bin/servo` shim + symlink global skills into `~/.agents/skills/` & `~/.claude/skills/`; track Orca worktrees; enforce single-writer claims (`SERVO_CLAIM`); hydrate repo rules, open `later`/bug issues, and global/repo `Watch` items |
+| **Setup & Workspace** | `setup`, `skills check`, `workspace register\|current\|list\|rename\|remove`, `claim acquire\|recover\|release`, `context` | Install `~/.local/bin/servo` shim + symlink global skills into `~/.agents/skills/` & `~/.claude/skills/`; verify all configured `required` skills resolve in trusted local roots; track Orca worktrees; enforce single-writer claims (`SERVO_CLAIM`); hydrate repo rules, open `later`/bug issues, and global/repo `Watch` items |
 | **Green Flag & Plan** | `greenflag <path> [--fast] [--review-plan] [--chat]`, `plan check <plan>`, `plan bind <plan> <sha>` | Local TTY confirmation stamping `approvals.sqlite` (`autoMerge: true` on TTY, `false` on `--chat`; pins `specBlob` in full mode or `planBlob` in `--fast`); validate & bind plan against pinned `specBlob` |
 | **State & Prepare** | `start [--accept]`, `status`, `prepare <step> [--agent <id>]` | Compute deterministic `next.step` (`plan`, `check-plan`, `review-plan`, `task`, `check-task`, `publish`, `ci`, `review`, `fix-ci`, `fix-review`, `check-fix`, `update`, `ready`, `land`, `resolve`, `held`, `ask`, `done`). `prepare` deterministically resolves role(s), active agent/model/effort (honoring failover), pinned SHAs, full vs. `since` scope, saved notes, remaining live runs, and leased port env vars, writing ready-to-pass `--spec-file`s and emitting the dispatch manifest JSON |
 | **Gates & Landing** | `task <n>`, `fix`, `note <text>`, `round plan\|ci\|review [--extra]`, `review <file>`, `ci [--wait]`, `ready`, `update`, `land` | Enforce linear commits, immutable `specBlob`/`planBlob`, exact task checkboxes, protected/forbidden paths, `Differs from the spec:` + `Decided <n>:`, waiver/advice carry-forward, `ownMerge` proof, `pre_ready`/`pre_land` hooks, and live `approvals.sqlite` check before auto-merge vs. `held` |
@@ -308,6 +342,7 @@ servo/
 │       ├── run.ts              # Full + fast-track state machine, planning/build/notes/rounds
 │       ├── review.ts           # Core/full/extra coverage, narrowed rounds, waiver carry-forward
 │       ├── land.ts             # update/land, ownMerge proof, pre_land hooks, merge vs hold
+│       ├── skills.ts           # Trusted local skill resolver, role/glob matcher & evidence gate
 │       ├── prepare.ts          # Deterministic dispatch planner + --spec-file renderer
 │       ├── resources.ts        # Global resources.sqlite (ports, surface/bench locks, land queue)
 │       ├── failover.ts         # Provider cooldown state (Claude → Antigravity)
@@ -336,7 +371,7 @@ servo/
 ### 6.2 Testing & Verification Strategy
 - **Zero-Network Deterministic Suite (`bun test`):**
   - Ports and adapts `~/Developer/rig`'s 71 passing tests to Bun (real temporary Git repos/worktrees, fake `gh` recording every argv, PTY green-flag checks, fail-closed hook timeouts/malformed JSON, symlink/path-traversal defense, waiver carry-forward, `ownMerge` tamper rejection).
-  - Adds coverage for `.servo/config.toml`, Spec-level Green Flag (`specBlob` → autonomous planning → `planBlob` binding), `--fast` and `--review-plan`, `servo prepare` dispatch determinism & `failover` routing, `resources.sqlite` concurrency/landing locks, scrubbed `later`/bug issue creation, and opt-in `[github.board]` checks/sync (including non-blocking board failures).
+  - Adds coverage for `.servo/config.toml`, Spec-level Green Flag (`specBlob` → autonomous planning → `planBlob` binding), `--fast` and `--review-plan`, `servo prepare` dispatch determinism & `failover` routing, `src/core/skills.ts` (trusted skill path resolution, untrusted PR path rejection, conditional `ui_globs` matching, missing `required` skill refusal in `prepare`/`task`/`review`), `resources.sqlite` concurrency/landing locks, scrubbed `later`/bug issue creation, and opt-in `[github.board]` checks/sync (including non-blocking board failures).
 - **Live Rehearsal Gate per Milestone:** Every milestone closes with a real end-to-end rehearsal on a disposable sandbox repository before pointing `servo` at production repositories.
 
 ### 6.3 Phased Development Plan (Decomposed into 5 Independent Milestones)
@@ -345,7 +380,7 @@ Each milestone gets its own dedicated implementation plan under `docs/plans/` an
 | Milestone | Scope | Exit Proof |
 | --- | --- | --- |
 | **M1 — Core CLI on Bun** | Port `rig`'s hardened deterministic core to Bun 1.5+ and `.servo/config.toml`; upgrade `approvals` & `run` for Spec-level Green Flag (`specBlob` → autonomous planning stages → `planBlob`), `--fast`, `--review-plan`, and `core` (4) vs. `full` (8) reviewer presets; add `servo setup` shim and Groundly example config + schema-clash hook. | `bun run check && bun test` green across both a minimal zero-config repo and a Groundly-style fixture (with schema-clash hook). |
-| **M2 — Prompts, `prepare` & Worktree-Chat Loop** | Author canonical provider-neutral `prompts/` (generalized from Groundly's agents & review protocol), `src/core/prepare.ts` (`--spec-file` renderer + dispatch manifests), and global `skills/{servo-phase,servo-fast,servo-deliver,servo-review}` driving Orca CLI (`worktree`, `orchestration`, `browser`/`computer`/`emulator`). | One real feature delivered end-to-end on a disposable sandbox repo from Worktree Chat (`/phase` → `servo greenflag` → parallel Orca workers → merge/hold). |
-| **M3 — `servo` Orca Bot, `watch-pr` & GitHub Board** | Add `src/adapters/board.ts` (opt-in Projects v2, Component/Card, docs-only shared spec PRs, `blockedBy`, `exclusive_labels`), scrubbed `servo issue create`, `servo context`, and `bot/SOUL.md` wired to a `servo` Orca Bot (Items, `Needs you`, `watch-pr`, `github.workflow_finished`). | One real feature delivered completely hands-off by the `servo` Bot from `servo greenflag <spec>` through autonomous planning, build, real verification, parallel review, event-driven CI wait, and guarded merge/hold. |
+| **M2 — Prompts, Skills Enforcement, `prepare` & Worktree-Chat Loop** | Author canonical provider-neutral `prompts/` (generalized from Groundly's agents & review protocol), `src/core/skills.ts` (Layers 1 & 2: trusted path resolution, role/glob filtering, `servo skills check`, evidence gates in `task`/`review`), `src/core/prepare.ts` (`--spec-file` renderer + dispatch manifests), and global `skills/{servo-phase,servo-fast,servo-deliver,servo-review}` driving Orca CLI (`worktree`, `orchestration`, `browser`/`computer`/`emulator`). | One real feature (including a UI task exercising conditional `impeccable` injection + evidence gate) delivered end-to-end on a disposable sandbox repo from Worktree Chat (`/phase` → `servo greenflag` → parallel Orca workers → merge/hold). |
+| **M3 — `servo` Orca Bot, `watch-pr` & GitHub Board** | Add `src/adapters/board.ts` (opt-in Projects v2, Component/Card, docs-only shared spec PRs, `blockedBy`, `exclusive_labels`), scrubbed `servo issue create`, `servo context`, deterministic skill hooks (Layer 4 example hook), and `bot/SOUL.md` wired to a `servo` Orca Bot (Items, `Needs you`, `watch-pr`, `github.workflow_finished`). | One real feature delivered completely hands-off by the `servo` Bot from `servo greenflag <spec>` through autonomous planning, build, real verification, parallel review, event-driven CI wait, and guarded merge/hold. |
 | **M4 — Orca-Native `/wave`, Leases & Quota Failover** | Add `src/core/resources.ts` (`resources.sqlite`: disjoint port blocks reconciled with `orca ports`, exclusive `emulator`/`gui`/`benchmark`/`heavy-test` mutexes, serialized per-repo landing lock + `Lands after`) and `src/core/failover.ts` (automatic Claude → Antigravity failover + reminder sleep). | Two concurrent phases run simultaneously in separate Orca worktrees with zero port/benchmark/landing clashes; simulated Claude rate limit fails over cleanly to Antigravity and resumes. |
-| **M5 — Two-Tier `/retro`, Telemetry & Groundly Migration** | Add `src/core/retro.ts` (Orca `worker-read` / `orca search` locators), `src/core/telemetry.ts` (`telemetry.sqlite` + `servo stats`), and `skills/servo-retro/SKILL.md` (two-tier PRs to `servo` and target repo + `lessons/watch.jsonl`). Onboard `~/Developer/groundly` via `.servo/config.toml`, `.servo/hooks/`, and `.servo/reviewers/`. | One real Groundly card ships end-to-end through `servo`, followed by a `/retro` across mixed Claude/Antigravity transcripts that logs telemetry, archives cleanly, and removes the worktree. |
+| **M5 — Two-Tier `/retro`, Telemetry & Groundly Migration** | Add `src/core/retro.ts` (Orca `worker-read` / `orca search` locators + Layer 3 transcript skill-attestation audit), `src/core/telemetry.ts` (`telemetry.sqlite` + `servo stats`), and `skills/servo-retro/SKILL.md` (two-tier PRs to `servo` and target repo + `lessons/watch.jsonl`). Onboard `~/Developer/groundly` via `.servo/config.toml`, `.servo/hooks/`, and `.servo/reviewers/`. | One real Groundly card ships end-to-end through `servo`, followed by a `/retro` across mixed Claude/Antigravity transcripts that audits skill usage, logs telemetry, archives cleanly, and removes the worktree. |
