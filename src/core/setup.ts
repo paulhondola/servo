@@ -1,5 +1,3 @@
-import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -34,12 +32,23 @@ function escapeShellDoubleQuoted(value: string): string {
 
 function probeVersion(command: string, required: boolean): string | null {
   try {
-    const out = execFileSync(command, ["--version"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
+    const result = Bun.spawnSync([command, "--version"], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
       timeout: 15_000,
     });
-    const firstLine = out.split(/\r?\n/, 1)[0]?.trim() ?? "";
+    if (result.exitCode !== 0) {
+      const detail =
+        result.stderr.toString("utf8").replace(/\s+/g, " ").trim() ||
+        (result.signalCode
+          ? `terminated by signal ${result.signalCode}`
+          : result.exitCode === null
+            ? "timed out"
+            : `exited with status ${result.exitCode}`);
+      throw new Error(detail);
+    }
+    const firstLine = result.stdout.toString("utf8").split(/\r?\n/, 1)[0]?.trim() ?? "";
     if (firstLine.length > 0) {
       return firstLine;
     }
@@ -53,7 +62,7 @@ function probeVersion(command: string, required: boolean): string | null {
     }
     const detail =
       error instanceof Error ? error.message.replace(/\s+/g, " ").trim() : String(error);
-    throw new Error(`Required tool "${command}" is unavailable: ${detail}.`);
+    throw new Error(`Required tool "${command}" is unavailable: ${detail}.`, { cause: error });
   }
 }
 
@@ -80,7 +89,7 @@ function linkSkillDirectories(repoRoot: string, skillDirs: readonly string[]): s
     for (const skillName of skillEntries) {
       const sourcePath = join(sourceSkillsDir, skillName);
       const linkPath = join(resolvedTargetDir, skillName);
-      let existingStat: ReturnType<typeof lstatSync> | null = null;
+      let existingStat: ReturnType<typeof lstatSync> | null;
       try {
         existingStat = lstatSync(linkPath);
       } catch {
@@ -128,7 +137,7 @@ export function runSetup(options: {
   mkdirSync(binDir, { recursive: true });
   const shimPath = join(binDir, "servo");
   const shimContent = `#!/bin/sh\nexec "${escapeShellDoubleQuoted(bunPath)}" "${escapeShellDoubleQuoted(entrypoint)}" "$@"\n`;
-  const tempPath = `${shimPath}.${process.pid}.${randomUUID()}.tmp`;
+  const tempPath = `${shimPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
   writeFileSync(tempPath, shimContent, "utf8");
   chmodSync(tempPath, 0o755);
   renameSync(tempPath, shimPath);

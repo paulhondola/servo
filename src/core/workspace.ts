@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { Database } from "bun:sqlite";
 import {
   existsSync,
   mkdirSync,
@@ -9,7 +9,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 
 import { branch, fetchMain, git, isClean, requireCondition } from "../adapters/git.ts";
 import { loadConfig, stateHome } from "./config.ts";
@@ -74,7 +73,7 @@ function requireSameBranch(
 function registerWorkspace(workspace: PhaseWorkspace): PhaseWorkspace {
   const filePath = metadataPath(workspace.root);
   mkdirSync(dirname(filePath), { recursive: true });
-  const tempPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  const tempPath = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
   const payload = {
     phase: workspace.phase,
     branch: workspace.branch,
@@ -92,7 +91,7 @@ function registerWorkspace(workspace: PhaseWorkspace): PhaseWorkspace {
 function withPhaseLock<T>(root: string, phase: string, operation: () => T): T {
   const lockDir = join(commonGitDir(root), STATE_DIR_NAME, "phase-locks");
   mkdirSync(lockDir, { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(join(lockDir, `${phase}.sqlite`));
+  const db = new Database(join(lockDir, `${phase}.sqlite`));
   try {
     db.exec(
       "PRAGMA busy_timeout = 15000; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS inventory_lock (id INTEGER)",
@@ -160,7 +159,7 @@ function readActiveClaim(
   if (!existsSync(dbPath)) {
     return undefined;
   }
-  const db = new DatabaseSync(dbPath, { readOnly: true });
+  const db = new Database(dbPath, { readonly: true });
   try {
     db.exec("PRAGMA busy_timeout = 15000");
     const table = db
@@ -169,9 +168,13 @@ function readActiveClaim(
     if (!table) {
       return undefined;
     }
-    return db.prepare("SELECT owner, activity, session FROM writer WHERE slot = 1").get() as
-      | { owner: string; activity: string; session: string }
-      | undefined;
+    return (
+      (db.prepare("SELECT owner, activity, session FROM writer WHERE slot = 1").get() as {
+        owner: string;
+        activity: string;
+        session: string;
+      } | null) ?? undefined
+    );
   } finally {
     db.close();
   }

@@ -1,7 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 
 import { requireCondition } from "../adapters/git.ts";
 import { phaseWorkspace, stateDirectory } from "./workspace.ts";
@@ -23,18 +22,18 @@ const VALID_ACTIVITIES: readonly Activity[] = ["phase", "deliver", "retro", "cle
 
 function transaction<T>(
   root: string,
-  operation: (db: DatabaseSync, current: Claim | undefined) => T,
+  operation: (db: Database, current: Claim | undefined) => T,
 ): T {
   const dir = stateDirectory(root);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(join(dir, "writer.sqlite"));
+  const db = new Database(join(dir, "writer.sqlite"));
   try {
     db.exec(
       "PRAGMA busy_timeout = 15000; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS writer (slot INTEGER PRIMARY KEY CHECK (slot = 1), owner TEXT NOT NULL, token TEXT NOT NULL, activity TEXT NOT NULL, session TEXT NOT NULL)",
     );
     const row = db
       .prepare("SELECT owner, token, activity, session FROM writer WHERE slot = 1")
-      .get() as Claim | undefined;
+      .get() as Claim | null;
     const current: Claim | undefined = row
       ? { owner: row.owner, token: row.token, activity: row.activity, session: row.session }
       : undefined;
@@ -91,8 +90,8 @@ export function acquireClaim(
     }
 
     const claim: Claim = {
-      owner: randomUUID(),
-      token: randomUUID(),
+      owner: crypto.randomUUID(),
+      token: crypto.randomUUID(),
       activity,
       session,
     };

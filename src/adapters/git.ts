@@ -1,5 +1,3 @@
-import { execFileSync } from "node:child_process";
-
 const TIMEOUT_MS = 120_000;
 const MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 const SUBPROCESS_ENV_OVERRIDES = {
@@ -23,42 +21,26 @@ function formatCommandError(command: string, args: readonly string[], detail: st
 }
 
 function runSubprocess(command: string, root: string, args: readonly string[]): ExecOutcome {
-  try {
-    const stdout = execFileSync(command, args, {
-      cwd: root,
-      encoding: "utf8",
-      timeout: TIMEOUT_MS,
-      maxBuffer: MAX_BUFFER_BYTES,
-      env: { ...process.env, ...SUBPROCESS_ENV_OVERRIDES },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    return { status: 0, stdout, stderr: "" };
-  } catch (err: unknown) {
-    if (err instanceof Error) {
-      const execErr = err as Error & {
-        status?: number | null;
-        stdout?: string | Buffer;
-        stderr?: string | Buffer;
-      };
-      if (typeof execErr.status === "number") {
-        const stdout =
-          typeof execErr.stdout === "string"
-            ? execErr.stdout
-            : Buffer.isBuffer(execErr.stdout)
-              ? execErr.stdout.toString("utf8")
-              : "";
-        const stderr =
-          typeof execErr.stderr === "string"
-            ? execErr.stderr
-            : Buffer.isBuffer(execErr.stderr)
-              ? execErr.stderr.toString("utf8")
-              : execErr.message;
-        return { status: execErr.status, stdout, stderr };
-      }
-      throw formatCommandError(command, args, err.message);
-    }
-    throw formatCommandError(command, args, "unknown error");
+  const result = Bun.spawnSync([command, ...args], {
+    cwd: root,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: TIMEOUT_MS,
+    maxBuffer: MAX_BUFFER_BYTES,
+    env: { ...process.env, ...SUBPROCESS_ENV_OVERRIDES },
+  });
+  if (result.exitCode === null) {
+    const detail = result.signalCode
+      ? `terminated by signal ${result.signalCode}`
+      : `timed out after ${TIMEOUT_MS}ms`;
+    throw formatCommandError(command, args, detail);
   }
+  return {
+    status: result.exitCode,
+    stdout: result.stdout.toString("utf8"),
+    stderr: result.stderr.toString("utf8"),
+  };
 }
 
 /** Run a git command in `root` and return trimmed trailing-newline stdout. */

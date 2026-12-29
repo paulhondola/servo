@@ -2,13 +2,12 @@ pre-commit:
   piped: true
   jobs:
     - name: format
-      glob: "*.ts"
-      run: bun run biome format --write --no-errors-on-unmatched {staged_files}
+      run: bun fmt --ignore-unknown --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
 
     - name: lint
       glob: "*.ts"
-      run: bun run biome lint --write --no-errors-on-unmatched {staged_files}
+      run: bun lint --fix --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
 
     - name: typecheck-and-build

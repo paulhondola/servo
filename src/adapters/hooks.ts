@@ -1,5 +1,3 @@
-import { spawnSync } from "node:child_process";
-
 import { requireCondition } from "./git.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -117,35 +115,26 @@ export function runHooks(
   const payload = JSON.stringify(context);
 
   for (const command of commands) {
-    const execResult = spawnSync("/bin/sh", ["-c", command], {
+    const execResult = Bun.spawnSync(["/bin/sh", "-c", command], {
       cwd: root,
-      input: payload,
-      encoding: "utf8",
+      stdin: Buffer.from(payload, "utf8"),
+      stdout: "pipe",
+      stderr: "pipe",
       timeout: timeoutMs,
     });
 
-    if (execResult.error) {
-      const err = execResult.error as NodeJS.ErrnoException;
-      const reason =
-        err.code === "ETIMEDOUT"
-          ? `Hook timed out after ${timeoutMs}ms.`
-          : `Hook execution failed: ${err.message}`;
+    if (execResult.exitCode === null) {
+      const reason = execResult.signalCode
+        ? `Hook terminated by signal ${execResult.signalCode}.`
+        : `Hook timed out after ${timeoutMs}ms.`;
       failures.push({ command, reason });
       continue;
     }
 
-    if (execResult.status === null) {
-      failures.push({
-        command,
-        reason: `Hook terminated by signal ${execResult.signal ?? "unknown"}.`,
-      });
-      continue;
-    }
-
     const parsedOutcome = parseHookResult(
-      execResult.stdout ?? "",
-      execResult.status,
-      execResult.stderr ?? "",
+      execResult.stdout.toString("utf8"),
+      execResult.exitCode,
+      execResult.stderr.toString("utf8"),
     );
     if ("error" in parsedOutcome) {
       failures.push({ command, reason: parsedOutcome.error });
@@ -154,10 +143,10 @@ export function runHooks(
 
     const { result } = parsedOutcome;
     if (result.ok) {
-      if (execResult.status !== 0) {
+      if (execResult.exitCode !== 0) {
         failures.push({
           command,
-          reason: `Hook exited with status ${execResult.status} despite reporting ok: true.`,
+          reason: `Hook exited with status ${execResult.exitCode} despite reporting ok: true.`,
         });
         continue;
       }
@@ -186,8 +175,8 @@ export function runHooks(
     const reason =
       reasonDetail && reasonDetail.length > 0
         ? reasonDetail
-        : execResult.status !== 0
-          ? `Hook exited with status ${execResult.status}.`
+        : execResult.exitCode !== 0
+          ? `Hook exited with status ${execResult.exitCode}.`
           : "Hook reported ok: false.";
     failures.push({ command, reason });
   }

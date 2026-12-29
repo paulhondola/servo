@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -1142,11 +1141,12 @@ console.log(JSON.stringify({ ok: true }));`,
     const target = advanceOriginMain(origin, "UPSTREAM.md", "upstream\n", "advance main");
     git(root, "fetch", "origin", "main");
 
-    const mergeRes = spawnSync("git", ["merge", "--no-commit", "--no-ff", target], {
+    const mergeRes = Bun.spawnSync(["git", "merge", "--no-commit", "--no-ff", target], {
       cwd: root,
-      encoding: "utf8",
+      stdout: "pipe",
+      stderr: "pipe",
     });
-    expect(mergeRes.status).toBe(0);
+    expect(mergeRes.exitCode).toBe(0);
     writeRel(root, "src/sneaky.ts", "export const forged = true;\n");
     git(root, "add", "src/sneaky.ts");
     git(root, "commit", "--no-edit");

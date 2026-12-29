@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -219,9 +218,10 @@ function runCli(
   const pathValue = options.fakeBin ? `${options.fakeBin}${delimiter}${basePath}` : basePath;
   const cmd = options.executable ?? process.execPath;
   const cmdArgs = options.executable ? args : [BIN_PATH, ...args];
-  const result = spawnSync(cmd, cmdArgs, {
+  const result = Bun.spawnSync([cmd, ...cmdArgs], {
     cwd,
-    encoding: "utf8",
+    stdout: "pipe",
+    stderr: "pipe",
     env: {
       ...process.env,
       PATH: pathValue,
@@ -231,9 +231,9 @@ function runCli(
     },
   });
   return {
-    status: result.status ?? 1,
-    stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
+    status: result.exitCode ?? 1,
+    stdout: result.stdout.toString("utf8"),
+    stderr: result.stderr.toString("utf8"),
   };
 }
 
@@ -740,11 +740,12 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
     expect(resolveStatus.next.conflicts).toContain("app/db.py");
 
     // Renumber to SCHEMA_VERSION = 3 and commit the merge with origin/main.
-    const mergeResult = spawnSync("git", ["merge", "--no-commit", "--no-ff", "origin/main"], {
+    const mergeResult = Bun.spawnSync(["git", "merge", "--no-commit", "--no-ff", "origin/main"], {
       cwd: wtRoot,
-      encoding: "utf8",
+      stdout: "pipe",
+      stderr: "pipe",
     });
-    expect([0, 1]).toContain(mergeResult.status ?? -1);
+    expect([0, 1]).toContain(mergeResult.exitCode ?? -1);
     writeRel(wtRoot, "app/db.py", "SCHEMA_VERSION = 3\n");
     git(wtRoot, "add", "app/db.py");
     git(wtRoot, "commit", "--no-edit");

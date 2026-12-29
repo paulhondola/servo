@@ -488,7 +488,7 @@ function inspectDirSafe(dirPath: string, displayName: string): boolean {
     if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") {
       return false;
     }
-    throw new Error(`Could not inspect ${displayName}.`);
+    throw new Error(`Could not inspect ${displayName}.`, { cause: err });
   }
   requireCondition(
     !stat.isSymbolicLink() && stat.isDirectory(),
@@ -514,7 +514,7 @@ function readOptionalTomlFile(
     if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") {
       return null;
     }
-    throw new Error(`Could not inspect ${displayName}.`);
+    throw new Error(`Could not inspect ${displayName}.`, { cause: err });
   }
 
   requireCondition(

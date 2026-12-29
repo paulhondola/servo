@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 interface HookContext {
@@ -28,9 +27,9 @@ function emit(result: HookResult, code: number): void {
 }
 
 function readVersions(root: string, rev: string): Map<string, number> {
-  const result = spawnSync(
-    "git",
+  const result = Bun.spawnSync(
     [
+      "git",
       "-c",
       "grep.lineNumber=false",
       "-c",
@@ -44,21 +43,24 @@ function readVersions(root: string, rev: string): Map<string, number> {
       "--",
       "*.py",
     ],
-    { cwd: root, encoding: "utf8" },
+    { cwd: root, stdout: "pipe", stderr: "pipe" },
   );
-  if (result.error) {
-    throw result.error;
-  }
-  if (result.status === 1) {
+  if (result.exitCode === 1) {
     return new Map();
   }
-  if (result.status !== 0) {
-    throw new Error((result.stderr || result.stdout || "git grep failed").trim());
+  if (result.exitCode !== 0) {
+    throw new Error(
+      (
+        result.stderr.toString("utf8") ||
+        result.stdout.toString("utf8") ||
+        "git grep failed"
+      ).trim(),
+    );
   }
 
   const prefix = `${rev}:`;
   const versions = new Map<string, number>();
-  for (const rawLine of result.stdout.split(/\r?\n/)) {
+  for (const rawLine of result.stdout.toString("utf8").split(/\r?\n/)) {
     if (!rawLine) {
       continue;
     }
@@ -78,17 +80,21 @@ function readVersions(root: string, rev: string): Map<string, number> {
 }
 
 function mergeBase(root: string, oursRef: string, target: string): string {
-  const result = spawnSync("git", ["merge-base", oursRef, target], {
+  const result = Bun.spawnSync(["git", "merge-base", oursRef, target], {
     cwd: root,
-    encoding: "utf8",
+    stdout: "pipe",
+    stderr: "pipe",
   });
-  if (result.error) {
-    throw result.error;
+  if (result.exitCode !== 0) {
+    throw new Error(
+      (
+        result.stderr.toString("utf8") ||
+        result.stdout.toString("utf8") ||
+        "git merge-base failed"
+      ).trim(),
+    );
   }
-  if (result.status !== 0) {
-    throw new Error((result.stderr || result.stdout || "git merge-base failed").trim());
-  }
-  return result.stdout.trim();
+  return result.stdout.toString("utf8").trim();
 }
 
 function main(): void {

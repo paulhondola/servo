@@ -1,8 +1,6 @@
 #!/usr/bin/env bun
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
-import readline from "node:readline/promises";
-import { fileURLToPath } from "node:url";
 
 import { branch, git, head, isClean, requireCondition } from "../src/adapters/git.ts";
 import { ci, findPr, ready } from "../src/adapters/github.ts";
@@ -484,13 +482,26 @@ async function runGreenFlag(root: string, rest: string[]): Promise<unknown> {
   );
 
   if (!yes) {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
-    let answer: string;
+    process.stderr.write("Grant auto-merge green flag? [y/N] ");
+    const reader = Bun.stdin.stream().getReader();
+    const chunks: Uint8Array[] = [];
     try {
-      answer = (await rl.question("Grant auto-merge green flag? [y/N] ")).trim().toLowerCase();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        const newlineIdx = value.indexOf(0x0a);
+        if (newlineIdx !== -1) {
+          chunks.push(value.subarray(0, newlineIdx));
+          break;
+        }
+        chunks.push(value);
+      }
     } finally {
-      rl.close();
+      reader.releaseLock();
     }
+    const answer = Buffer.concat(chunks).toString("utf8").trim().toLowerCase();
     requireCondition(answer === "y" || answer === "yes", "Green-flag approval cancelled.");
   }
 
@@ -520,7 +531,7 @@ async function main(): Promise<void> {
 
   if (command === "setup") {
     const { binDir, skillDirs } = parseSetupArgs(rest);
-    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const repoRoot = resolve(import.meta.dir, "..");
     printJson(runSetup({ repoRoot, binDir, skillDirs }));
     return;
   }

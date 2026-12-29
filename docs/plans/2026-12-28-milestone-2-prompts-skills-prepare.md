@@ -32,30 +32,32 @@
 
 ## File Structure
 
-| Path | Responsibility |
-| --- | --- |
-| `src/core/config.ts` | Enforce `.servo/skills` and `<reviewers.prompts_dir>` as mandatory `protected_rules` alongside `.servo/config.toml` |
-| `src/core/plan.ts` | Add fence-aware `extractTaskSection(text, taskNumber)` returning Task N Markdown, backticked relative paths, and `**UI:**` / `**Surfaces:**` hints |
-| `src/core/skills.ts` | Layer 1 global trusted-root & `repo:<name>` base-pinned skill resolution, `Bun.Glob` UI matching, `checkAllSkills`/`resolveSkillsForRole`, and Layer 2 trailer + coverage evidence validation |
-| `src/core/run.ts` | Enforce Layer 2 `Skill-Applied:` commit-trailer gate in `task()` and `fix()`; add optional `skills_applied` field to `Review["coverage"][number]` |
-| `src/core/review.ts` | Export `requiredRoles()`; enforce and persist Layer 2 `skills_applied` per reviewer role and scope in `review()` |
-| `src/core/prepare.ts` | Deterministic dispatch planner (`plan`, `check-plan`, `task`, `review`, `fix-ci`, `fix-review`, `resolve`), `parseAgentSpec()`, base-pinned extra briefs, 4-part `--spec-file` envelope compiler, and M4 seams |
-| `bin/servo.ts` | Wire `servo skills check\|resolve` and `servo prepare [step] [--agent <spec>]` (logging prepared skill paths and validated evidence to `<slug>.jsonl`) |
-| `prompts/*.md`, `prompts/reviewers/*.md` | 15 canonical provider-neutral prompts (`planner`, `plan-checker`, `implementer`, `ci-fixer`, `review-fixer`, `merge-resolver`, `review-protocol`, and 8 universal reviewers) |
-| `skills/servo-*/SKILL.md` | 4 global Orca-native skills (`servo-phase`, `servo-fast`, `servo-deliver`, `servo-review`) symlinked by `servo setup` |
-| `test/skills.test.ts`, `test/prepare.test.ts`, `test/prompts-skills.test.ts` | Zero-network Bun unit & integration tests for Layers 1–2, `prepare`, prompts, and skills |
-| `test/config.test.ts`, `test/plan-hooks.test.ts`, `test/cli-e2e.test.ts` | Targeted additions for mandatory protected paths, task section extraction, and M2 CLI E2E |
+| Path                                                                         | Responsibility                                                                                                                                                                                                 |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/core/config.ts`                                                         | Enforce `.servo/skills` and `<reviewers.prompts_dir>` as mandatory `protected_rules` alongside `.servo/config.toml`                                                                                            |
+| `src/core/plan.ts`                                                           | Add fence-aware `extractTaskSection(text, taskNumber)` returning Task N Markdown, backticked relative paths, and `**UI:**` / `**Surfaces:**` hints                                                             |
+| `src/core/skills.ts`                                                         | Layer 1 global trusted-root & `repo:<name>` base-pinned skill resolution, `Bun.Glob` UI matching, `checkAllSkills`/`resolveSkillsForRole`, and Layer 2 trailer + coverage evidence validation                  |
+| `src/core/run.ts`                                                            | Enforce Layer 2 `Skill-Applied:` commit-trailer gate in `task()` and `fix()`; add optional `skills_applied` field to `Review["coverage"][number]`                                                              |
+| `src/core/review.ts`                                                         | Export `requiredRoles()`; enforce and persist Layer 2 `skills_applied` per reviewer role and scope in `review()`                                                                                               |
+| `src/core/prepare.ts`                                                        | Deterministic dispatch planner (`plan`, `check-plan`, `task`, `review`, `fix-ci`, `fix-review`, `resolve`), `parseAgentSpec()`, base-pinned extra briefs, 4-part `--spec-file` envelope compiler, and M4 seams |
+| `bin/servo.ts`                                                               | Wire `servo skills check\|resolve` and `servo prepare [step] [--agent <spec>]` (logging prepared skill paths and validated evidence to `<slug>.jsonl`)                                                         |
+| `prompts/*.md`, `prompts/reviewers/*.md`                                     | 15 canonical provider-neutral prompts (`planner`, `plan-checker`, `implementer`, `ci-fixer`, `review-fixer`, `merge-resolver`, `review-protocol`, and 8 universal reviewers)                                   |
+| `skills/servo-*/SKILL.md`                                                    | 4 global Orca-native skills (`servo-phase`, `servo-fast`, `servo-deliver`, `servo-review`) symlinked by `servo setup`                                                                                          |
+| `test/skills.test.ts`, `test/prepare.test.ts`, `test/prompts-skills.test.ts` | Zero-network Bun unit & integration tests for Layers 1–2, `prepare`, prompts, and skills                                                                                                                       |
+| `test/config.test.ts`, `test/plan-hooks.test.ts`, `test/cli-e2e.test.ts`     | Targeted additions for mandatory protected paths, task section extraction, and M2 CLI E2E                                                                                                                      |
 
 ---
 
 ### Task 1: Mandatory Protected Rules & Plan Task Section Extractor
 
 **Files:**
+
 - Modify: `src/core/config.ts`
 - Modify: `src/core/plan.ts`
 - Test: `test/config.test.ts`, `test/plan-hooks.test.ts`
 
 **Interfaces:**
+
 - Consumes: `requireCondition` from `src/adapters/git.ts`
 - Produces:
   - `src/core/config.ts`:
@@ -68,10 +70,12 @@
 - [ ] **Step 1: Write failing tests in `test/config.test.ts` and `test/plan-hooks.test.ts`**
 
 In `test/config.test.ts`:
+
 - Update the two exact-array `protectedRules` assertions (lines 86 and 316) to expect `.servo/skills` and `.servo/reviewers` in mandatory protected rules.
 - Add `test("enforces .servo/skills and custom reviewers.prompts_dir as mandatory protected rules")` — writes `.servo/config.toml` with `paths.protected_rules = ["AGENTS.md"]` and `reviewers.prompts_dir = ".servo/custom-reviewers"`, asserts `cfg.paths.protectedRules` contains `".servo/config.toml"`, `".servo/skills"`, and `".servo/custom-reviewers"`.
 
 In `test/plan-hooks.test.ts`:
+
 - Add `test("extractTaskSection isolates Task N markdown, extracts backticked relative paths, and detects UI hints while ignoring fences")` — parses a multi-task plan containing a fenced code block with `### Task 99:` and `` `apps/fake.svelte` ``, plus Task 1 (`src/core/foo.ts`, no UI hint), Task 2 (`web/App.svelte`, `` `bun test` `` ignored as command, `uiHint: false` since detected via `backtickPaths`), and Task 3 (no `.svelte` paths, `**UI:** yes` or `**Surfaces:** browser` → `uiHint: true`); asserts `extractTaskSection(plan, 2)` returns exact section markdown, `backtickPaths: ["web/App.svelte"]`, `uiHint: false`, Task 3 returns `uiHint: true`, and Task 99 returns `null`.
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -82,11 +86,13 @@ Expected: FAIL (missing `extractTaskSection` export and missing `.servo/skills` 
 - [ ] **Step 3: Implement mandatory protected rules in `src/core/config.ts` and `extractTaskSection` in `src/core/plan.ts`**
 
 In `src/core/config.ts`:
+
 - Add `".servo/skills"` and `".servo/reviewers"` to `DEFAULT_CONFIG.paths.protectedRules`.
 - Update `ensureMandatoryProtected(rules: readonly string[], promptsDir: string): string[]` to normalize entries with `posix.normalize(entry.replaceAll("\\", "/")).replace(/\/+$/, "")` and append any missing entry from `[".servo/config.toml", ".servo/skills", normalizedPromptsDir]`.
 - Pass the resolved `promptsDir` from `rawReviewers` / `base.reviewers.promptsDir` in `applyLayer`, and pass `branchConfig.reviewers.promptsDir` (plus `baseConfig.reviewers.promptsDir`) in `loadBaseConfig`.
 
 In `src/core/plan.ts`:
+
 - Implement `extractTaskSection(text: string, taskNumber: number): PlanTaskSection | null` using the existing `updateFenceState`, `TASK_HEADING_PATTERN`, and `SECTION_HEADING_PATTERN`.
 - Collect lines from `### Task <taskNumber>:` up to (excluding) the next `### Task` or `##`/`#` heading outside fences.
 - Extract `backtickPaths` from non-fenced lines: keep tokens that look like repo-relative paths (no whitespace, no `://`, not starting with `-` or `/`, not containing `..`, containing either `/` or a file extension `\.[a-zA-Z0-9]+$`), deduplicated in order.
@@ -109,10 +115,12 @@ git commit -m "feat: protect repo skill/reviewer paths and add plan task section
 ### Task 2: Trusted Global & Repo-Scoped Skill Resolver (`src/core/skills.ts` — Layer 1)
 
 **Files:**
+
 - Create: `src/core/skills.ts`
 - Test: `test/skills.test.ts`
 
 **Interfaces:**
+
 - Consumes: `git`, `requireCondition` from `src/adapters/git.ts`; `type ServoConfig` from `src/core/config.ts`; `stateDirectory` from `src/core/workspace.ts`
 - Produces:
   - `src/core/skills.ts`:
@@ -131,6 +139,7 @@ git commit -m "feat: protect repo skill/reviewer paths and add plan task section
 - [ ] **Step 1: Write failing Layer 1 tests in `test/skills.test.ts`**
 
 Using isolated temp directories, `SERVO_SKILL_ROOTS`, and real temp Git repos:
+
 1. `resolves bare and namespaced global skills including nested plugin categories and ignores excluded directories` — builds temp roots with `<r1>/impeccable/SKILL.md`, `<r2>/claude-plugins-official/mattpocock-skills/1.3.1/skills/productivity/grilling/SKILL.md`, `<r2>/claude-plugins-official/superpowers/7.0.0/skills/test-driven-development/SKILL.md`, `<r2>/claude-plugins-official/superpowers/7.0.2/skills/test-driven-development/SKILL.md`, plus decoy copies under `.trash/`, `.openclaw/`, and `benchmarks/`; asserts `mattpocock:grilling` resolves nested `grilling/SKILL.md`, `superpowers:test-driven-development` picks `7.0.2` (highest semver), and excluded dirs are never chosen (**Review Focus #2**).
 2. `honors installed_plugins.json active version over higher stale cache versions when using default roots` — unit-tests the internal plugin-registry helper with a temp `installed_plugins.json` pointing to `7.0.0` while `7.0.2` also exists in cache; asserts `7.0.0` wins (**Review Focus #2**).
 3. `allows trusted-to-trusted symlinks and refuses symlink escapes outside trusted roots` — symlinks `<r2>/impeccable` → `<r1>/impeccable` (passes) and `<r1>/evil-skill` → `<tempWorktree>/evil-skill` (throws security error) (**Review Focus #1**).
@@ -146,6 +155,7 @@ Expected: FAIL (`Cannot find module '../src/core/skills.ts'`)
 - [ ] **Step 3: Implement Layer 1 in `src/core/skills.ts`**
 
 Implement:
+
 - `trustedSkillRoots()`: parses `SERVO_SKILL_ROOTS` (split `:`, trim non-empty, require absolute) when set; otherwise `[join(homedir(), ".agents", "skills"), join(homedir(), ".claude", "skills"), join(homedir(), ".claude", "plugins", "cache"), join(homedir(), ".gemini", "config", "plugins")]`.
 - `EXCLUDED_DIR_NAMES = new Set([".trash", ".openclaw", "benchmarks", ".git", "node_modules"])`.
 - Realpath containment check: `isInsideAnyRoot(realPath, resolvedTrustedRoots)` ensures resolved path equals or starts with `${root}${sep}`. Reject symlinks whose `realpath` leaves trusted roots.
@@ -172,12 +182,14 @@ git commit -m "feat: add trusted global and base-pinned repo skill resolver"
 ### Task 3: Layer 2 Structured Skill Evidence Gates (`skills.ts`, `run.ts`, `review.ts`)
 
 **Files:**
+
 - Modify: `src/core/skills.ts`
 - Modify: `src/core/run.ts`
 - Modify: `src/core/review.ts`
 - Test: `test/skills.test.ts`
 
 **Interfaces:**
+
 - Consumes: `resolveSkillsForRole`, `matchesUiGlobs`, `type ResolvedSkill` from `src/core/skills.ts`
 - Produces:
   - `src/core/skills.ts`:
@@ -195,6 +207,7 @@ git commit -m "feat: add trusted global and base-pinned repo skill resolver"
 - [ ] **Step 1: Write failing Layer 2 tests in `test/skills.test.ts`**
 
 Add tests covering:
+
 1. `parseSkillTrailers extracts case-insensitive Skill-Applied lines and keeps latest entry per skill across commits`.
 2. `validateSkillEvidence accepts concrete applied evidence and refuses missing skills, placeholder text, and unjustified not_applicable on UI diffs` — asserts refusal on `"done"`, `"n/a"`, `"applied"`, `"ok"`, short `< 12` char evidence, and `not_applicable` with `< 20` non-whitespace chars when `uiTriggered: true`; asserts refusal message includes the skill name and resolved `SKILL.md` path (**Review Focus #3**).
 3. `servo task enforces required implementer and conditional implementer_ui commit trailers while allowing zero-config repos with no trailers` — runs real git commits in a temp repo:
@@ -221,6 +234,7 @@ Expected: FAIL (`parseSkillTrailers` / `validateSkillEvidence` not exported)
 - [ ] **Step 3: Implement Layer 2 validation in `src/core/skills.ts` and integrate into `src/core/run.ts` and `src/core/review.ts`**
 
 In `src/core/skills.ts`:
+
 - `PLACEHOLDER_EVIDENCE = /^(?:done|ok|okay|yes|y|applied|checked|n\/a|na|none|not applicable|followed|passed|verified|complete|completed)\.?$/i`.
 - `parseSkillTrailers(commitMessages)`: scans lines matching `/^\s*skill-applied:\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*(.+?)\s*$/i`; validates status is `"applied"` or `"not_applicable"` (invalid status on a required skill fails cleanly during validation); since `git log` outputs newest-first, preserve the newest commit's entry per skill name (or process oldest-to-newest with `--reverse` so later commits overwrite earlier ones deterministically).
 - `validateSkillEvidence(required, entries, contextLabel)`:
@@ -229,6 +243,7 @@ In `src/core/skills.ts`:
   - Refusal messages include `${contextLabel}`, missing/invalid skill name, and `(${skill.path})`.
 
 In `src/core/run.ts`:
+
 - Add `skills_applied?: SkillEvidenceEntry[]` to `Review["coverage"][number]`.
 - In `acceptCommits(root, run, number)`: after verifying clean tree, linear commits, immutable spec/plan, checkboxes, and `checkFiles()`:
   - Compute changed files `git(root, "diff", "--name-only", "--no-renames", "-z", run.head, "HEAD").split("\0").filter(Boolean)`.
@@ -237,6 +252,7 @@ In `src/core/run.ts`:
   - If `resolved.required.length > 0`, read `git(root, "log", "--reverse", "--format=%B", `${run.head}..HEAD`)`, parse trailers, and call `validateSkillEvidence(resolved.required, trailers, role === "implementer" ? `Task ${number}` : "Fix")`.
 
 In `src/core/review.ts`:
+
 - Export `requiredRoles()` and `reviewScopeBase()` (`hold-delta` → `run.landing.reviewed`, initial or `followUpWholePr` → `expectedBase` (`mergeBase`), follow-up other → `previous.head`).
 - Validate `entry.skills_applied` when present (each item object with non-empty `name`, `"applied" | "not_applicable"`, non-empty `evidence`) and enforce `validateSkillEvidence` against active `required` skills for `reviewer:<entry.role>` on `scopeBase..run.head` (exempting only `status.toLowerCase() === "no applicable change"` when `!openBlockerRoles.has(entry.role)` and no required skill has `uiTriggered: true`).
 - Persist normalized `skills_applied` on `normalizedCoverage` when provided.
@@ -258,18 +274,21 @@ git commit -m "feat: enforce Layer 2 skill evidence gates in task, fix, and revi
 ### Task 4: Canonical Provider-Neutral `prompts/` Library (15 Files)
 
 **Files:**
+
 - Create: `prompts/planner.md`, `prompts/plan-checker.md`, `prompts/implementer.md`, `prompts/ci-fixer.md`, `prompts/review-fixer.md`, `prompts/merge-resolver.md`
 - Create: `prompts/review-protocol.md`
 - Create: `prompts/reviewers/correctness.md`, `prompts/reviewers/architecture.md`, `prompts/reviewers/security.md`, `prompts/reviewers/simplicity.md`, `prompts/reviewers/testing.md`, `prompts/reviewers/reliability.md`, `prompts/reviewers/performance.md`, `prompts/reviewers/requirements.md`
 - Test: `test/prompts-skills.test.ts`
 
 **Interfaces:**
+
 - Consumes: Spec §4.1 conventions (`Skill-Applied:`, `skills_applied`, `Differs from the spec: ... Breaks: ...`, `<<<UNTRUSTED_DATA>>>` fencing, repo-configured `invariants` and `protected_rules`).
 - Produces: 15 canonical standalone Markdown files loaded verbatim by `src/core/prepare.ts` (Task 5).
 
 - [ ] **Step 1: Write failing prompt inventory & hygiene tests in `test/prompts-skills.test.ts`**
 
 Assert:
+
 1. All 15 expected `prompts/*.md` and `prompts/reviewers/*.md` files exist and are non-empty (> 200 chars each).
 2. Zero Groundly-specific strings (`/GROUNDLY_HOME|GROUNDLY_PORT|pyrefly|\bruff\b|uv lock|\bPaul\b|factory\/|study data|citations/i`) appear in any file under `prompts/`.
 3. Required protocol contracts are present:
@@ -286,6 +305,7 @@ Expected: FAIL (`prompts/` files do not exist yet)
 - [ ] **Step 3: Author all 15 canonical provider-neutral prompt files under `prompts/`**
 
 Generalize cleanly from Groundly's agents & review protocol while keeping every prompt concise, sharp, and 100% provider- and repo-neutral:
+
 - `prompts/planner.md` — reads pinned `spec.md`, checks open worktrees/PRs for `**Shared code:**` and `**Lands after:**`, respects `**Rule files changed:**` subset discipline, writes numbered `### Task N: Title` checkboxes with targeted per-task tests (never full suite per task), explicit file paths / `**UI:** yes` hints on UI tasks, and a `"Check it for real"` verification task before review.
 - `prompts/plan-checker.md` — exhaustive read-only spec vs. plan audit (every spec statement/table/state, mental test execution, security receiving-effect checks, Human-Only strictly Judgment/Access/Consequences, `**Approved runs:**` limits, open-branch `**Shared code:**`), returning structured defect rows (`contradicted`, `missing`, `conflict`, `spec gap`).
 - `prompts/implementer.md` — single-task implementer: TDD failing-test-first, compare task vs. spec (`Differs from the spec: ... Breaks: ...`), isolated local verification (`orca browser`, background `orca computer`, `orca emulator`, temp data dirs; never touch personal apps, Keychain, paid APIs, `main`/force-push), exact Task N boxes ticked in final commit, `Skill-Applied: <name> | <applied|not_applicable> | <evidence>` trailers and verification evidence in commit messages.
@@ -312,10 +332,12 @@ git commit -m "feat: add 15 canonical provider-neutral workflow and reviewer pro
 ### Task 5: Deterministic Dispatch Planner & Spec-File Compiler (`src/core/prepare.ts`)
 
 **Files:**
+
 - Create: `src/core/prepare.ts`
 - Test: `test/prepare.test.ts`
 
 **Interfaces:**
+
 - Consumes: `git`, `head`, `isAncestor`, `isClean`, `requireCondition` from `src/adapters/git.ts`; `loadBaseConfig`, `FULL_REVIEWERS`, `type ServoConfig` from `src/core/config.ts`; `extractTaskSection`, `parsePlan`, `parseSpec` from `src/core/plan.ts`; `loadActive`, `openBlockers`, `openDifferences`, `pendingTask`, `status`, `type PullRequestLike`, `type Run` from `src/core/run.ts`; `requiredRoles`, `reviewScopeBase` from `src/core/review.ts`; `matchesUiGlobs`, `readTrustedRepoFile`, `resolveSkillsForRole`, `type MissingSkill`, `type ResolvedSkill` from `src/core/skills.ts`; `stateDirectory` from `src/core/workspace.ts`
 - Produces:
   - `src/core/prepare.ts`:
@@ -331,6 +353,7 @@ git commit -m "feat: add 15 canonical provider-neutral workflow and reviewer pro
 - [ ] **Step 1: Write failing tests in `test/prepare.test.ts`**
 
 Using temp Git repos, temp `SERVO_STATE_HOME`, and temp `SERVO_SKILL_ROOTS`:
+
 1. `parseAgentSpec parses agent, agent:model, and agent:model:effort and rejects invalid specs` — asserts `"antigravity"` → `{ agent: "antigravity", model: null, effort: null }`, `"claude:opus"` → `{ agent: "claude", model: "opus", effort: null }`, `"claude:opus:high"` → `{ agent: "claude", model: "opus", effort: "high" }`, and throws on `""`, `"claude::high"`, `"a:b:c:d"`.
 2. `prepare plan and prepare check-plan compile 4-part spec-files and allow linear HEAD ahead of run.head before planBlob is bound` — starts full-mode run, runs `prepare(root, { step: "plan" })` (asserts 1 `planner` dispatch, Mandatory Step 1 skills, pinned `specBlob`, `prompts/planner.md` inlined); commits a draft plan advancing `HEAD` past `run.head`, runs `prepare(root, { step: "check-plan" })` (asserts 2 `plan-checker` dispatches matching `agents.plan_checkers` or 2× planner default, clean-tree check enforced, refuses if dirty) (**Review Focus #4**).
 3. `prepare task detects UI tasks via backticked paths and UI hints, injects implementer_ui + materialized repo:* skills, and fences run.notes` — tests non-UI Task 1 (no `implementer_ui`), UI Task 2 with `` `web/Card.svelte` `` (injects `impeccable` + materialized `repo:local-check` snapshot path outside checkout), UI Task 3 with `**UI:** yes` hint (injects `impeccable`), and verifies `run.notes` is enclosed in `<<<UNTRUSTED_DATA>>>` fences (**Review Focus #4**).
@@ -350,6 +373,7 @@ Expected: FAIL (`Cannot find module '../src/core/prepare.ts'`)
 - [ ] **Step 3: Implement `src/core/prepare.ts`**
 
 Implement:
+
 - `parseAgentSpec(raw)` + role agent resolver (`--agent` → `planCheckers[i]` → `agents.roles[role]` → group fallback `reviewer`/`fixer` → `agents.default`, passed through `overrides?.resolveAgent`).
 - Precondition checks matching Spec §3.1:
   - Pre-`planBlob` (`plan`, `check-plan`): `isAncestor(root, run.head, "HEAD")`, no merges in `run.head..HEAD`, and for `check-plan`: `isClean(root)` and committed drafted plan.
@@ -380,11 +404,13 @@ git commit -m "feat: add deterministic dispatch planner and --spec-file compiler
 ### Task 6: CLI Integration (`servo skills`, `servo prepare`) & Global Orca Skills (`skills/`)
 
 **Files:**
+
 - Modify: `bin/servo.ts`
 - Create: `skills/servo-phase/SKILL.md`, `skills/servo-fast/SKILL.md`, `skills/servo-deliver/SKILL.md`, `skills/servo-review/SKILL.md`
 - Modify: `test/prompts-skills.test.ts`, `test/cli-e2e.test.ts`
 
 **Interfaces:**
+
 - Consumes: `checkAllSkills`, `resolveSkillsForRole`, `parseSkillTrailers` from `src/core/skills.ts`; `prepare`, `summarizePrepareOutcome` from `src/core/prepare.ts`; `runSetup` from `src/core/setup.ts`
 - Produces:
   - CLI commands in `bin/servo.ts`:
@@ -396,9 +422,11 @@ git commit -m "feat: add deterministic dispatch planner and --spec-file compiler
 - [ ] **Step 1: Write failing tests in `test/prompts-skills.test.ts` and `test/cli-e2e.test.ts`**
 
 In `test/prompts-skills.test.ts`:
+
 - Add `test("all 4 global Orca skills exist with valid YAML frontmatter, load orca-cli guide, contain zero Groundly hardcoding, and are symlinked by servo setup")` — checks frontmatter `name` & `description`, verifies `orca skills get orca-cli` reference, checks zero Groundly hardcoding, runs `runSetup({ repoRoot, binDir: tmpBin, skillDirs: [tmpAgents, tmpClaude] })`, asserts `linkedSkills` equals `["servo-deliver", "servo-fast", "servo-phase", "servo-review"]` and symlinks resolve cleanly.
 
 In `test/cli-e2e.test.ts`:
+
 - Add `test("servo skills check/resolve and servo prepare work end-to-end and audit prepared skill paths in <slug>.jsonl")` — invokes `bin/servo.ts` via `Bun.spawnSync` against a fixture repo with `.servo/config.toml` configuring `implementer_ui = ["impeccable"]` and a `repo:fixture-check` skill:
   - `servo skills check` exits `0` with `ok: true`, and exits `1` when a required skill is missing.
   - `servo skills resolve --role phase --ui` prints resolved skill paths.
@@ -413,6 +441,7 @@ Expected: FAIL (`skills/` missing and `Unknown command "skills"` / `"prepare"`)
 - [ ] **Step 3: Wire `skills` and `prepare` into `bin/servo.ts` and author the 4 `skills/servo-*/SKILL.md` playbooks**
 
 In `bin/servo.ts`:
+
 - Update top-level usage string to include `skills` and `prepare`.
 - Add `case "skills"`:
   - `check [--role <role>] [--ui]`: runs `checkAllSkills(root, config, { role, isUi })`; prints JSON; if `!report.ok`, writes single-line stderr refusal listing missing required skills and sets `process.exitCode = 1`.
@@ -420,9 +449,10 @@ In `bin/servo.ts`:
 - Add `case "prepare"`:
   - Parses optional positional `[step]` and `--agent <spec>`.
   - Runs under `withClaim` (`SERVO_CLAIM`): calls `prepare(root, { step, agent, findPr })`, calls `remember(root, argv, { outcome: summarizePrepareOutcome(manifest) })`, prints manifest JSON; records refusal on error.
-- Update `task` and `fix` CLI handlers to capture `prevHead = load(root)?.head` *before* `task()` / `fix()` advances `run.head`, parse any `Skill-Applied:` trailers from `git log --reverse --format=%B ${prevHead}..HEAD`, and pass `{ outcome: { skillsApplied } }` to `remember(root, argv, ...)` when non-empty.
+- Update `task` and `fix` CLI handlers to capture `prevHead = load(root)?.head` _before_ `task()` / `fix()` advances `run.head`, parse any `Skill-Applied:` trailers from `git log --reverse --format=%B ${prevHead}..HEAD`, and pass `{ outcome: { skillsApplied } }` to `remember(root, argv, ...)` when non-empty.
 
 Author the 4 global skills under `skills/`:
+
 - `skills/servo-phase/SKILL.md`: loads `orca skills get orca-cli`, creates isolated worktree + `servo workspace register` + `phase` claim, runs `servo skills resolve --role phase [--ui]` and reads resolved `SKILL.md`s, runs Explore → Grill → Test Doubts (disposable `new-child` worktrees) → `spec.md` (`Must`/`Later`/`Human-Only` + headers) → commit → release claim → local TTY `servo greenflag <spec> [--review-plan]`.
 - `skills/servo-fast/SKILL.md`: isolated worktree + `--fast` registration + `phase` claim → 1–3 task mini-plan + `servo plan check` → commit → release claim → local TTY `servo greenflag <plan> --fast`.
 - `skills/servo-deliver/SKILL.md`: Worktree-Chat autonomous delivery loop strictly following `servo status` + `servo prepare`, dispatching workers via `orca orchestration worker-start --environment local --worktree <selector> --spec-file <specFile> --agent <agent> [--model <model>] [--effort <effort>]`, dual `plan-checker` loop, `servo task <n>`, `gh pr create --draft`, `servo ci` (including early-overlap review), parallel reviewer batches + deduplication + `requirements` tie-break + `Breaks: none` auto-deferral + `servo review`, two-stage fixers + `servo fix`, and `servo ready` → `servo update`/`merge-resolver` → `servo land`.
@@ -445,9 +475,11 @@ git commit -m "feat: wire servo skills/prepare CLI commands and add global Orca 
 ### Task 7: Live End-to-End Sandbox Rehearsal (M2 Exit Proof)
 
 **Files:**
+
 - None committed to `servo` (rehearsal runs in a disposable temporary sandbox repo outside `~/Developer/servo`)
 
 **Interfaces:**
+
 - Consumes: installed `~/.local/bin/servo` shim + symlinked `~/.agents/skills/servo-*` & `~/.claude/skills/servo-*` from `servo setup`, Orca CLI (`orca worktree`, `orca orchestration`, `orca browser`), and `gh` CLI.
 - Produces: verified end-to-end delivery evidence confirming every M2 Must criterion holds on real tooling.
 
@@ -459,6 +491,7 @@ Expected: `setup` JSON reports `linkedSkills: ["servo-deliver", "servo-fast", "s
 - [ ] **Step 2: Create a disposable sandbox repository with a minimal backend + UI fixture**
 
 Create a temporary repo (outside `~/Developer/servo`, e.g., `/tmp/servo-m2-sandbox` with a disposable bare origin or private GitHub sandbox repo) containing:
+
 - A minimal Bun/HTML+CSS page (`web/index.html`, `web/styles.css`) + a tiny module & `bun test` suite.
 - `.servo/skills/sandbox-ui-check/SKILL.md` (a `repo:sandbox-ui-check` skill).
 - `.servo/config.toml` enabling `skills.required.implementer_ui = ["impeccable", "repo:sandbox-ui-check"]`, `skills.ui_globs = ["web/**"]`, `reviewers.preset = "core"`.
@@ -466,6 +499,7 @@ Create a temporary repo (outside `~/Developer/servo`, e.g., `/tmp/servo-m2-sandb
 - [ ] **Step 3: Execute one real feature end-to-end from Orca Worktree Chat**
 
 Drive the full M2 loop on the sandbox repo:
+
 1. `/servo-phase` creates an Orca worktree, registers it, resolves phase skills, and commits `docs/specs/<slug>.md` with a UI feature criterion.
 2. Human runs interactive local TTY `servo greenflag docs/specs/<slug>.md` (Human-Only gate).
 3. `/servo-deliver` runs `servo start` → `servo prepare plan` → `planner` → `servo prepare check-plan` → dual `plan-checker` → `servo plan bind` → `servo prepare task` (verifying `impeccable` + materialized `repo:sandbox-ui-check` injected into `--spec-file`) → `implementer` (verifying `Skill-Applied:` trailer gate rejects missing evidence and accepts concrete evidence + live `orca browser` check) → parallel `review` (verifying `skills_applied` gate) → `servo ready` → `servo land`.

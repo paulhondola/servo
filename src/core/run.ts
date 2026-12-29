@@ -237,7 +237,7 @@ function assertRegularFile(
         if (allowMissing) {
           return;
         }
-        throw new Error(`There is no ${kind} at ${path}.`);
+        throw new Error(`There is no ${kind} at ${path}.`, { cause: error });
       }
       throw error;
     }
@@ -822,7 +822,7 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
     let nextPlanBlob = current.planBlob;
     let nextPlanReviewed = current.planReviewed;
 
-    let fastPlan: Plan | null = null;
+    let fastPlan: Plan | null;
     if (current.mode === "fast") {
       fastPlan = parsePlan(readCommittedFile(root, current.plan!, "plan"));
       checkPlan(fastPlan);

@@ -1,6 +1,6 @@
+import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 
 import { branch, git, head, requireCondition } from "../adapters/git.ts";
 import { stateHome } from "./config.ts";
@@ -108,10 +108,10 @@ function toApprovalRecord(row: Record<string, unknown>): ApprovalRecord {
   };
 }
 
-function withWritableDb<T>(operation: (db: DatabaseSync) => T): T {
+function withWritableDb<T>(operation: (db: Database) => T): T {
   const home = stateHome();
   mkdirSync(home, { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(join(home, "approvals.sqlite"));
+  const db = new Database(join(home, "approvals.sqlite"));
   try {
     db.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE;");
     db.exec(SCHEMA_SQL);
@@ -130,12 +130,12 @@ function withWritableDb<T>(operation: (db: DatabaseSync) => T): T {
   }
 }
 
-function withReadableDb<T>(operation: (db: DatabaseSync) => T, fallback: T): T {
+function withReadableDb<T>(operation: (db: Database) => T, fallback: T): T {
   const path = approvalsDbPath();
   if (!existsSync(path)) {
     return fallback;
   }
-  const db = new DatabaseSync(path, { readOnly: true });
+  const db = new Database(path, { readonly: true });
   try {
     db.exec("PRAGMA busy_timeout = 5000;");
     const table = db
@@ -282,7 +282,7 @@ export function findApproval(
         validatedArtifactPath,
         validatedArtifactBlob,
         validatedMode,
-      ) as Record<string, unknown> | undefined;
+      ) as Record<string, unknown> | null;
 
     return row ? toApprovalRecord(row) : null;
   }, null);
@@ -302,7 +302,7 @@ export function findLatestBranchApproval(root: string, branchName: string): Appr
          ORDER BY granted_at DESC, rowid DESC
          LIMIT 1`,
       )
-      .get(repoRoot, validatedBranch) as Record<string, unknown> | undefined;
+      .get(repoRoot, validatedBranch) as Record<string, unknown> | null;
 
     return row ? toApprovalRecord(row) : null;
   }, null);

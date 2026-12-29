@@ -13,12 +13,12 @@ forbidden_delivery = [".servo/hooks", ".mcp.json"]
 
 [ci]
 workflow = "ci.yml"
-fast_workflow = ""               # optional separate fast CI workflow for native workflow_finished overlap
+fast_workflow = "" # optional separate fast CI workflow for native workflow_finished overlap
 slow_jobs = ["workspace", "browser", "macos", "macos-models"]
 early_review_on_short_jobs = true
 
 [reviewers]
-preset = "full"                  # "core" (4 roles) | "full" (8 universal roles)
+preset = "full" # "core" (4 roles) | "full" (8 universal roles)
 extra = ["grounding", "usability"]
 prompts_dir = ".servo/reviewers" # only repo-specific extra briefs live in the repo
 follow_up_whole_pr = ["requirements", "security"]
@@ -52,9 +52,13 @@ pre_land = ["bun .servo/hooks/schema-clash.ts"]
 ui_globs = ["apps/ui/**", "web/**", "**/*.svelte", "**/*.css"]
 [skills.required]
 phase_grill = ["mattpocock:grilling"]
-phase_ui_direction = ["design-taste-frontend"]  # single primary UI direction skill (e.g., design-taste-frontend / unslop / ui-ux-pro-max)
+phase_ui_direction = ["design-taste-frontend"] # single primary UI direction skill (e.g., design-taste-frontend / unslop / ui-ux-pro-max)
 planner = ["superpowers:writing-plans"]
-implementer = ["superpowers:test-driven-development", "ponytail", "superpowers:verification-before-completion"]
+implementer = [
+  "superpowers:test-driven-development",
+  "ponytail",
+  "superpowers:verification-before-completion",
+]
 implementer_ui = ["impeccable", "modern-web-guidance"]
 fixer = ["superpowers:systematic-debugging", "superpowers:verification-before-completion"]
 reviewer_simplicity = ["ponytail-review"]
@@ -77,4 +81,4 @@ enabled = true
 project_number = 6
 owner = "paulhondola"
 component_label = "component"
-exclusive_labels = ["page"]      # at most one active card per label across the repo
+exclusive_labels = ["page"] # at most one active card per label across the repo

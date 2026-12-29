@@ -1,0 +1,5 @@
+[lint]
+# Bun native linter (replaces Biome)
+
+[fmt]
+printWidth = 100

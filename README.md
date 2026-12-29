@@ -71,13 +71,13 @@ flowchart TD
 
 ### Hard Guardrails & Circuit Breakers
 
-| Invariant | Mechanical Enforcement |
-| --- | --- |
-| **Auto-merge authority** | Requires a live local-TTY entry in `~/.local/state/servo/approvals.sqlite` matching the exact committed `specBlob` (or `planBlob` in `--fast`). Chat/mobile approvals (`--chat`) always pause at `held`. |
+| Invariant                       | Mechanical Enforcement                                                                                                                                                                                    |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Auto-merge authority**        | Requires a live local-TTY entry in `~/.local/state/servo/approvals.sqlite` matching the exact committed `specBlob` (or `planBlob` in `--fast`). Chat/mobile approvals (`--chat`) always pause at `held`.  |
 | **Protected & forbidden paths** | Delivery branches can never touch `servo` itself or `forbidden_delivery` paths (e.g., `.servo/hooks`, `.mcp.json`). Edits to `protected_rules` must be declared upfront on the approved spec/plan header. |
-| **Bounded retry budgets** | CLI-enforced caps: max **3** plan-check rounds, **3** CI fix rounds (1 rerun per flake signature), **2** review fix rounds (+1 `--extra` for invariant-breaking defects), and **5** landing merge laps. |
-| **No silent drops** | Spec differences (`Differs from the spec:`), waivers, and review advice carry forward deterministically across rounds; `pre_plan_check`, `pre_ready`, and `pre_land` repo hooks fail closed. |
-| **Quota failover** | Claude rate limits fail over automatically to `antigravity` at **zero retry-round cost** and switch back once the cooldown expires. |
+| **Bounded retry budgets**       | CLI-enforced caps: max **3** plan-check rounds, **3** CI fix rounds (1 rerun per flake signature), **2** review fix rounds (+1 `--extra` for invariant-breaking defects), and **5** landing merge laps.   |
+| **No silent drops**             | Spec differences (`Differs from the spec:`), waivers, and review advice carry forward deterministically across rounds; `pre_plan_check`, `pre_ready`, and `pre_land` repo hooks fail closed.              |
+| **Quota failover**              | Claude rate limits fail over automatically to `antigravity` at **zero retry-round cost** and switch back once the cooldown expires.                                                                       |
 
 ---
 
@@ -138,7 +138,7 @@ flowchart LR
 ```
 
 - **No silent prompt drift:** Every change to `servo` or the target repository lands as a small, human-reviewed PR.
-- **Anti-bloat check:** Each retro evaluates whether the *previous* retro's changes actually reduced rework—and proposes deleting rules or prompt lines that did not pull their weight.
+- **Anti-bloat check:** Each retro evaluates whether the _previous_ retro's changes actually reduced rework—and proposes deleting rules or prompt lines that did not pull their weight.
 - **Transcript-verified skill enforcement:** `/retro` cross-checks the resolved `SKILL.md` paths injected by `servo prepare` against actual Orca worker transcripts to catch fake skill attestations.
 
 ---
@@ -170,13 +170,13 @@ flowchart TB
     L1 --> L2 --> L3
 ```
 
-| Orca Primitive | Role in `servo` |
-| --- | --- |
-| **Worktree Chat & `orca worktree`** | Hosts interactive `/phase` and `/fast` sessions in isolated `<kind>/<slug>` worktrees (plus disposable child worktrees for probing unproven assumptions). |
-| **`servo` Orca Bot (`orca bot`)** | Drives autonomous `/deliver` and `/wave` runs with one tracked **Item** per phase (`In progress`, `Waiting`, `Needs you`, `Done`) and quick-reply escalation cards on desktop and mobile. |
-| **Live Workers (`orca orchestration`)** | Spawns fresh per-step workers (`planner`, `plan-checker`, `implementer`, `reviewers`, `ci-fixer`, `review-fixer`) from deterministic `--spec-file` payloads, supporting automatic Claude → Antigravity quota failover and provider-neutral transcript reads (`worker-read`, `orca search`). |
-| **Event-Driven Waits (`orca automations`)** | Uses `watch-pr` and `github.workflow_finished` to sleep at zero tokens until CI finishes, fails, conflicts, or gets review comments—and schedules one-shot wakeups when both model quotas hit cooldown. |
-| **Real Verification (`browser`, `computer`, `emulator`, `ports`)** | Executes each phase's `"Check it for real"` task against live local services, browsers, desktop apps, and iOS/Android simulators inside isolated data directories and leased port blocks. |
+| Orca Primitive                                                     | Role in `servo`                                                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Worktree Chat & `orca worktree`**                                | Hosts interactive `/phase` and `/fast` sessions in isolated `<kind>/<slug>` worktrees (plus disposable child worktrees for probing unproven assumptions).                                                                                                                                   |
+| **`servo` Orca Bot (`orca bot`)**                                  | Drives autonomous `/deliver` and `/wave` runs with one tracked **Item** per phase (`In progress`, `Waiting`, `Needs you`, `Done`) and quick-reply escalation cards on desktop and mobile.                                                                                                   |
+| **Live Workers (`orca orchestration`)**                            | Spawns fresh per-step workers (`planner`, `plan-checker`, `implementer`, `reviewers`, `ci-fixer`, `review-fixer`) from deterministic `--spec-file` payloads, supporting automatic Claude → Antigravity quota failover and provider-neutral transcript reads (`worker-read`, `orca search`). |
+| **Event-Driven Waits (`orca automations`)**                        | Uses `watch-pr` and `github.workflow_finished` to sleep at zero tokens until CI finishes, fails, conflicts, or gets review comments—and schedules one-shot wakeups when both model quotas hit cooldown.                                                                                     |
+| **Real Verification (`browser`, `computer`, `emulator`, `ports`)** | Executes each phase's `"Check it for real"` task against live local services, browsers, desktop apps, and iOS/Android simulators inside isolated data directories and leased port blocks.                                                                                                   |
 
 ---
 
@@ -214,18 +214,18 @@ See [examples/groundly.config.toml](examples/groundly.config.toml) and [examples
 <details>
 <summary><strong>Current M1 CLI Surface</strong> — JSON on stdout, single-sentence refusal on stderr (exit 1)</summary>
 
-| Command | Purpose |
-| --- | --- |
-| `servo setup [--bin-dir <dir>]` | Install `~/.local/bin/servo` Bun-pinned shim, symlink global skills, and verify local tools |
-| `servo init <kind>/<phase> [--home <dir>] [--fast]` | Create or reopen a phase worktree from `origin/<default_branch>` |
-| `servo workspace register\|current\|list\|rename\|remove` | Register an Orca-created worktree or inspect/rename/remove phase workspaces |
-| `servo claim acquire\|recover\|release` | Manage per-worktree single-writer SQLite claims (`SERVO_CLAIM`) |
-| `servo greenflag <spec-or-plan> [--fast] [--review-plan] [--chat]` | Stamp tamper-proof approval in `approvals.sqlite` (TTY required for `autoMerge: true`) |
-| `servo plan check <plan> \| bind <plan> <checked-sha>` | Validate plan structure/hooks and bind checked `planBlob` against pinned `specBlob` |
-| `servo start [<spec-or-plan>] [--accept]` | Start or resume delivery in `full` (autonomous planning) or `fast` mode |
-| `servo status` | Compute deterministic `next.step` (`plan`, `check-plan`, `review-plan`, `task`, `publish`, `ci`, `review`, `ready`, `land`, `resolve`, `held`, `ask`, `done`) |
-| `servo task <n> \| fix \| note <text> \| round <plan\|ci\|review> [--extra]` | Gate commits, track spec differences, and enforce bounded retry budgets |
-| `servo ci [--wait] \| review <report.json> \| ready \| update \| land` | Run short-job CI overlap, validate preset review coverage & waivers, prove `ownMerge`, run hooks, and merge or hold |
+| Command                                                                      | Purpose                                                                                                                                                       |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `servo setup [--bin-dir <dir>]`                                              | Install `~/.local/bin/servo` Bun-pinned shim, symlink global skills, and verify local tools                                                                   |
+| `servo init <kind>/<phase> [--home <dir>] [--fast]`                          | Create or reopen a phase worktree from `origin/<default_branch>`                                                                                              |
+| `servo workspace register\|current\|list\|rename\|remove`                    | Register an Orca-created worktree or inspect/rename/remove phase workspaces                                                                                   |
+| `servo claim acquire\|recover\|release`                                      | Manage per-worktree single-writer SQLite claims (`SERVO_CLAIM`)                                                                                               |
+| `servo greenflag <spec-or-plan> [--fast] [--review-plan] [--chat]`           | Stamp tamper-proof approval in `approvals.sqlite` (TTY required for `autoMerge: true`)                                                                        |
+| `servo plan check <plan> \| bind <plan> <checked-sha>`                       | Validate plan structure/hooks and bind checked `planBlob` against pinned `specBlob`                                                                           |
+| `servo start [<spec-or-plan>] [--accept]`                                    | Start or resume delivery in `full` (autonomous planning) or `fast` mode                                                                                       |
+| `servo status`                                                               | Compute deterministic `next.step` (`plan`, `check-plan`, `review-plan`, `task`, `publish`, `ci`, `review`, `ready`, `land`, `resolve`, `held`, `ask`, `done`) |
+| `servo task <n> \| fix \| note <text> \| round <plan\|ci\|review> [--extra]` | Gate commits, track spec differences, and enforce bounded retry budgets                                                                                       |
+| `servo ci [--wait] \| review <report.json> \| ready \| update \| land`       | Run short-job CI overlap, validate preset review coverage & waivers, prove `ownMerge`, run hooks, and merge or hold                                           |
 
 </details>
 
@@ -235,10 +235,10 @@ See [examples/groundly.config.toml](examples/groundly.config.toml) and [examples
 
 Full design details live in [docs/spec.md](docs/spec.md).
 
-| Milestone | Scope | Status |
-| --- | --- | --- |
-| **M1** | Generalized Core CLI on Bun, `.servo/config.toml`, Spec-level Green Flag, `--fast`, `servo setup` ([plan](docs/plans/2026-12-28-milestone-1-core-cli.md)) | **Implemented** |
-| **M2** | Canonical `prompts/`, `src/core/skills.ts` (4-layer skill enforcement), `servo prepare`, global Orca skills ([design](docs/specs/2026-12-28-milestone-2-design.md) · [plan](docs/plans/2026-12-28-milestone-2-prompts-skills-prepare.md)) | Planned |
-| **M3** | `servo` Orca Bot (`bot/SOUL.md`), `watch-pr`, opt-in GitHub Projects v2 board & scrubbed `later` issues | Planned |
-| **M4** | Orca-native `/wave`, `resources.sqlite` local Mac leases, automatic Claude → Antigravity quota failover | Planned |
-| **M5** | Two-tier `/retro`, `telemetry.sqlite` + `servo stats`, transcript skill-attestation audit | Planned |
+| Milestone | Scope                                                                                                                                                                                                                                     | Status          |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| **M1**    | Generalized Core CLI on Bun, `.servo/config.toml`, Spec-level Green Flag, `--fast`, `servo setup` ([plan](docs/plans/2026-12-28-milestone-1-core-cli.md))                                                                                 | **Implemented** |
+| **M2**    | Canonical `prompts/`, `src/core/skills.ts` (4-layer skill enforcement), `servo prepare`, global Orca skills ([design](docs/specs/2026-12-28-milestone-2-design.md) · [plan](docs/plans/2026-12-28-milestone-2-prompts-skills-prepare.md)) | Planned         |
+| **M3**    | `servo` Orca Bot (`bot/SOUL.md`), `watch-pr`, opt-in GitHub Projects v2 board & scrubbed `later` issues                                                                                                                                   | Planned         |
+| **M4**    | Orca-native `/wave`, `resources.sqlite` local Mac leases, automatic Claude → Antigravity quota failover                                                                                                                                   | Planned         |
+| **M5**    | Two-tier `/retro`, `telemetry.sqlite` + `servo stats`, transcript skill-attestation audit                                                                                                                                                 | Planned         |
