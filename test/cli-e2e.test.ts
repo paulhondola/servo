@@ -18,7 +18,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { git, head } from "../src/adapters/git.ts";
 import { recordApproval } from "../src/core/approvals.ts";
 import { CORE_REVIEWERS, FULL_REVIEWERS } from "../src/core/config.ts";
-import type { Review } from "../src/core/run.ts";
+import { load, save, type Review } from "../src/core/run.ts";
 import { runSetup } from "../src/core/setup.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
@@ -1296,5 +1296,32 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
     expect(activeRepoSkill).toBeDefined();
     expect(activeRepoSkill!.path).toContain(join("specs", "skills", "fixture-check.md"));
     expect(readFileSync(activeRepoSkill!.path, "utf8")).toBe("# Fixture Repo Check");
+
+    // Once the run is completed (`done: true`), `skills check` and `skills resolve` ignore its stale `base`
+    // and fall back to `origin/main` (where `fixture-check` was removed).
+    const completedRun = load(wtRoot);
+    expect(completedRun).not.toBeNull();
+    save(wtRoot, { ...completedRun!, done: true });
+
+    const doneCheck = runCli(wtRoot, ["skills", "check"], {
+      stateHome,
+      fakeBin: fakeGh.fakeBin,
+      env: cliEnv,
+    });
+    expect(doneCheck.status).toBe(1);
+    const doneCheckJson = JSON.parse(doneCheck.stdout) as {
+      ok: boolean;
+      missingRequired: { name: string }[];
+    };
+    expect(doneCheckJson.ok).toBe(false);
+    expect(doneCheckJson.missingRequired.map((m) => m.name)).toContain("repo:fixture-check");
+
+    const doneResolve = runCli(wtRoot, ["skills", "resolve", "--role", "implementer", "--ui"], {
+      stateHome,
+      fakeBin: fakeGh.fakeBin,
+      env: cliEnv,
+    });
+    expect(doneResolve.status).toBe(1);
+    expect(doneResolve.stderr).toContain("repo:fixture-check");
   });
 });

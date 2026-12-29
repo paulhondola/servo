@@ -102,17 +102,30 @@ describe("prompts/ canonical provider-neutral library", () => {
     expect(reviewFixer).toContain("Skill-Applied:");
   });
 
-  test("prompts/review-protocol.md documents skills_applied, invariants, Breaks:, acceptance tiers, multi-card, read-only, and untrusted data", () => {
+  test("prompts/review-protocol.md documents skills_applied, invariants, Breaks:, advice schema, acceptance tiers, multi-card, read-only, and untrusted data", () => {
     const content = readPrompt("prompts/review-protocol.md");
     expect(content).toContain("skills_applied");
     expect(content).toContain("invariants");
     expect(content).toContain("Breaks:");
+    expect(content).toContain("`advice`");
+    expect(content).toContain("`where`");
+    expect(content).toContain("`problem`");
+    expect(content).toContain("`breaks`");
+    expect(content).toContain("`protectedRules`");
+    expect(content).toContain("`forbiddenDelivery`");
     expect(content).toContain("Must");
     expect(content).toContain("Later");
     expect(content).toContain("Human-Only");
     expect(content).toContain("**Card:**");
     expect(content).toMatch(/read-only/i);
     expect(content).toContain("<<<UNTRUSTED_DATA>>>");
+    expect(content).not.toMatch(/\badvisory\b/i);
+
+    for (const relPath of EXPECTED_PROMPTS) {
+      expect(readPrompt(relPath), `stale advisory term found in ${relPath}`).not.toMatch(
+        /\badvisory\b/i,
+      );
+    }
   });
 
   test("prompts/plan-checker.md documents defect kinds, Human-Only criteria, and **Shared code:**", () => {

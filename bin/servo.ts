@@ -726,12 +726,13 @@ async function main(): Promise<void> {
         const usage = "Usage: servo skills check [--role <role>] [--ui].";
         const { role, isUi } = parseSkillsArgs(args, usage);
         const currentRun = load(root);
-        const config = loadBaseConfig(root, currentRun?.base, currentRun?.allowedRuleFiles);
+        const activeRun = currentRun && !currentRun.done ? currentRun : null;
+        const config = loadBaseConfig(root, activeRun?.base, activeRun?.allowedRuleFiles);
         const report = checkAllSkills(root, config, {
           role,
           isUi,
-          repo: currentRun
-            ? { baseRev: currentRun.base, allowedRuleFiles: currentRun.allowedRuleFiles }
+          repo: activeRun
+            ? { baseRev: activeRun.base, allowedRuleFiles: activeRun.allowedRuleFiles }
             : undefined,
         });
         printJson(report);
@@ -747,16 +748,17 @@ async function main(): Promise<void> {
         const { role, isUi } = parseSkillsArgs(args, usage);
         requireCondition(role !== undefined, usage);
         const currentRun = load(root);
-        const config = loadBaseConfig(root, currentRun?.base, currentRun?.allowedRuleFiles);
+        const activeRun = currentRun && !currentRun.done ? currentRun : null;
+        const config = loadBaseConfig(root, activeRun?.base, activeRun?.allowedRuleFiles);
         printJson(
           resolveSkillsForRole(root, config, role, {
             isUi,
             strictRequired: true,
             repo: {
               materializeDir: join(stateDirectory(root), "specs", "skills"),
-              useCheckoutFallback: !currentRun,
-              ...(currentRun
-                ? { baseRev: currentRun.base, allowedRuleFiles: currentRun.allowedRuleFiles }
+              useCheckoutFallback: !activeRun,
+              ...(activeRun
+                ? { baseRev: activeRun.base, allowedRuleFiles: activeRun.allowedRuleFiles }
                 : {}),
             },
           }),
@@ -772,7 +774,12 @@ async function main(): Promise<void> {
       const { step, agent } = parsePrepareArgs(rest);
       try {
         const manifest = withClaim(root, token, () => {
-          const prepared = prepare(root, { step, agent, findPr });
+          const prepared = prepare(root, {
+            step,
+            agent,
+            findPr,
+            promptsRoot: resolve(import.meta.dir, "..", "prompts"),
+          });
           remember(root, argv, { outcome: summarizePrepareOutcome(prepared) });
           return prepared;
         });

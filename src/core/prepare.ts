@@ -1,4 +1,12 @@
-import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -97,7 +105,11 @@ const DISPATCH_STEPS: readonly DispatchStep[] = [
   "resolve",
 ];
 
-const DEFAULT_PROMPTS_ROOT = fileURLToPath(new URL("../../prompts", import.meta.url));
+const SOURCE_PROMPTS_ROOT = fileURLToPath(new URL("../../prompts", import.meta.url));
+const BUNDLED_PROMPTS_ROOT = fileURLToPath(new URL("../prompts", import.meta.url));
+const DEFAULT_PROMPTS_ROOT = existsSync(SOURCE_PROMPTS_ROOT)
+  ? SOURCE_PROMPTS_ROOT
+  : BUNDLED_PROMPTS_ROOT;
 const UNTRUSTED_OPEN = "<<<UNTRUSTED_DATA>>>";
 const UNTRUSTED_CLOSE = "<<<END_UNTRUSTED_DATA>>>";
 const SAFE_ROLE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
