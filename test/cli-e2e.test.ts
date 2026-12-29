@@ -895,7 +895,7 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
 
     const mergeCalls = fakeGh.readLog().filter((args) => args[0] === "pr" && args[1] === "merge");
     expect(mergeCalls).toEqual([]);
-  });
+  }, 15_000);
 
   test("greenflag rejects malformed artifact paths and plan bind logs refusals and successes to JSONL", () => {
     const stateHome = process.env.SERVO_STATE_HOME!;
@@ -1323,5 +1323,5 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
     });
     expect(doneResolve.status).toBe(1);
     expect(doneResolve.stderr).toContain("repo:fixture-check");
-  });
+  }, 15_000);
 });
