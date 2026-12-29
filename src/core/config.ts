@@ -126,7 +126,14 @@ export const DEFAULT_CONFIG: Omit<ServoConfig, "name"> = deepFreeze({
     specsDir: "docs/specs",
     plansDir: "docs/plans",
     retrosDir: "docs/retros",
-    protectedRules: ["AGENTS.md", "CLAUDE.md", ".github", ".servo/config.toml"],
+    protectedRules: [
+      "AGENTS.md",
+      "CLAUDE.md",
+      ".github",
+      ".servo/config.toml",
+      ".servo/skills",
+      ".servo/reviewers",
+    ],
     forbiddenDelivery: [".servo/hooks", ".mcp.json"],
   },
   ci: {
@@ -447,13 +454,19 @@ function readStringArrayMap(
   return merged;
 }
 
-function ensureMandatoryProtected(rules: readonly string[]): string[] {
+function normalizeProtectedPath(entry: string): string {
+  return posix.normalize(entry.replaceAll("\\", "/")).replace(/\/+$/, "");
+}
+
+function ensureMandatoryProtected(rules: readonly string[], promptsDir: string): string[] {
   const result = [...rules];
-  const hasConfig = result.some(
-    (entry) => posix.normalize(entry.replaceAll("\\", "/")) === ".servo/config.toml",
-  );
-  if (!hasConfig) {
-    result.push(".servo/config.toml");
+  const normalized = new Set(result.map(normalizeProtectedPath));
+  const mandatory = [".servo/config.toml", ".servo/skills", normalizeProtectedPath(promptsDir)];
+  for (const entry of mandatory) {
+    if (entry.length > 0 && !normalized.has(entry)) {
+      result.push(entry);
+      normalized.add(entry);
+    }
   }
   return result;
 }
@@ -610,6 +623,12 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
 
   const preset = readReviewerPreset(rawReviewers, base.reviewers.preset);
   const activeCore = preset === "full" ? [...FULL_REVIEWERS] : [...CORE_REVIEWERS];
+  const promptsDir = readRelativePath(
+    rawReviewers,
+    "prompts_dir",
+    base.reviewers.promptsDir,
+    "reviewers.prompts_dir",
+  );
 
   return {
     schemaVersion: 1,
@@ -628,6 +647,7 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
           base.paths.protectedRules,
           "paths.protected_rules",
         ),
+        promptsDir,
       ),
       forbiddenDelivery: readRelativePathArray(
         rawPaths,
@@ -657,12 +677,7 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
       preset,
       activeCore,
       extra: readStringArray(rawReviewers, "extra", base.reviewers.extra, "reviewers.extra"),
-      promptsDir: readRelativePath(
-        rawReviewers,
-        "prompts_dir",
-        base.reviewers.promptsDir,
-        "reviewers.prompts_dir",
-      ),
+      promptsDir,
       followUpWholePr: readStringArray(
         rawReviewers,
         "follow_up_whole_pr",
@@ -859,7 +874,11 @@ export function loadBaseConfig(
     paths: {
       ...structuredClone(branchConfig.paths),
       protectedRules: ensureMandatoryProtected(
-        uniqueStrings([...baseConfig.paths.protectedRules, ...branchConfig.paths.protectedRules]),
+        ensureMandatoryProtected(
+          uniqueStrings([...baseConfig.paths.protectedRules, ...branchConfig.paths.protectedRules]),
+          baseConfig.reviewers.promptsDir,
+        ),
+        branchConfig.reviewers.promptsDir,
       ),
       forbiddenDelivery: uniqueStrings([
         ...baseConfig.paths.forbiddenDelivery,
