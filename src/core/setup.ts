@@ -18,6 +18,7 @@ export interface SetupResult {
   shimPath: string;
   bunPath: string;
   linkedSkills: string[];
+  botSoulPath: string | null;
   tools: {
     bun: string;
     git: string;
@@ -143,11 +144,14 @@ export function runSetup(options: {
   renameSync(tempPath, shimPath);
 
   const linkedSkills = linkSkillDirectories(repoRoot, skillDirs);
+  const candidateSoul = join(repoRoot, "bot", "SOUL.md");
+  const botSoulPath = existsSync(candidateSoul) ? candidateSoul : null;
 
   return {
     shimPath,
     bunPath,
     linkedSkills,
+    botSoulPath,
     tools: {
       bun: bunVersion,
       git: gitVersion,

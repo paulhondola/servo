@@ -16,7 +16,7 @@ import {
 } from "../core/run.ts";
 import { scrubPublicText } from "../core/scrub.ts";
 import { phaseWorkspace, workspaceRoots } from "../core/workspace.ts";
-import { addSubIssue, resolveParentComponentNumber } from "./board.ts";
+import { addSubIssue, boardSync, resolveParentComponentNumber } from "./board.ts";
 import { gh, ghWithInput, git, head, isAncestor, isClean, requireCondition } from "./git.ts";
 import { runHooks } from "./hooks.ts";
 
@@ -841,6 +841,20 @@ export async function ready(
     });
     return nextLanding;
   });
+
+  if (config.github.board.enabled) {
+    const latest = load(root) ?? run;
+    const card = runCardNumber(root, latest);
+    if (card !== null) {
+      try {
+        const sync = boardSync(root, card, "inReview", { config });
+        warnings.push(...sync.warnings);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        warnings.push(`Board sync warning: ${message}`);
+      }
+    }
+  }
 
   return { pr: after, landing, warnings };
 }

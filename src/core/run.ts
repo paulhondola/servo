@@ -85,6 +85,7 @@ export interface Run {
   specBlob?: string;
   plan?: string;
   planBlob?: string;
+  itemId?: string;
   allowedRuleFiles: string[];
   reviewPlan: boolean;
   planReviewed: boolean;
@@ -130,6 +131,7 @@ export interface Status {
   mode: DeliveryMode;
   spec?: string;
   plan?: string;
+  itemId?: string;
   branch: string;
   head: string;
   dirty: boolean;
@@ -446,6 +448,17 @@ export function loadActive(root: string): Run {
   requireCondition(run !== null && !run.done, "No delivery run is in progress.");
   requireCondition(branch(root) === run.branch, `The run belongs to branch ${run.branch}.`);
   return run;
+}
+
+/** Bind an Orca Bot Item locator to the active delivery run. */
+export function bindItem(root: string, itemId: string): Run {
+  const run = loadActive(root);
+  const trimmed = itemId.trim();
+  requireCondition(
+    trimmed.length > 0 && !/\s/.test(trimmed),
+    `Invalid item ID "${itemId}": must be non-empty with no whitespace.`,
+  );
+  return save(root, { ...run, itemId: trimmed });
 }
 
 /** Append a structured command entry to `<gitDir>/servo-delivery/<slug>.jsonl`. */
@@ -1368,6 +1381,7 @@ export function status(
     mode: run.mode,
     ...(run.spec ? { spec: run.spec } : {}),
     ...(run.plan ? { plan: run.plan } : {}),
+    ...(run.itemId ? { itemId: run.itemId } : {}),
     branch: run.branch,
     head: run.head,
     dirty: !isClean(root),

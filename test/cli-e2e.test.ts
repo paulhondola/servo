@@ -10,6 +10,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1324,4 +1325,368 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
     expect(doneResolve.status).toBe(1);
     expect(doneResolve.stderr).toContain("repo:fixture-check");
   }, 15_000);
+});
+
+describe("M3 CLI commands E2E", () => {
+  function runCliWithInput(
+    cwd: string,
+    args: string[],
+    options: {
+      stateHome: string;
+      fakeBin?: string;
+      claim?: string;
+      stdin?: string;
+    },
+  ): CliResult {
+    const basePath = process.env.PATH ?? "/usr/bin:/bin";
+    const pathValue = options.fakeBin ? `${options.fakeBin}${delimiter}${basePath}` : basePath;
+    const result = Bun.spawnSync([process.execPath, BIN_PATH, ...args], {
+      cwd,
+      stdin: options.stdin !== undefined ? Buffer.from(options.stdin, "utf8") : "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: {
+        ...process.env,
+        PATH: pathValue,
+        SERVO_STATE_HOME: options.stateHome,
+        ...(options.claim !== undefined ? { SERVO_CLAIM: options.claim } : {}),
+      },
+    });
+    return {
+      status: result.exitCode ?? 1,
+      stdout: result.stdout.toString("utf8"),
+      stderr: result.stderr.toString("utf8"),
+    };
+  }
+
+  function installM3Gh(state: {
+    pr: FakePrState | null;
+    runs: (FakeCiRunState & { url?: string })[];
+    issues: Record<
+      string,
+      { number: number; title: string; state: string; url: string; body: string }
+    >;
+  }): string {
+    const fakeBin = makeTempDir("servo-e2e-m3-gh-");
+    const statePath = join(fakeBin, "gh-state.json");
+    writeFileSync(statePath, JSON.stringify(state, null, 2), "utf8");
+    const script = `#!/usr/bin/env bun
+import { readFileSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const stdin = args.includes("--body-file") && args[args.indexOf("--body-file") + 1] === "-"
+  ? readFileSync(0, "utf8")
+  : "";
+const statePath = ${JSON.stringify(statePath)};
+const state = JSON.parse(readFileSync(statePath, "utf8"));
+if (args[0] === "pr" && args[1] === "view") {
+  process.stdout.write(JSON.stringify(state.pr) + "\\n");
+  process.exit(0);
+}
+if (args[0] === "run" && args[1] === "list") {
+  const wf = args.includes("--workflow") ? args[args.indexOf("--workflow") + 1] : undefined;
+  const commit = args.includes("--commit") ? args[args.indexOf("--commit") + 1] : undefined;
+  const filtered = (state.runs || []).filter((r) => {
+    if (wf && r.workflowName !== wf) return false;
+    if (commit && r.headSha !== commit) return false;
+    return true;
+  });
+  process.stdout.write(JSON.stringify(filtered) + "\\n");
+  process.exit(0);
+}
+if (args[0] === "run" && args[1] === "view") {
+  const id = Number(args[2]);
+  const run = (state.runs || []).find((r) => r.databaseId === id);
+  process.stdout.write(JSON.stringify({ jobs: run?.jobs ?? [] }) + "\\n");
+  process.exit(0);
+}
+if (args[0] === "issue" && args[1] === "list") {
+  process.stdout.write(JSON.stringify(Object.values(state.issues || {})) + "\\n");
+  process.exit(0);
+}
+if (args[0] === "issue" && args[1] === "view") {
+  const issue = state.issues?.[args[2]];
+  if (!issue) {
+    process.stderr.write("not found\\n");
+    process.exit(1);
+  }
+  process.stdout.write(JSON.stringify(issue) + "\\n");
+  process.exit(0);
+}
+if (args[0] === "issue" && args[1] === "edit") {
+  const issue = state.issues?.[args[2]];
+  if (issue) {
+    issue.body = stdin;
+    writeFileSync(statePath, JSON.stringify(state, null, 2), "utf8");
+  }
+  process.exit(0);
+}
+if (args[0] === "issue" && args[1] === "create") {
+  process.stdout.write("https://github.com/example/demo/issues/101\\n");
+  process.exit(0);
+}
+if (args[0] === "--version") {
+  process.stdout.write("gh version 2.99.0 (fake)\\n");
+  process.exit(0);
+}
+process.stderr.write("unexpected fake gh args: " + args.join(" ") + "\\n");
+process.exit(1);
+`;
+    const ghPath = join(fakeBin, "gh");
+    writeFileSync(ghPath, script, "utf8");
+    chmodSync(ghPath, 0o755);
+    return fakeBin;
+  }
+
+  test("exercises item bind, context, board disabled no-op, issue create/takeover, and ci --once", () => {
+    const stateHome = process.env.SERVO_STATE_HOME!;
+    const { root } = createRepoWithOrigin();
+    commitFile(
+      root,
+      ".servo/config.toml",
+      [
+        'name = "demo"',
+        'default_branch = "main"',
+        "",
+        "[github]",
+        "public_repo = true",
+        "",
+        "[ci]",
+        'workflow = "ci.yml"',
+        'fast_workflow = "fast.yml"',
+        "",
+      ].join("\n"),
+      "add m3 config",
+    );
+    commitFile(root, "AGENTS.md", "# Rules\n", "add rules");
+    git(root, "push", "origin", "main");
+    const base = head(root);
+
+    const wtRoot = join(makeTempDir("servo-e2e-m3-wt-"), "m3-cli");
+    git(root, "worktree", "add", "--no-track", "-b", "feat/m3-cli", wtRoot, "origin/main");
+    const specPath = "docs/specs/m3-cli.md";
+    const planPath = "docs/plans/m3-cli.md";
+    writeRel(wtRoot, specPath, "# M3 CLI Spec\n\n**Takes over:** #91: Add CLI wiring\n");
+    writeRel(wtRoot, planPath, makePlan(true));
+    git(wtRoot, "add", specPath, planPath);
+    git(wtRoot, "commit", "-m", "add m3 cli artifacts");
+    const revision = head(wtRoot);
+    git(wtRoot, "push", "-u", "origin", "feat/m3-cli");
+
+    save(wtRoot, {
+      mode: "full",
+      spec: specPath,
+      specBlob: git(wtRoot, "rev-parse", `HEAD:${specPath}`).trim(),
+      plan: planPath,
+      planBlob: git(wtRoot, "rev-parse", `HEAD:${planPath}`).trim(),
+      allowedRuleFiles: [],
+      reviewPlan: false,
+      planReviewed: true,
+      autoMerge: false,
+      branch: "feat/m3-cli",
+      base,
+      start: revision,
+      head: revision,
+      rounds: {
+        plan: { heads: [], limit: 3 },
+        ci: { heads: [], limit: 3 },
+        review: { heads: [], limit: 2 },
+      },
+      notes: [],
+      ci: null,
+      review: null,
+      done: false,
+      pr: { url: "https://github.com/example/demo/pull/77", number: 77 },
+    });
+
+    const fakeBin = installM3Gh({
+      pr: {
+        number: 77,
+        url: "https://github.com/example/demo/pull/77",
+        state: "OPEN",
+        isDraft: true,
+        isCrossRepository: false,
+        baseRefName: "main",
+        headRefOid: revision,
+        mergeable: "MERGEABLE",
+      },
+      runs: [
+        {
+          databaseId: 5001,
+          attempt: 1,
+          status: "in_progress",
+          conclusion: "",
+          workflowName: "ci.yml",
+          headSha: revision,
+          url: "https://github.com/example/demo/actions/runs/5001",
+          jobs: [{ name: "build", status: "in_progress", conclusion: null }],
+        },
+        {
+          databaseId: 5002,
+          attempt: 1,
+          status: "in_progress",
+          conclusion: "",
+          workflowName: "fast.yml",
+          headSha: revision,
+          url: "https://github.com/example/demo/actions/runs/5002",
+          jobs: [{ name: "lint", status: "in_progress", conclusion: null }],
+        },
+      ],
+      issues: {
+        "91": {
+          number: 91,
+          title: "m3-cli: later",
+          state: "OPEN",
+          url: "https://github.com/example/demo/issues/91",
+          body: "- [ ] Add CLI wiring\n- [ ] Leave alone\n",
+        },
+      },
+    });
+
+    // 1. servo item bind requires SERVO_CLAIM in a registered phase workspace and persists itemId into status.
+    parseJsonStdout(
+      runCli(wtRoot, ["workspace", "register", "feat/m3-cli"], { stateHome, fakeBin }),
+    );
+    const bindNoClaim = runCliWithInput(wtRoot, ["item", "bind", "77"], { stateHome, fakeBin });
+    expect(bindNoClaim.status).toBe(1);
+    expect(bindNoClaim.stderr).toMatch(/claim/i);
+
+    const claim = parseJsonStdout<{ token: string }>(
+      runCli(wtRoot, ["claim", "acquire", "deliver", "m3-s1"], { stateHome, fakeBin }),
+    );
+    const bindWrongClaim = runCliWithInput(wtRoot, ["item", "bind", "77"], {
+      stateHome,
+      fakeBin,
+      claim: "wrong-token",
+    });
+    expect(bindWrongClaim.status).toBe(1);
+    const bound = parseJsonStdout<{ itemId: string }>(
+      runCliWithInput(wtRoot, ["item", "bind", "77"], { stateHome, fakeBin, claim: claim.token }),
+    );
+    expect(bound.itemId).toBe("77");
+    const currentStatus = parseJsonStdout<{ itemId?: string }>(
+      runCli(wtRoot, ["status"], { stateHome, fakeBin }),
+    );
+    expect(currentStatus.itemId).toBe("77");
+
+    // 2. servo context --no-github hydrates local rules offline.
+    const ctx = parseJsonStdout<{ rules: string[]; issues: unknown[] }>(
+      runCli(wtRoot, ["context", "--no-github"], { stateHome, fakeBin }),
+    );
+    expect(ctx.rules).toContain("AGENTS.md");
+    expect(ctx.issues).toEqual([]);
+
+    // 3. servo board check / sync / link-spec behave as disabled no-ops; sync validates CLI args.
+    const boardCheckOut = parseJsonStdout<{ enabled: boolean; ok: boolean }>(
+      runCli(wtRoot, ["board", "check", "42"], { stateHome, fakeBin }),
+    );
+    expect(boardCheckOut).toEqual({ enabled: false, ok: true });
+
+    const syncMissingArgs = runCli(wtRoot, ["board", "sync", "42"], { stateHome, fakeBin });
+    expect(syncMissingArgs.status).toBe(1);
+
+    const syncBadStatus = runCli(wtRoot, ["board", "sync", "42", "--status", "bogus"], {
+      stateHome,
+      fakeBin,
+    });
+    expect(syncBadStatus.status).toBe(1);
+
+    const boardSyncOut = parseJsonStdout<{ enabled: boolean; ok: boolean }>(
+      runCli(wtRoot, ["board", "sync", "42", "--status", "in_review"], { stateHome, fakeBin }),
+    );
+    expect(boardSyncOut.enabled).toBe(false);
+    expect(boardSyncOut.ok).toBe(true);
+
+    // 4. servo issue create later --dry-run succeeds, secret fails closed, --body-file - reads stdin, symlink refused.
+    const dryLater = parseJsonStdout<{ dryRun: boolean; title: string; addedItems: string[] }>(
+      runCliWithInput(
+        wtRoot,
+        [
+          "issue",
+          "create",
+          "later",
+          "--slug",
+          "m3-cli",
+          "--item",
+          "Follow-up note",
+          "--body-file",
+          "-",
+          "--dry-run",
+        ],
+        { stateHome, fakeBin, stdin: "Context body from stdin\n" },
+      ),
+    );
+    expect(dryLater.dryRun).toBe(true);
+    expect(dryLater.title).toBe("m3-cli: later");
+    expect(dryLater.addedItems).toEqual(["Follow-up note"]);
+
+    const leakedSecret = `ghp_${"a".repeat(36)}`;
+    const secretRefused = runCli(
+      wtRoot,
+      [
+        "issue",
+        "create",
+        "later",
+        "--slug",
+        "m3-cli",
+        "--body",
+        `token ${leakedSecret}`,
+        "--dry-run",
+      ],
+      { stateHome, fakeBin },
+    );
+    expect(secretRefused.status).toBe(1);
+    expect(secretRefused.stderr).not.toContain(leakedSecret);
+
+    const bodyDir = makeTempDir("servo-e2e-body-");
+    const realBody = join(bodyDir, "real.md");
+    const symBody = join(bodyDir, "sym.md");
+    writeFileSync(realBody, "safe text\n", "utf8");
+    symlinkSync(realBody, symBody);
+    const symRefused = runCli(
+      wtRoot,
+      ["issue", "create", "later", "--slug", "m3-cli", "--body-file", symBody, "--dry-run"],
+      { stateHome, fakeBin },
+    );
+    expect(symRefused.status).toBe(1);
+    expect(symRefused.stderr).toMatch(/symlink/i);
+
+    // 5. servo ci --once returns exit 0 on pending and exit 1 on --once --wait.
+    const ciBoth = runCliWithInput(wtRoot, ["ci", "--once", "--wait"], {
+      stateHome,
+      fakeBin,
+      claim: claim.token,
+    });
+    expect(ciBoth.status).toBe(1);
+
+    const ciOnce = runCliWithInput(wtRoot, ["ci", "--once"], {
+      stateHome,
+      fakeBin,
+      claim: claim.token,
+    });
+    expect(ciOnce.status).toBe(0);
+    const ciOnceJson = JSON.parse(ciOnce.stdout) as {
+      result: string;
+      prRef?: string;
+      runUrl?: string;
+      fastRunUrl?: string;
+    };
+    expect(ciOnceJson.result).toBe("pending");
+    expect(ciOnceJson.prRef).toBe("example/demo#77");
+    expect(ciOnceJson.runUrl).toBe("https://github.com/example/demo/actions/runs/5001");
+    expect(ciOnceJson.fastRunUrl).toBe("https://github.com/example/demo/actions/runs/5002");
+
+    // 6. servo issue takeover works even on a completed (done: true) run.
+    save(wtRoot, { ...load(wtRoot)!, done: true });
+    const takeoverOut = parseJsonStdout<{
+      updated: { number: number; url: string; ticked: string[] }[];
+      warnings: string[];
+    }>(runCli(wtRoot, ["issue", "takeover"], { stateHome, fakeBin }));
+    expect(takeoverOut.updated).toEqual([
+      {
+        number: 91,
+        url: "https://github.com/example/demo/issues/91",
+        ticked: ["Add CLI wiring"],
+      },
+    ]);
+  });
 });

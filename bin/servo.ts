@@ -1,9 +1,17 @@
 #!/usr/bin/env bun
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 
+import { boardCheck, boardLinkSpec, boardSync, parseCardNumber } from "../src/adapters/board.ts";
 import { branch, git, head, isClean, requireCondition } from "../src/adapters/git.ts";
-import { ci, findPr, ready } from "../src/adapters/github.ts";
+import {
+  ci,
+  findPr,
+  issueCreate,
+  ready,
+  tickTakesOver,
+  type IssueKind,
+} from "../src/adapters/github.ts";
 import { recordApproval } from "../src/core/approvals.ts";
 import {
   acquireClaim,
@@ -12,12 +20,14 @@ import {
   type Activity,
   type WriteGuard,
 } from "../src/core/claim.ts";
-import { loadBaseConfig } from "../src/core/config.ts";
+import { loadBaseConfig, type BoardStatusKey } from "../src/core/config.ts";
+import { gatherContext } from "../src/core/context.ts";
 import { land, update } from "../src/core/land.ts";
 import { parsePlan, parseSpec } from "../src/core/plan.ts";
 import { prepare, summarizePrepareOutcome } from "../src/core/prepare.ts";
 import { review } from "../src/core/review.ts";
 import {
+  bindItem,
   draftPlan,
   fix,
   inferArtifactKind,
@@ -26,6 +36,7 @@ import {
   registerPhasePlan,
   remember,
   round,
+  runTakesOver,
   start,
   status,
   task,
@@ -50,6 +61,208 @@ import {
 } from "../src/core/workspace.ts";
 
 const ACTIVITIES = new Set<Activity>(["phase", "deliver", "retro", "cleanup"]);
+const CLI_BOARD_STATUSES: Record<string, BoardStatusKey> = {
+  backlog: "backlog",
+  ready: "ready",
+  in_progress: "inProgress",
+  in_review: "inReview",
+  done: "done",
+};
+const ISSUE_KINDS = new Set<IssueKind>(["later", "bug", "enhancement"]);
+
+function readBodyFile(bodyFilePath: string): string {
+  if (bodyFilePath === "-") {
+    return readFileSync(0, "utf8");
+  }
+  const fullPath = resolve(process.cwd(), bodyFilePath);
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(fullPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error(`Body file "${bodyFilePath}" does not exist.`, { cause: error });
+    }
+    throw new Error(`Could not inspect body file "${bodyFilePath}".`, { cause: error });
+  }
+  requireCondition(!stat.isSymbolicLink(), `Invalid --body-file: "${bodyFilePath}" is a symlink.`);
+  requireCondition(stat.isFile(), `Invalid --body-file: "${bodyFilePath}" is not a regular file.`);
+  return readFileSync(fullPath, "utf8");
+}
+
+function parseBoardCheckArgs(args: string[]): { card: string; key?: string } {
+  const usage = "Usage: servo board check <card> [--key <card-key>].";
+  let card: string | undefined;
+  let key: string | undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--key") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      key = value;
+      i += 1;
+      continue;
+    }
+    requireCondition(!arg.startsWith("--"), `Unknown option for board check: ${arg}. ${usage}`);
+    requireCondition(card === undefined, usage);
+    card = arg;
+  }
+  requireCondition(card !== undefined, usage);
+  return { card, ...(key !== undefined ? { key } : {}) };
+}
+
+function parseBoardSyncArgs(args: string[]): {
+  card: string;
+  statusKey?: BoardStatusKey;
+  unblock: boolean;
+} {
+  const usage =
+    "Usage: servo board sync <card> [--status <backlog|ready|in_progress|in_review|done>] [--unblock].";
+  let card: string | undefined;
+  let statusKey: BoardStatusKey | undefined;
+  let unblock = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--status") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      const mapped = CLI_BOARD_STATUSES[value];
+      requireCondition(
+        mapped !== undefined,
+        `Invalid --status "${value}"; expected one of: ${Object.keys(CLI_BOARD_STATUSES).join(", ")}.`,
+      );
+      statusKey = mapped;
+      i += 1;
+      continue;
+    }
+    if (arg === "--unblock") {
+      unblock = true;
+      continue;
+    }
+    requireCondition(!arg.startsWith("--"), `Unknown option for board sync: ${arg}. ${usage}`);
+    requireCondition(card === undefined, usage);
+    card = arg;
+  }
+  requireCondition(card !== undefined, usage);
+  requireCondition(
+    statusKey !== undefined || unblock,
+    "Specify at least one of --status or --unblock for servo board sync.",
+  );
+  parseCardNumber(card);
+  return { card, ...(statusKey !== undefined ? { statusKey } : {}), unblock };
+}
+
+function parseIssueCreateArgs(args: string[]): {
+  kind: IssueKind;
+  title?: string;
+  body?: string;
+  items: string[];
+  slug?: string;
+  component?: number;
+  dryRun: boolean;
+} {
+  const usage =
+    "Usage: servo issue create <later|bug|enhancement> [--title <text>] [--body <text> | --body-file <path|->] [--item <text>]... [--slug <slug>] [--component <n>] [--dry-run].";
+  const [rawKind, ...rest] = args;
+  requireCondition(rawKind !== undefined && ISSUE_KINDS.has(rawKind as IssueKind), usage);
+  const kind = rawKind as IssueKind;
+  let title: string | undefined;
+  let body: string | undefined;
+  let bodyFile: string | undefined;
+  const items: string[] = [];
+  let slug: string | undefined;
+  let component: number | undefined;
+  let dryRun = false;
+
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i]!;
+    if (arg === "--title") {
+      const value = rest[i + 1];
+      requireCondition(value !== undefined && !value.startsWith("--"), usage);
+      title = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--body") {
+      const value = rest[i + 1];
+      requireCondition(value !== undefined, usage);
+      body = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--body-file") {
+      const value = rest[i + 1];
+      requireCondition(value !== undefined && value.length > 0, usage);
+      bodyFile = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--item") {
+      const value = rest[i + 1];
+      requireCondition(value !== undefined && value.length > 0, usage);
+      items.push(value);
+      i += 1;
+      continue;
+    }
+    if (arg === "--slug") {
+      const value = rest[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      slug = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--component") {
+      const value = rest[i + 1];
+      requireCondition(value !== undefined && /^\d+$/.test(value), usage);
+      const parsed = Number.parseInt(value, 10);
+      requireCondition(parsed >= 1, "Component issue number must be a positive integer.");
+      component = parsed;
+      i += 1;
+      continue;
+    }
+    if (arg === "--dry-run") {
+      dryRun = true;
+      continue;
+    }
+    throw new Error(`Unknown option for issue create: ${arg}. ${usage}`);
+  }
+
+  requireCondition(
+    !(body !== undefined && bodyFile !== undefined),
+    "Cannot combine --body and --body-file.",
+  );
+  const resolvedBody = bodyFile !== undefined ? readBodyFile(bodyFile) : body;
+  return {
+    kind,
+    ...(title !== undefined ? { title } : {}),
+    ...(resolvedBody !== undefined ? { body: resolvedBody } : {}),
+    items,
+    ...(slug !== undefined ? { slug } : {}),
+    ...(component !== undefined ? { component } : {}),
+    dryRun,
+  };
+}
+
+function parseContextArgs(args: string[]): { areas: string[]; noGithub: boolean } {
+  const usage = "Usage: servo context [--area <keyword>]... [--no-github].";
+  const areas: string[] = [];
+  let noGithub = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--area") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      areas.push(value);
+      i += 1;
+      continue;
+    }
+    if (arg === "--no-github") {
+      noGithub = true;
+      continue;
+    }
+    throw new Error(`Unknown option for context: ${arg}. ${usage}`);
+  }
+  return { areas, noGithub };
+}
 
 function printJson(value: unknown): void {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
@@ -595,7 +808,7 @@ async function main(): Promise<void> {
   const [command, ...rest] = argv;
   requireCondition(
     command !== undefined && command.length > 0,
-    "Usage: servo <setup|init|workspace|skills|claim|plan|greenflag|start|status|prepare|task|fix|note|round|ci|review|ready|update|land> [...].",
+    "Usage: servo <setup|init|workspace|skills|claim|plan|greenflag|start|status|context|item|board|issue|prepare|task|fix|note|round|ci|review|ready|update|land> [...].",
   );
 
   if (command === "setup") {
@@ -828,19 +1041,30 @@ async function main(): Promise<void> {
 
     case "ci": {
       let whole = false;
+      let once = false;
       for (const flag of rest) {
-        requireCondition(flag === "--wait", "Usage: servo ci [--wait].");
-        whole = true;
+        if (flag === "--wait") {
+          whole = true;
+        } else if (flag === "--once") {
+          once = true;
+        } else {
+          throw new Error("Usage: servo ci [--wait | --once].");
+        }
       }
+      requireCondition(!(once && whole), "Cannot combine --once and --wait.");
       const guard: WriteGuard = (operation) => withClaim(root, token, operation);
       try {
         withClaim(root, token, () => undefined);
-        const outcome = await ci(root, { write: guard, bind: guard, whole });
+        const outcome = await ci(root, { write: guard, bind: guard, whole, once });
         const meta =
           outcome.result === "passed" || outcome.result === "failed" ? undefined : { outcome };
         withClaim(root, token, () => remember(root, argv, meta));
         printJson(outcome);
-        if (outcome.result !== "passed" && outcome.result !== "review") {
+        if (
+          outcome.result !== "passed" &&
+          outcome.result !== "review" &&
+          !(once && outcome.result === "pending")
+        ) {
           process.exitCode = 1;
         }
       } catch (error) {
@@ -848,6 +1072,60 @@ async function main(): Promise<void> {
         throw error;
       }
       return;
+    }
+
+    case "board": {
+      const [sub, ...args] = rest;
+      if (sub === "check") {
+        const { card, key } = parseBoardCheckArgs(args);
+        printJson(boardCheck(root, card, key !== undefined ? { key } : undefined));
+        return;
+      }
+      if (sub === "sync") {
+        const { card, statusKey, unblock } = parseBoardSyncArgs(args);
+        printJson(boardSync(root, card, statusKey, { unblock }));
+        return;
+      }
+      if (sub === "link-spec" && args.length === 2) {
+        printJson(boardLinkSpec(root, args[0]!, args[1]!));
+        return;
+      }
+      throw new Error(
+        "Usage: servo board <check <card> [--key <card-key>]|sync <card> [--status <backlog|ready|in_progress|in_review|done>] [--unblock]|link-spec <component> <spec-path>>.",
+      );
+    }
+
+    case "issue": {
+      const [sub, ...args] = rest;
+      if (sub === "create") {
+        const parsed = parseIssueCreateArgs(args);
+        printJson(issueCreate(root, parsed));
+        return;
+      }
+      if (sub === "takeover" && args.length === 0) {
+        const currentRun = load(root);
+        requireCondition(currentRun !== null, "No delivery run exists for this workspace.");
+        printJson(tickTakesOver(root, runTakesOver(root, currentRun)));
+        return;
+      }
+      throw new Error(
+        "Usage: servo issue <create <later|bug|enhancement> [--title <text>] [--body <text> | --body-file <path|->] [--item <text>]... [--slug <slug>] [--component <n>] [--dry-run]|takeover>.",
+      );
+    }
+
+    case "context": {
+      const { areas, noGithub } = parseContextArgs(rest);
+      printJson(gatherContext(root, { areas, noGithub }));
+      return;
+    }
+
+    case "item": {
+      const [sub, ...args] = rest;
+      if (sub === "bind" && args.length === 1) {
+        printJson(runGuarded(root, token, argv, () => bindItem(root, args[0]!)));
+        return;
+      }
+      throw new Error("Usage: servo item bind <id>.");
     }
 
     case "review": {
