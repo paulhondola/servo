@@ -25,6 +25,13 @@ import { requireApproval } from "./approvals.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
 import { parsePlan, parseSpec, type DocumentHeaders, type Plan } from "./plan.ts";
 import {
+  matchesUiGlobs,
+  parseSkillTrailers,
+  resolveSkillsForRole,
+  validateSkillEvidence,
+  type SkillEvidenceEntry,
+} from "./skills.ts";
+import {
   bindWorkspacePlan,
   phaseWorkspace,
   stateDirectory,
@@ -52,7 +59,13 @@ export interface Finding {
 export interface Review {
   head: string;
   mergeBase: string;
-  coverage: { role: string; head: string; status: string; evidence: string }[];
+  coverage: {
+    role: string;
+    head: string;
+    status: string;
+    evidence: string;
+    skills_applied?: SkillEvidenceEntry[];
+  }[];
   findings: Finding[];
 }
 
@@ -1022,6 +1035,27 @@ function acceptCommits(root: string, run: Run, number: number | null): Run {
       );
     }
   });
+  if (Object.keys(config.skills.required).length > 0) {
+    const changed = git(root, "diff", "--name-only", "--no-renames", "-z", run.head, "HEAD")
+      .split("\0")
+      .filter(Boolean);
+    const role = number !== null ? "implementer" : "fixer";
+    const isUi = matchesUiGlobs(changed, config.skills.uiGlobs);
+    const resolved = resolveSkillsForRole(root, config, role, {
+      isUi,
+      strictRequired: true,
+      repo: { baseRev: run.base, allowedRuleFiles: run.allowedRuleFiles },
+    });
+    if (resolved.required.length > 0) {
+      const commitMessages = git(root, "log", "--reverse", "--format=%B", `${run.head}..HEAD`);
+      const trailers = parseSkillTrailers(commitMessages);
+      validateSkillEvidence(
+        resolved.required,
+        trailers,
+        number !== null ? `Task ${number}` : "Fix",
+      );
+    }
+  }
   return save(root, { ...run, head: head(root) });
 }
 

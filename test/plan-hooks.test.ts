@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { runHooks, type HookContext } from "../src/adapters/hooks.ts";
-import { parsePlan, parseSpec } from "../src/core/plan.ts";
+import { extractTaskSection, parsePlan, parseSpec } from "../src/core/plan.ts";
 
 const tempDirs: string[] = [];
 const bunExe = JSON.stringify(process.execPath);
@@ -275,6 +275,63 @@ describe("parseSpec", () => {
     ].join("\n");
     const parsedSpec = parseSpec(specWithFenceAfterHeader);
     expect(parsedSpec.headers.sharedCode).toEqual([]);
+  });
+});
+
+describe("extractTaskSection", () => {
+  test("extractTaskSection isolates Task N markdown, extracts backticked relative paths, and detects UI hints while ignoring fences", () => {
+    const task2Lines = [
+      "### Task 2: Update App Shell",
+      "",
+      "- Modify `web/App.svelte` and re-run `bun test`.",
+      "- Ignore flags `--flag`, URLs `https://example.com/a`, absolute `/etc/hosts`, traversal `../secret.ts`, and duplicate `web/App.svelte`.",
+      "```md",
+      "### Task 99: Fenced Fake Task",
+      "- Do not extract `apps/fake.svelte`.",
+      "**UI:** yes",
+      "```",
+      "- [ ] Verify rendering",
+      "",
+    ];
+
+    const planText = [
+      "# Feature Plan",
+      "",
+      "### Task 1: Core Helper",
+      "",
+      "- Edit `src/core/foo.ts`.",
+      "",
+      ...task2Lines,
+      "### Task 3: Browser Smoke Check",
+      "",
+      "**Surfaces:** browser",
+      "- Verify layout flow.",
+      "",
+      "## Appendix",
+      "",
+      "**UI:** yes",
+    ].join("\n");
+
+    const task2 = extractTaskSection(planText, 2);
+    expect(task2).toEqual({
+      number: 2,
+      title: "Update App Shell",
+      markdown: task2Lines.join("\n"),
+      backtickPaths: ["web/App.svelte"],
+      uiHint: false,
+    });
+
+    const task3 = extractTaskSection(planText, 3);
+    expect(task3?.uiHint).toBe(true);
+    expect(task3?.backtickPaths).toEqual([]);
+
+    const taskWithExplicitUiYes = extractTaskSection(
+      ["### Task 4: Theme Polish", "", "**UI:** yes", "- Adjust spacing."].join("\n"),
+      4,
+    );
+    expect(taskWithExplicitUiYes?.uiHint).toBe(true);
+
+    expect(extractTaskSection(planText, 99)).toBeNull();
   });
 });
 

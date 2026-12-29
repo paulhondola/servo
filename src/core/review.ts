@@ -10,6 +10,12 @@ import {
   type Review,
   type Run,
 } from "./run.ts";
+import {
+  matchesUiGlobs,
+  resolveSkillsForRole,
+  validateSkillEvidence,
+  type SkillEvidenceEntry,
+} from "./skills.ts";
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
@@ -23,7 +29,12 @@ function assertPlanBoundAndReviewed(run: Run): void {
   );
 }
 
-function requiredRoles(run: Run, config: ServoConfig, openBlockerRoles: Set<string>): string[] {
+/** Return the required reviewer roles for the current run phase and open blockers. */
+export function requiredRoles(
+  run: Run,
+  config: ServoConfig,
+  openBlockerRoles: Set<string>,
+): string[] {
   if (run.landing?.hold) {
     return [...new Set(config.reviewers.holdRoles)];
   }
@@ -34,6 +45,61 @@ function requiredRoles(run: Run, config: ServoConfig, openBlockerRoles: Set<stri
     return [...new Set(run.review.coverage.map((entry) => entry.role))];
   }
   return [...new Set([...config.reviewers.followUpWholePr, ...openBlockerRoles])];
+}
+
+/** Compute the diff base and scope kind for a reviewer role on the active run. */
+export function reviewScopeBase(
+  root: string,
+  run: Run,
+  config: ServoConfig,
+  role: string,
+): { scope: "full" | "since" | "hold-delta"; base: string; since: string | null } {
+  if (run.landing?.hold) {
+    return { scope: "hold-delta", base: run.landing.reviewed, since: run.landing.reviewed };
+  }
+  if (
+    !run.review?.head ||
+    run.review.head === run.head ||
+    config.reviewers.followUpWholePr.includes(role)
+  ) {
+    const mergeBase = git(root, "merge-base", `origin/${config.defaultBranch}`, run.head).trim();
+    return { scope: "full", base: mergeBase, since: null };
+  }
+  return { scope: "since", base: run.review.head, since: run.review.head };
+}
+
+function normalizeSkillsApplied(raw: unknown, role: string): SkillEvidenceEntry[] | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  requireCondition(
+    Array.isArray(raw),
+    `Coverage entry for role "${role}" skills_applied must be an array.`,
+  );
+  return raw.map((item) => {
+    requireCondition(
+      typeof item === "object" && item !== null && !Array.isArray(item),
+      `Every skills_applied entry for role "${role}" must be an object.`,
+    );
+    const record = item as Record<string, unknown>;
+    requireCondition(
+      isNonEmptyString(record.name),
+      `Every skills_applied entry for role "${role}" must include a non-empty name.`,
+    );
+    requireCondition(
+      record.status === "applied" || record.status === "not_applicable",
+      `Every skills_applied entry for role "${role}" must have status "applied" or "not_applicable".`,
+    );
+    requireCondition(
+      isNonEmptyString(record.evidence),
+      `Every skills_applied entry for role "${role}" must include non-empty evidence.`,
+    );
+    return {
+      name: record.name.trim(),
+      status: record.status,
+      evidence: record.evidence.trim(),
+    };
+  });
 }
 
 function deriveIssuesPrefix(prUrl: string): string {
@@ -253,18 +319,47 @@ export function review(
       isNonEmptyString(entry.status) && isNonEmptyString(entry.evidence),
       `Coverage entry for role "${entry.role}" must include non-empty status and evidence.`,
     );
+    const isNoApplicable = entry.status.trim().toLowerCase() === "no applicable change";
     requireCondition(
-      !(
-        entry.status.trim().toLowerCase() === "no applicable change" &&
-        openBlockerRoles.has(entry.role)
-      ),
+      !(isNoApplicable && openBlockerRoles.has(entry.role)),
       `Role "${entry.role}" cannot report "no applicable change" while it has an open blocker.`,
     );
+    const normalizedSkillsApplied = normalizeSkillsApplied(entry.skills_applied, entry.role);
+    if (Object.keys(config.skills.required).length > 0) {
+      const scope = reviewScopeBase(root, run, config, entry.role);
+      const changed = git(root, "diff", "--name-only", "--no-renames", "-z", scope.base, run.head)
+        .split("\0")
+        .filter(Boolean);
+      const isUi = matchesUiGlobs(changed, config.skills.uiGlobs);
+      const resolved = resolveSkillsForRole(root, config, `reviewer:${entry.role}`, {
+        isUi,
+        strictRequired: true,
+        repo: { baseRev: run.base, allowedRuleFiles: run.allowedRuleFiles },
+      });
+      const hasUiRequired = resolved.required.some((skill) => skill.uiTriggered);
+      if (isNoApplicable && hasUiRequired) {
+        const uiSkills = resolved.required
+          .filter((skill) => skill.uiTriggered)
+          .map((skill) => `"${skill.name}" (${skill.path})`)
+          .join(", ");
+        throw new Error(
+          `Role "${entry.role}" cannot report "no applicable change" when UI-diff-triggered required skill(s) apply: ${uiSkills}.`,
+        );
+      }
+      if (resolved.required.length > 0 && !(isNoApplicable && !openBlockerRoles.has(entry.role))) {
+        validateSkillEvidence(
+          resolved.required,
+          normalizedSkillsApplied ?? [],
+          `Review coverage for role "${entry.role}"`,
+        );
+      }
+    }
     return {
       role: entry.role,
       head: entry.head,
       status: entry.status,
       evidence: entry.evidence,
+      ...(normalizedSkillsApplied !== undefined ? { skills_applied: normalizedSkillsApplied } : {}),
     };
   });
 

@@ -88,6 +88,8 @@ describe("loadConfig", () => {
       "CLAUDE.md",
       ".github",
       ".servo/config.toml",
+      ".servo/skills",
+      ".servo/reviewers",
     ]);
     expect(cfg.paths.forbiddenDelivery).toEqual([".servo/hooks", ".mcp.json"]);
     expect(cfg.reviewers.preset).toBe("core");
@@ -313,7 +315,12 @@ pre_land = []
 
     // Without declaring .servo/config.toml, base config is used untouched.
     const undeclared = loadBaseConfig(repo, baseSha, []);
-    expect(undeclared.paths.protectedRules).toEqual(["AGENTS.md", ".servo/config.toml"]);
+    expect(undeclared.paths.protectedRules).toEqual([
+      "AGENTS.md",
+      ".servo/config.toml",
+      ".servo/skills",
+      ".servo/reviewers",
+    ]);
     expect(undeclared.paths.forbiddenDelivery).toEqual([".mcp.json"]);
     expect(undeclared.hooks.preLand).toEqual(["echo trusted"]);
 
@@ -343,6 +350,25 @@ pre_land = []
     git(repo, "add", ".servo");
     git(repo, "commit", "-m", "symlink .servo dir");
     expect(() => loadConfigAt(repo, head(repo))).toThrow(/regular directory/i);
+  });
+
+  test("enforces .servo/skills and custom reviewers.prompts_dir as mandatory protected rules", () => {
+    const repo = makeTempDir("servo-custom-prompts-");
+    writeRepoConfig(
+      repo,
+      `
+schema_version = 1
+[paths]
+protected_rules = ["AGENTS.md"]
+[reviewers]
+prompts_dir = ".servo/custom-reviewers"
+`,
+    );
+
+    const cfg = loadConfig(repo);
+    expect(cfg.paths.protectedRules).toContain(".servo/config.toml");
+    expect(cfg.paths.protectedRules).toContain(".servo/skills");
+    expect(cfg.paths.protectedRules).toContain(".servo/custom-reviewers");
   });
 });
 

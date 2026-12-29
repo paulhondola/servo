@@ -6,6 +6,14 @@ export interface PlanTask {
   marks: boolean[];
 }
 
+export interface PlanTaskSection {
+  number: number;
+  title: string;
+  markdown: string;
+  backtickPaths: string[];
+  uiHint: boolean;
+}
+
 export interface DocumentHeaders {
   ruleFiles: string[];
   landsAfter: string[];
@@ -45,6 +53,9 @@ const MUST_SECTION_PATTERN = /^[ ]{0,3}#{2,3}[ \t]+Must\b/i;
 const LATER_SECTION_PATTERN = /^[ ]{0,3}#{2,3}[ \t]+Later\b/i;
 const CHECKBOX_PATTERN = /^([ \t]*(?:[-*+]|\d+[.)])[ \t]+\[)([ xX])(\](?:[ \t].*)?)$/;
 const BACKTICK_TOKEN_PATTERN = /`([^`\r\n]+)`/g;
+const FILE_EXT_PATTERN = /\.[a-zA-Z0-9]+$/;
+const UI_HINT_PATTERN = /^\*\*UI(?::\*\*|\*\*:)\s*(?:yes|true)\b/i;
+const SURFACES_UI_HINT_PATTERN = /^\*\*Surfaces(?::\*\*|\*\*:).*\b(?:ui|browser|web|frontend)\b/i;
 
 const HEADER_PATTERNS: readonly { field: HeaderField; pattern: RegExp }[] = [
   { field: "ruleFiles", pattern: /^\*\*Rule files changed(?::\*\*|\*\*:)[ \t]*(.*)$/ },
@@ -287,5 +298,97 @@ export function parseSpec(text: string): SpecDocument {
     headers,
     hasMustSection,
     hasLaterSection,
+  };
+}
+
+function isRepoRelativePath(token: string): boolean {
+  if (
+    /\s/.test(token) ||
+    token.includes("://") ||
+    token.startsWith("-") ||
+    token.startsWith("/") ||
+    token.includes("..")
+  ) {
+    return false;
+  }
+  return token.includes("/") || FILE_EXT_PATTERN.test(token);
+}
+
+/**
+ * Isolate the markdown section for `### Task <taskNumber>:` up to (excluding) the next
+ * `### Task` or `#`/`##` heading outside fenced code blocks, extracting deduplicated
+ * repo-relative backticked paths and UI hint flags from non-fenced lines.
+ */
+export function extractTaskSection(text: string, taskNumber: number): PlanTaskSection | null {
+  requireCondition(typeof text === "string", "Plan content must be a string.");
+
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const sectionLines: string[] = [];
+  const backtickPaths: string[] = [];
+  const seenPaths = new Set<string>();
+
+  let fence: FenceState | null = null;
+  let capturing = false;
+  let title = "";
+  let uiHint = false;
+
+  for (const line of lines) {
+    const fenceUpdate = updateFenceState(line, fence);
+    fence = fenceUpdate.next;
+    if (fenceUpdate.isFenceLine || fence !== null) {
+      if (capturing) {
+        sectionLines.push(line);
+      }
+      continue;
+    }
+
+    const taskMatch = TASK_HEADING_PATTERN.exec(line);
+    if (taskMatch) {
+      const matchedTitle = (taskMatch[2] ?? "").trim();
+      if (matchedTitle.length > 0) {
+        if (capturing) {
+          break;
+        }
+        if (Number(taskMatch[1]) === taskNumber) {
+          capturing = true;
+          title = matchedTitle;
+          sectionLines.push(line);
+          continue;
+        }
+      }
+    }
+
+    if (!capturing) {
+      continue;
+    }
+
+    if (SECTION_HEADING_PATTERN.test(line)) {
+      break;
+    }
+
+    sectionLines.push(line);
+
+    for (const token of extractBacktickTokens(line)) {
+      if (isRepoRelativePath(token) && !seenPaths.has(token)) {
+        seenPaths.add(token);
+        backtickPaths.push(token);
+      }
+    }
+
+    if (UI_HINT_PATTERN.test(line) || SURFACES_UI_HINT_PATTERN.test(line)) {
+      uiHint = true;
+    }
+  }
+
+  if (!capturing) {
+    return null;
+  }
+
+  return {
+    number: taskNumber,
+    title,
+    markdown: sectionLines.join("\n"),
+    backtickPaths,
+    uiHint,
   };
 }
