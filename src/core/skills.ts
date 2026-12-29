@@ -48,6 +48,12 @@ export interface SkillsCheckReport {
   missingRecommended: MissingSkill[];
 }
 
+export interface SkillEvidenceEntry {
+  name: string;
+  status: "applied" | "not_applicable";
+  evidence: string;
+}
+
 export interface RepoSkillReadOptions {
   baseRev?: string;
   allowedRuleFiles?: readonly string[];
@@ -59,6 +65,11 @@ const EXCLUDED_DIR_NAMES = new Set([".trash", ".openclaw", "benchmarks", ".git",
 const REPO_SKILL_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 const REPO_SKILL_SEARCH_DIRS = [".servo/skills", ".claude/skills", ".agents/skills"] as const;
+const SKILL_TRAILER_RE = /^\s*skill-applied:\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*(.+?)\s*$/i;
+const PLACEHOLDER_EVIDENCE =
+  /^(?:done|ok|okay|yes|y|applied|checked|n\/a|na|none|not applicable|followed|passed|verified|complete|completed)\.?$/i;
+const MIN_EVIDENCE_CHARS = 12;
+const MIN_UI_NOT_APPLICABLE_CHARS = 20;
 
 interface ParsedSemver {
   major: number;
@@ -1244,4 +1255,92 @@ export function checkAllSkills(
     ok: outcome.missingRequired.length === 0,
     ...outcome,
   };
+}
+
+/**
+ * Parse `Skill-Applied: <name> | <status> | <evidence>` commit trailers across commits.
+ * Processes lines in order so oldest-to-newest input (e.g. `git log --reverse --format=%B`)
+ * lets later commits overwrite earlier entries for the same skill name.
+ */
+export function parseSkillTrailers(commitMessages: string): SkillEvidenceEntry[] {
+  const bySkill = new Map<string, SkillEvidenceEntry>();
+  for (const line of commitMessages.split(/\r?\n|\0/)) {
+    const match = SKILL_TRAILER_RE.exec(line);
+    if (!match) {
+      continue;
+    }
+    const name = match[1]?.trim() ?? "";
+    const status = (match[2]?.trim() ?? "").toLowerCase();
+    const evidence = match[3]?.trim() ?? "";
+    if (name.length === 0) {
+      continue;
+    }
+    bySkill.set(name, {
+      name,
+      status: status as SkillEvidenceEntry["status"],
+      evidence,
+    });
+  }
+  return [...bySkill.values()];
+}
+
+/**
+ * Validate structured skill evidence entries against every active required skill.
+ * Refuses missing skills, invalid statuses, bare placeholder text, short evidence,
+ * and unjustified `not_applicable` claims on UI-diff-triggered skills.
+ */
+export function validateSkillEvidence(
+  required: readonly ResolvedSkill[],
+  entries: readonly SkillEvidenceEntry[],
+  contextLabel: string,
+): SkillEvidenceEntry[] {
+  if (required.length === 0) {
+    return [];
+  }
+  const byName = new Map<string, SkillEvidenceEntry>();
+  for (const entry of entries) {
+    const name = typeof entry.name === "string" ? entry.name.trim() : "";
+    if (name.length > 0) {
+      byName.set(name, entry);
+    }
+  }
+
+  const errors: string[] = [];
+  const validated: SkillEvidenceEntry[] = [];
+  for (const skill of required) {
+    const label = `"${skill.name}" (${skill.path})`;
+    const entry = byName.get(skill.name);
+    if (!entry) {
+      errors.push(`missing required skill evidence for ${label}`);
+      continue;
+    }
+    if (entry.status !== "applied" && entry.status !== "not_applicable") {
+      errors.push(
+        `invalid status "${String(entry.status)}" for ${label}; expected "applied" or "not_applicable"`,
+      );
+      continue;
+    }
+    const evidence = typeof entry.evidence === "string" ? entry.evidence.trim() : "";
+    if (evidence.length === 0 || PLACEHOLDER_EVIDENCE.test(evidence)) {
+      errors.push(`placeholder or empty evidence "${evidence}" for ${label}`);
+      continue;
+    }
+    const compactLength = evidence.replace(/\s+/g, "").length;
+    const minLength =
+      skill.uiTriggered && entry.status === "not_applicable"
+        ? MIN_UI_NOT_APPLICABLE_CHARS
+        : MIN_EVIDENCE_CHARS;
+    if (compactLength < minLength) {
+      errors.push(
+        skill.uiTriggered && entry.status === "not_applicable"
+          ? `not_applicable evidence for UI-triggered skill ${label} must contain at least ${minLength} non-whitespace characters (got ${compactLength})`
+          : `evidence for ${label} must contain at least ${minLength} non-whitespace characters (got ${compactLength})`,
+      );
+      continue;
+    }
+    validated.push({ name: skill.name, status: entry.status, evidence });
+  }
+
+  requireCondition(errors.length === 0, `${contextLabel}: ${errors.join("; ")}.`);
+  return validated;
 }

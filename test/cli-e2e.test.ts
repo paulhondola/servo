@@ -573,6 +573,17 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
     const stateHome = process.env.SERVO_STATE_HOME!;
     const { root } = createRepoWithOrigin();
     const fakeGh = installFakeGh({ pr: null, runs: [], mergeSetsMerged: true });
+    const skillRoot = makeTempDir("servo-e2e-groundly-skills-");
+    for (const rel of [
+      "superpowers/skills/test-driven-development/SKILL.md",
+      "superpowers/skills/verification-before-completion/SKILL.md",
+      "ponytail/SKILL.md",
+      "ponytail-review/SKILL.md",
+      "mattpocock/skills/tdd/SKILL.md",
+    ]) {
+      writeRel(skillRoot, rel, `# ${rel}\n`);
+    }
+    const skillEnv = { SERVO_SKILL_ROOTS: skillRoot };
 
     // Install Groundly config and schema-clash hook on main before creating the phase worktree.
     mkdirSync(join(root, ".servo", "hooks"), { recursive: true });
@@ -650,13 +661,25 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
     writeRel(wtRoot, "app/db.py", "SCHEMA_VERSION = 2\n");
     writeRel(wtRoot, planPath, makePlan(true));
     git(wtRoot, "add", "app/db.py", planPath);
-    git(wtRoot, "commit", "-m", "bump schema version to 2");
+    git(
+      wtRoot,
+      "commit",
+      "-m",
+      [
+        "bump schema version to 2",
+        "",
+        "Skill-Applied: superpowers:test-driven-development | applied | verified schema bump test coverage before commit",
+        "Skill-Applied: ponytail | applied | kept db schema change minimal and single-line",
+        "Skill-Applied: superpowers:verification-before-completion | applied | checked git diff and hook preconditions before task",
+      ].join("\n"),
+    );
 
     parseJsonStdout(
       runCli(wtRoot, ["task", "1"], {
         stateHome,
         fakeBin: fakeGh.fakeBin,
         claim: claim.token,
+        env: skillEnv,
       }),
     );
 
@@ -700,16 +723,42 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
     const mergeBase = git(wtRoot, "merge-base", "origin/main", taskHead).trim();
     const tenRoles = [...FULL_REVIEWERS, "grounding", "usability"];
     const reportPath = join(makeTempDir("servo-e2e-review-10-"), "review.json");
-    writeFileSync(
-      reportPath,
-      JSON.stringify(makeReviewReport(taskHead, mergeBase, tenRoles), null, 2),
-      "utf8",
+    const reviewReport = makeReviewReport(taskHead, mergeBase, tenRoles);
+    const groundlySkillsByRole: Partial<
+      Record<string, NonNullable<Review["coverage"][number]["skills_applied"]>>
+    > = {
+      simplicity: [
+        {
+          name: "ponytail-review",
+          status: "applied",
+          evidence: "Confirmed single-line SCHEMA_VERSION bump has zero bloat",
+        },
+      ],
+      testing: [
+        {
+          name: "mattpocock:tdd",
+          status: "applied",
+          evidence: "Checked test coverage covers schema version transition",
+        },
+        {
+          name: "superpowers:test-driven-development",
+          status: "applied",
+          evidence: "Verified schema bump test assertions exercise new version",
+        },
+      ],
+    };
+    reviewReport.coverage = reviewReport.coverage.map((entry) =>
+      groundlySkillsByRole[entry.role]
+        ? { ...entry, skills_applied: groundlySkillsByRole[entry.role] }
+        : entry,
     );
+    writeFileSync(reportPath, JSON.stringify(reviewReport, null, 2), "utf8");
     const reviewOut = parseJsonStdout<{ blockers: unknown[] }>(
       runCli(wtRoot, ["review", reportPath], {
         stateHome,
         fakeBin: fakeGh.fakeBin,
         claim: claim.token,
+        env: skillEnv,
       }),
     );
     expect(reviewOut.blockers).toEqual([]);
@@ -799,20 +848,37 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
 
     const holdMergeBase = git(wtRoot, "merge-base", "origin/main", mergeHead).trim();
     const holdReportPath = join(makeTempDir("servo-e2e-review-hold-"), "review.json");
-    writeFileSync(
-      holdReportPath,
-      JSON.stringify(
-        makeReviewReport(mergeHead, holdMergeBase, ["correctness", "requirements", "testing"]),
-        null,
-        2,
-      ),
-      "utf8",
+    const holdReport = makeReviewReport(mergeHead, holdMergeBase, [
+      "correctness",
+      "requirements",
+      "testing",
+    ]);
+    holdReport.coverage = holdReport.coverage.map((entry) =>
+      entry.role === "testing"
+        ? {
+            ...entry,
+            skills_applied: [
+              {
+                name: "mattpocock:tdd",
+                status: "applied",
+                evidence: "Re-checked schema version 3 merge conflict resolution",
+              },
+              {
+                name: "superpowers:test-driven-development",
+                status: "applied",
+                evidence: "Verified merged schema version matches expected test state",
+              },
+            ],
+          }
+        : entry,
     );
+    writeFileSync(holdReportPath, JSON.stringify(holdReport, null, 2), "utf8");
     parseJsonStdout(
       runCli(wtRoot, ["review", holdReportPath], {
         stateHome,
         fakeBin: fakeGh.fakeBin,
         claim: claim.token,
+        env: skillEnv,
       }),
     );
 
