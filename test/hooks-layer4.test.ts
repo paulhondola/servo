@@ -120,6 +120,26 @@ describe("ponytail-debt.hook.ts", () => {
     expect(result.warnings[1]).toContain("ponytail:");
   });
 
+  test("ponytail-debt hook does not treat CSS custom properties starting with -- as comments", () => {
+    const { root, base } = initRepo({
+      "src/theme.css": ":root { color: black; }\n",
+    });
+
+    const head = commitChanges(root, {
+      "src/theme.css": [":root {", "  --nav-shortcut: none;", "}", ""].join("\n"),
+    });
+
+    const result = runHooks(root, [hookCommand(PONYTAIL_HOOK)], {
+      root,
+      branch: "feat/work",
+      head,
+      base,
+      target: "main",
+    });
+
+    expect(result).toEqual({ warnings: [], conflicts: [], failures: [] });
+  });
+
   test("ponytail-debt hook fails closed on bare shortcut:, untracked TODO/FIXME/HACK, and unexplained @ts-ignore / eslint-disable", () => {
     const { root, base } = initRepo({
       "src/base.ts": "export const base = true;\n",
@@ -283,6 +303,8 @@ describe("ui-anti-slop.hook.ts", () => {
         ".splash { min-height: 100vh; }",
         "/* servo-ui-ok: short */",
         ".still-bad { transition: all 0.2s; }",
+        "/* servo-ui-ok: a      b */",
+        ".padded-short { outline: none; }",
         "",
       ].join("\n"),
     });
@@ -299,7 +321,8 @@ describe("ui-anti-slop.hook.ts", () => {
     expect(result.warnings.length).toBe(2);
     expect(result.warnings.some((w) => w.includes("web/panel.css:2:"))).toBe(true);
     expect(result.warnings.some((w) => w.includes("web/panel.css:4:"))).toBe(true);
-    expect(result.conflicts.length).toBe(1);
-    expect(result.conflicts[0]).toContain("web/panel.css:6:");
+    expect(result.conflicts.length).toBe(2);
+    expect(result.conflicts.some((c) => c.includes("web/panel.css:6:"))).toBe(true);
+    expect(result.conflicts.some((c) => c.includes("web/panel.css:8:"))).toBe(true);
   });
 });

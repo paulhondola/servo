@@ -224,7 +224,7 @@ function extractOptOutReason(text: string): string | null {
     return null;
   }
   const cleaned = match[1]!.replace(/(?:\*\/\}?|\*\/|-->)\s*$/g, "").trim();
-  return cleaned.length >= MIN_OPT_OUT_CHARS ? cleaned : null;
+  return cleaned.replace(/\s+/g, "").length >= MIN_OPT_OUT_CHARS ? cleaned : null;
 }
 
 function stripComments(line: string): string {

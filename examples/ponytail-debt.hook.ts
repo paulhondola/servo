@@ -162,10 +162,23 @@ function stripCommentCloser(text: string): string {
   return text.replace(/(?:\*\/|-->)\s*$/g, "").trim();
 }
 
-function extractCommentText(line: string): string | null {
-  const fullLine = /^\s*(?:\/\/|\/\*+|\*(?!\/)|<!--|#(?![0-9a-fA-F]{3,8}\b)|--)(.*)$/.exec(line);
+const DASH_COMMENT_EXTENSIONS = [".sql", ".lua", ".hs", ".elm"];
+
+function isDashCommentFile(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  return DASH_COMMENT_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+function extractCommentText(line: string, filePath: string): string | null {
+  const fullLine = /^\s*(?:\/\/|\/\*+|\*(?!\/)|<!--|#(?![0-9a-fA-F]{3,8}\b))(.*)$/.exec(line);
   if (fullLine) {
     return stripCommentCloser(fullLine[1]!);
+  }
+  if (isDashCommentFile(filePath)) {
+    const dashLine = /^\s*--(?:\s|$)(.*)$/.exec(line);
+    if (dashLine) {
+      return stripCommentCloser(dashLine[1]!);
+    }
   }
   const inlineSlash = /(?<!:)\/\/(.*)$/.exec(line);
   if (inlineSlash) {
@@ -204,7 +217,7 @@ function main(): void {
     if (shouldSkipFile(entry.file)) {
       continue;
     }
-    const comment = extractCommentText(entry.text);
+    const comment = extractCommentText(entry.text, entry.file);
     if (comment === null) {
       continue;
     }
