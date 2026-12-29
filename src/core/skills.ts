@@ -517,6 +517,28 @@ function collectPluginCandidatesInDir(
   }
 }
 
+function resolveTrustedRegistryInstallPath(
+  installPath: string,
+  resolvedRoots: readonly string[],
+): string | null {
+  const stat = safeLstat(installPath);
+  if (!stat) {
+    return null;
+  }
+  try {
+    const real = realpathSync(installPath);
+    if (!isInsideAnyRoot(real, resolvedRoots)) {
+      return null;
+    }
+    return safeLstat(real)?.isDirectory() ? real : null;
+  } catch (err: unknown) {
+    if (isEnoent(err)) {
+      return null;
+    }
+    throw err;
+  }
+}
+
 function resolveNamespacedGlobalSkill(
   skillName: string,
   namespace: string,
@@ -533,10 +555,16 @@ function resolveNamespacedGlobalSkill(
     for (const pluginName of pluginNames) {
       const installPaths = registry.get(pluginName) ?? [];
       for (const installPath of installPaths) {
-        if (!safeLstat(installPath)) {
+        const trustedInstallPath = resolveTrustedRegistryInstallPath(installPath, resolvedRoots);
+        if (!trustedInstallPath) {
           continue;
         }
-        const found = findSkillInPluginRoot(skillName, targetSkill, installPath, resolvedRoots);
+        const found = findSkillInPluginRoot(
+          skillName,
+          targetSkill,
+          trustedInstallPath,
+          resolvedRoots,
+        );
         if (found) {
           return found;
         }
@@ -573,7 +601,7 @@ function resolveNamespacedGlobalSkill(
         );
       }
     }
-    for (const entry of safeReaddir(root)) {
+    for (const entry of safeReaddir(root).sort((a, b) => a.name.localeCompare(b.name))) {
       if (EXCLUDED_DIR_NAMES.has(entry.name)) {
         continue;
       }
@@ -609,6 +637,7 @@ function collectBareNestedCandidates(
   dir: string,
   resolvedRoots: readonly string[],
   versionHint: string,
+  insideSkillsDir: boolean,
   visited: Set<string>,
   out: VersionedCandidate[],
 ): void {
@@ -618,7 +647,7 @@ function collectBareNestedCandidates(
   }
   visited.add(realDir);
 
-  for (const entry of safeReaddir(realDir)) {
+  for (const entry of safeReaddir(realDir).sort((a, b) => a.name.localeCompare(b.name))) {
     if (EXCLUDED_DIR_NAMES.has(entry.name)) {
       continue;
     }
@@ -627,7 +656,11 @@ function collectBareNestedCandidates(
     if (!stat) {
       continue;
     }
-    if (entry.name === targetSkill && (stat.isDirectory() || stat.isSymbolicLink())) {
+    if (
+      insideSkillsDir &&
+      entry.name === targetSkill &&
+      (stat.isDirectory() || stat.isSymbolicLink())
+    ) {
       const candidate = verifySkillFile(skillName, join(childPath, "SKILL.md"), resolvedRoots);
       if (candidate) {
         out.push({ path: candidate, version: versionHint });
@@ -642,6 +675,7 @@ function collectBareNestedCandidates(
         childPath,
         resolvedRoots,
         nextVersion,
+        insideSkillsDir || entry.name === "skills",
         visited,
         out,
       );
@@ -673,10 +707,16 @@ function resolveBareGlobalSkill(
     const registry = readInstalledPluginPaths(installedPluginsPath);
     for (const installPaths of registry.values()) {
       for (const installPath of installPaths) {
-        if (!safeLstat(installPath)) {
+        const trustedInstallPath = resolveTrustedRegistryInstallPath(installPath, resolvedRoots);
+        if (!trustedInstallPath) {
           continue;
         }
-        const found = findSkillInPluginRoot(skillName, skillName, installPath, resolvedRoots);
+        const found = findSkillInPluginRoot(
+          skillName,
+          skillName,
+          trustedInstallPath,
+          resolvedRoots,
+        );
         if (found) {
           return found;
         }
@@ -684,11 +724,20 @@ function resolveBareGlobalSkill(
     }
   }
 
-  // 3. Nested plugin/skill directories inside trusted roots.
+  // 3. Nested plugin/skill directories inside trusted roots (under a `skills/` subtree only).
   const nested: VersionedCandidate[] = [];
   const visited = new Set<string>();
   for (const root of roots) {
-    collectBareNestedCandidates(skillName, skillName, root, resolvedRoots, "", visited, nested);
+    collectBareNestedCandidates(
+      skillName,
+      skillName,
+      root,
+      resolvedRoots,
+      "",
+      false,
+      visited,
+      nested,
+    );
   }
   if (nested.length === 0) {
     return null;
@@ -708,9 +757,9 @@ export function resolveGlobalSkill(
   const installedPluginsPath =
     options?.installedPluginsPath !== undefined
       ? options.installedPluginsPath
-      : hasEnvSkillRootsOverride()
-        ? null
-        : defaultInstalledPluginsPath();
+      : options?.roots === undefined && !hasEnvSkillRootsOverride()
+        ? defaultInstalledPluginsPath()
+        : null;
 
   if (resolvedRoots.length === 0) {
     return null;
@@ -806,17 +855,28 @@ function readGitRegularFile(
   const segments = normalizedPath.split("/");
   for (let i = 0; i < segments.length; i++) {
     const prefix = segments.slice(0, i + 1).join("/");
-    const output = git(root, "ls-tree", resolvedRevision, "--", prefix).trim();
+    const output = git(
+      root,
+      "-c",
+      "core.quotepath=false",
+      "--literal-pathspecs",
+      "ls-tree",
+      resolvedRevision,
+      "--",
+      prefix,
+    ).trim();
     if (output.length === 0) {
       return null;
     }
     const lines = output.split(/\r?\n/);
-    const matchingLine =
-      lines.find((line) => {
-        const tab = line.indexOf("\t");
-        return tab >= 0 && line.slice(tab + 1) === prefix;
-      }) ?? lines[0];
-    const mode = matchingLine?.split(/\s+/, 1)[0];
+    const matchingLine = lines.find((line) => {
+      const tab = line.indexOf("\t");
+      return tab >= 0 && line.slice(tab + 1) === prefix;
+    });
+    if (!matchingLine) {
+      return null;
+    }
+    const mode = matchingLine.split(/\s+/, 1)[0];
     requireCondition(
       mode !== "120000",
       `Refusing to read "${normalizedPath}" because "${prefix}" is a symlink at revision "${revision}".`,
@@ -887,12 +947,13 @@ function materializeSkillSnapshot(materializeDir: string, slug: string, content:
   return destination;
 }
 
-function matchesLocalCheckoutFile(checkoutPath: string, gitContent: string): boolean {
-  const stat = safeLstat(checkoutPath);
-  if (!stat || stat.isSymbolicLink() || !stat.isFile()) {
+function matchesLocalCheckoutFile(root: string, repoPath: string, gitContent: string): boolean {
+  try {
+    const local = readCheckoutRegularFile(root, repoPath);
+    return local !== null && local.content.trimEnd() === gitContent.trimEnd();
+  } catch {
     return false;
   }
-  return readFileSync(checkoutPath, "utf8").trimEnd() === gitContent.trimEnd();
 }
 
 function resolveRepoSkill(
@@ -932,7 +993,7 @@ function resolveRepoSkill(
 
     if (
       repoOpts?.materializeDir &&
-      (isActiveRun || !matchesLocalCheckoutFile(checkoutPath, loaded.content))
+      (isActiveRun || !matchesLocalCheckoutFile(root, repoPath, loaded.content))
     ) {
       const snapshotPath = materializeSkillSnapshot(repoOpts.materializeDir, slug, loaded.content);
       return { name: skillName, path: snapshotPath, source: "repo", repoPath, uiTriggered };
@@ -958,7 +1019,7 @@ function resolveSingleSkill(
     return resolveRepoSkill(root, config, request.name, request.uiTriggered, repoOpts);
   }
   const roots = trustedSkillRoots();
-  const found = resolveGlobalSkill(request.name, { roots });
+  const found = resolveGlobalSkill(request.name);
   if (!found) {
     return {
       name: request.name,

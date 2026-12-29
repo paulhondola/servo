@@ -139,6 +139,8 @@ describe("skills resolver", () => {
     writeSkill(join(r1, ".trash", "decoy-skill", "SKILL.md"), "# trash\n");
     writeSkill(join(r1, ".openclaw", "decoy-skill", "SKILL.md"), "# openclaw\n");
     writeSkill(join(r1, "benchmarks", "decoy-skill", "SKILL.md"), "# benchmarks\n");
+    // Stray bare skill outside a `skills/` subtree must not match nested plugin scanning.
+    writeSkill(join(r2, "some-plugin", "fixtures", "stray-fixture", "SKILL.md"), "# stray\n");
     writeSkill(
       join(
         r2,
@@ -186,7 +188,7 @@ describe("skills resolver", () => {
         implementer_ui: ["impeccable"],
       },
       recommended: {
-        planner: ["decoy-skill"],
+        planner: ["decoy-skill", "stray-fixture"],
       },
     });
 
@@ -205,7 +207,10 @@ describe("skills resolver", () => {
 
     const plannerRes = resolveSkillsForRole(repo, cfg, "planner");
     expect(plannerRes.recommended).toEqual([]);
-    expect(plannerRes.missingRecommended.map((m) => m.name)).toEqual(["decoy-skill"]);
+    expect(plannerRes.missingRecommended.map((m) => m.name)).toEqual([
+      "decoy-skill",
+      "stray-fixture",
+    ]);
   });
 
   test("honors installed_plugins.json active version over higher stale cache versions", () => {
@@ -221,11 +226,20 @@ describe("skills resolver", () => {
     writeSkill(join(v702Dir, "skills", "test-driven-development", "SKILL.md"), "# tdd 7.0.2\n");
 
     const registryFile = join(registryDir, "installed_plugins.json");
+    const unrelatedOutsideDir = makeTempDir("servo-unrelated-plugin-");
+    writeSkill(join(unrelatedOutsideDir, "skills", "other-skill", "SKILL.md"), "# outside\n");
     writeFileSync(
       registryFile,
       JSON.stringify({
         version: 2,
         plugins: {
+          "unrelated@marketplace": [
+            {
+              scope: "project",
+              installPath: unrelatedOutsideDir,
+              version: "1.0.0",
+            },
+          ],
           "superpowers@claude-plugins-official": [
             {
               scope: "user",
@@ -247,6 +261,14 @@ describe("skills resolver", () => {
     });
     expect(resolved).not.toBeNull();
     expect(resolved?.path.replace(/^\/private/, "")).toBe(tdd700.replace(/^\/private/, ""));
+
+    // Bare lookup must skip unrelated out-of-root registry entries instead of throwing.
+    const resolvedBare = resolveGlobalSkill("test-driven-development", {
+      roots: [cacheRoot],
+      installedPluginsPath: registryFile,
+    });
+    expect(resolvedBare).not.toBeNull();
+    expect(resolvedBare?.path.replace(/^\/private/, "")).toBe(tdd700.replace(/^\/private/, ""));
   });
 
   test("allows trusted-to-trusted symlinks and refuses symlink escapes outside trusted roots", () => {
@@ -281,6 +303,19 @@ describe("skills resolver", () => {
     });
     expect(() => resolveSkillsForRole(repo, cfgEvil, "implementer")).toThrow(
       /evil-skill.*outside trusted|symlink.*trusted/i,
+    );
+
+    // Symlinked SKILL.md leaf inside a regular trusted skill directory must also be refused.
+    const evilLeafDir = join(r1, "evil-leaf");
+    mkdirSync(evilLeafDir, { recursive: true });
+    symlinkSync(join(evilDir, "SKILL.md"), join(evilLeafDir, "SKILL.md"));
+    const cfgEvilLeaf = makeConfig(repo, {
+      required: {
+        implementer: ["evil-leaf"],
+      },
+    });
+    expect(() => resolveSkillsForRole(repo, cfgEvilLeaf, "implementer")).toThrow(
+      /evil-leaf.*outside trusted|symlink.*trusted/i,
     );
   });
 
@@ -367,6 +402,76 @@ describe("skills resolver", () => {
         repo: { baseRev: symRev, materializeDir },
       }),
     ).toThrow(/symlink/i);
+
+    // Symlinked parent directory committed in git (mode 120000) is refused.
+    git(repo, "checkout", "-b", "feat/symlink-parent", baseRev);
+    const parentTarget = makeTempDir("servo-parent-target-");
+    writeSkill(join(parentTarget, "SKILL.md"), "# symlink parent target\n");
+    symlinkSync(parentTarget, join(repo, ".servo", "skills", "parent-link-skill"));
+    git(repo, "add", ".servo/skills/parent-link-skill");
+    git(repo, "commit", "-m", "add symlinked repo skill parent dir");
+    const symParentRev = head(repo);
+    expect(() =>
+      readTrustedRepoFile(repo, ".servo/skills/parent-link-skill/SKILL.md", {
+        baseRev: symParentRev,
+        defaultBranch: "main",
+      }),
+    ).toThrow(/symlink/i);
+
+    // Symlinked parent directory in checkout fallback is refused.
+    expect(() =>
+      readTrustedRepoFile(repo, ".servo/skills/parent-link-skill/SKILL.md", {
+        defaultBranch: "main",
+        allowCheckoutFallback: true,
+      }),
+    ).toThrow(/symlink/i);
+
+    // Origin/<defaultBranch> pinning without baseRev: mutated checkout does not win,
+    // materializeDir is created lazily only when checkout differs or has symlinked ancestor.
+    const originBare = makeTempDir("servo-origin-skills-");
+    git(originBare, "init", "--bare", "-b", "main");
+    git(repo, "checkout", "main");
+    git(repo, "remote", "add", "origin", originBare);
+    git(repo, "push", "-u", "origin", "main");
+
+    const originLazyDir = join(makeTempDir("servo-origin-mat-"), "lazy");
+    const matchingOriginRes = resolveSkillsForRole(repo, cfg, "implementer", {
+      repo: { materializeDir: originLazyDir },
+    });
+    expect(matchingOriginRes.required[0]?.path).toBe(baseSkillPath);
+    expect(existsSync(originLazyDir)).toBe(false);
+
+    // Mutate local checkout without pushing: origin/main content must win and materialize.
+    writeSkill(baseSkillPath, "# local uncommitted mutation\n");
+    const originFile = readTrustedRepoFile(repo, ".servo/skills/custom-audit/SKILL.md", {
+      defaultBranch: "main",
+    });
+    expect(originFile?.content).toContain("# base audit v1");
+    expect(originFile?.content).not.toContain("local uncommitted mutation");
+
+    const mutatedOriginRes = resolveSkillsForRole(repo, cfg, "implementer", {
+      repo: { materializeDir: originLazyDir },
+    });
+    expect(mutatedOriginRes.required[0]?.path).toBe(join(originLazyDir, "custom-audit.md"));
+    expect(readFileSync(mutatedOriginRes.required[0]?.path ?? "", "utf8")).toContain(
+      "# base audit v1",
+    );
+
+    // Replace local checkout parent dir with a symlink pointing to identical content:
+    // matchesLocalCheckoutFile must reject symlinked ancestor and materialize verified origin blob.
+    const symlinkCheckoutMatDir = join(makeTempDir("servo-sym-mat-"), "materialized");
+    const identicalOutside = makeTempDir("servo-identical-outside-");
+    writeSkill(join(identicalOutside, "SKILL.md"), "# base audit v1\n");
+    rmSync(join(repo, ".servo", "skills", "custom-audit"), { recursive: true, force: true });
+    symlinkSync(identicalOutside, join(repo, ".servo", "skills", "custom-audit"));
+
+    const symCheckoutRes = resolveSkillsForRole(repo, cfg, "implementer", {
+      repo: { materializeDir: symlinkCheckoutMatDir },
+    });
+    expect(symCheckoutRes.required[0]?.path).toBe(join(symlinkCheckoutMatDir, "custom-audit.md"));
+    expect(readFileSync(symCheckoutRes.required[0]?.path ?? "", "utf8")).toContain(
+      "# base audit v1",
+    );
 
     // Invalid repo: slug and traversal paths are refused.
     expect(() =>
