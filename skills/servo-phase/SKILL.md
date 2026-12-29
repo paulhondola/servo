@@ -1,0 +1,109 @@
+---
+name: servo-phase
+description: Plan a feature, fix, or idea in an isolated Orca worktree through exploration, grilling, doubt-testing probes, and a committed spec ready for local TTY servo greenflag.
+---
+
+# /servo-phase
+
+Run this interactive planning workflow when the human asks to design or spec a new piece of work before delivery. This session produces documents and throwaway probes only — product code starts after `servo greenflag` and `/servo-deliver`.
+
+## 0. Load Orca CLI Guide
+
+Before running any Orca command, resolve your Orca executable (`ORCA_CLI_COMMAND` if set, otherwise `orca`) and load the version-matched guide:
+
+```text
+orca skills get orca-cli
+```
+
+Follow the guide's exact flags. Never guess unsupported Orca CLI syntax.
+
+## 1. Open and Register the Isolated Worktree
+
+1. Check whether the current checkout is already a registered phase workspace:
+   ```text
+   servo workspace current
+   ```
+   If it returns a workspace, resume in that root and verify the Git branch matches.
+2. Otherwise choose a branch kind (`feat`, `fix`, `bug`, `docs`, `design`, `web`, `ci`, `test`, `chore`, or one configured in `.servo/config.toml`) and a concise lowercase hyphen slug `<slug>`.
+3. Create an isolated worktree from the remote default branch:
+   ```text
+   orca worktree create --name <slug> --branch <kind>/<slug> --base-branch origin/<default_branch> --no-parent
+   ```
+4. Inside that worktree root, register it with `servo` and acquire the `phase` writer claim:
+   ```text
+   servo workspace register <kind>/<slug>
+   servo claim acquire phase <session-id>
+   ```
+   Keep the returned claim token in `SERVO_CLAIM` for every guarded `servo` command in this session.
+5. Verify `.servo/config.toml` (if present) and required skills are readable before planning:
+   ```text
+   servo skills resolve --role phase [--ui]
+   ```
+   Pass `--ui` whenever the work touches user-interface surfaces. Read **every** resolved `SKILL.md` returned in `required` (and any relevant `recommended` skills) from its exact absolute path before interviewing the human.
+
+## 2. Explore
+
+Read the repository context before asking questions:
+
+- Existing specs, architecture docs, `AGENTS.md` / `CLAUDE.md`, and `.servo/config.toml` (if present).
+- Previous phase specs, deferred items, and relevant retros.
+- Open issues/PRs and code paths the phase will touch (`git worktree list`, `gh pr list`).
+
+Summarize in one concise brief: what exists today, what this phase must achieve, what prior decisions already settle, and what remains open (human decisions vs. technical doubts to test).
+
+## 3. Grill
+
+Interview the human on open decisions using every resolved `phase_grill` skill (and the single resolved `phase_ui_direction` skill when `--ui` applies). Treat settled architecture decisions as binding; if an answer changes one, call it out explicitly so the decision is recorded cleanly. Stop when both you and the human confirm a shared understanding.
+
+## 4. Test Doubts
+
+List assumptions that the design depends on but nobody has proved yet (API behavior, runtime constraints, security boundaries, performance). For each doubt, propose the cheapest probe.
+
+When executing a probe, dispatch a disposable child worktree so the phase worktree stays clean:
+
+```text
+orca orchestration worker-start --environment local --worktree new-child --spec-file <probe-spec> --agent <agent>
+```
+
+Verify security controls at the receiving effect (rejected input, blocked write, refused path), never by inspecting only what the caller meant to pass. Feed any surprise back into the Grill step.
+
+## 5. Write and Commit `spec.md`
+
+Write the spec under `paths.specsDir` (default `docs/specs/YYYY-MM-DD-<slug>-design.md`). Include:
+
+- Intent, scope, non-goals, and concrete design.
+- Structured header lines as needed:
+  - `**Rule files changed:** <path>, <path>` (or `none`) — mandatory for any `protected_rules` file this branch will modify (`.servo/config.toml`, `.servo/skills`, `<reviewers.prompts_dir>`, `AGENTS.md`, `CLAUDE.md`, `.github`).
+  - `**Lands after:** <phase>, <phase>` if another open phase must land first.
+  - `**Card:** <key>, #<issue>` when tracking a linked issue.
+- Acceptance criteria split into three tiers:
+  - **Must:** mandatory criteria that break configured invariants (`main path`, `data integrity`, `privacy`, `security`, or repo-specific invariants) if missing.
+  - **Later:** deferred items with a brief note describing current behavior until built.
+  - **Human-Only:** strictly limited to checks requiring **Judgment**, **Access**, or **Consequences** — list the exact category beside each item.
+
+If the spec changes an architecture decision, update the parent spec and matching rules in the same commit (listing modified rule files on `**Rule files changed:**`).
+
+Commit cleanly on `<kind>/<slug>`:
+
+```text
+git add <spec-and-doc-paths>
+git commit -m "docs: add <slug> spec"
+```
+
+Verify `git status` is clean, then release the `phase` claim:
+
+```text
+servo claim release
+```
+
+## 6. Hand Off for Local TTY Green Flag
+
+Never run `servo greenflag --yes` or treat chat messages as auto-merge approval. Give the human:
+
+- The absolute worktree path and branch `<kind>/<slug>`.
+- A short summary of the spec, declared `**Rule files changed:**`, `**Lands after:**`, and `Human-Only` checks.
+- The exact command to run in their own local interactive TTY inside that worktree:
+  ```text
+  servo greenflag <spec-path> [--review-plan]
+  ```
+  Note: add `--review-plan` if the human wants to inspect the generated plan before implementation begins. Chat-based `--chat` approvals always record `autoMerge: false` and pause at `held`.

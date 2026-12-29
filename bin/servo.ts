@@ -15,6 +15,7 @@ import {
 import { loadBaseConfig } from "../src/core/config.ts";
 import { land, update } from "../src/core/land.ts";
 import { parsePlan, parseSpec } from "../src/core/plan.ts";
+import { prepare, summarizePrepareOutcome } from "../src/core/prepare.ts";
 import { review } from "../src/core/review.ts";
 import {
   draftPlan,
@@ -33,6 +34,7 @@ import {
   type RoundKind,
 } from "../src/core/run.ts";
 import { runSetup } from "../src/core/setup.ts";
+import { checkAllSkills, parseSkillTrailers, resolveSkillsForRole } from "../src/core/skills.ts";
 import {
   bindWorkspacePlan,
   bindWorkspaceSpec,
@@ -42,6 +44,7 @@ import {
   registerCurrentWorkspace,
   removeWorkspace,
   renameWorkspace,
+  stateDirectory,
   workspaceRoots,
   type DeliveryMode,
 } from "../src/core/workspace.ts";
@@ -351,11 +354,77 @@ function readReviewReport(reportPath: string): Review {
   }
 }
 
+function parseSkillsArgs(rest: string[], usage: string): { role?: string; isUi: boolean } {
+  let role: string | undefined;
+  let isUi = false;
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i]!;
+    if (arg === "--role") {
+      const value = rest[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      role = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--ui") {
+      isUi = true;
+      continue;
+    }
+    throw new Error(`Unknown option for skills: ${arg}. ${usage}`);
+  }
+  return { ...(role !== undefined ? { role } : {}), isUi };
+}
+
+function parsePrepareArgs(rest: string[]): { step?: string; agent?: string } {
+  const usage = "Usage: servo prepare [step] [--agent <spec>].";
+  let step: string | undefined;
+  let agent: string | undefined;
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i]!;
+    if (arg === "--agent") {
+      const value = rest[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      agent = value;
+      i += 1;
+      continue;
+    }
+    requireCondition(!arg.startsWith("--"), `Unknown option for prepare: ${arg}. ${usage}`);
+    requireCondition(step === undefined, usage);
+    step = arg;
+  }
+  return {
+    ...(step !== undefined ? { step } : {}),
+    ...(agent !== undefined ? { agent } : {}),
+  };
+}
+
 function runGuarded<T>(root: string, token: string, argv: string[], operation: () => T): T {
   try {
     return withClaim(root, token, () => {
       const result = operation();
       remember(root, argv);
+      return result;
+    });
+  } catch (error) {
+    recordRefusal(root, token, argv, error);
+    throw error;
+  }
+}
+
+function runCommitAcceptCommand<T>(
+  root: string,
+  token: string,
+  argv: string[],
+  operation: () => T,
+): T {
+  try {
+    return withClaim(root, token, () => {
+      const prevHead = load(root)?.head;
+      const result = operation();
+      const skillsApplied = prevHead
+        ? parseSkillTrailers(git(root, "log", "--reverse", "--format=%B", `${prevHead}..HEAD`))
+        : [];
+      remember(root, argv, skillsApplied.length > 0 ? { outcome: { skillsApplied } } : undefined);
       return result;
     });
   } catch (error) {
@@ -526,7 +595,7 @@ async function main(): Promise<void> {
   const [command, ...rest] = argv;
   requireCondition(
     command !== undefined && command.length > 0,
-    "Usage: servo <setup|init|workspace|claim|plan|greenflag|start|status|task|fix|note|round|ci|review|ready|update|land> [...].",
+    "Usage: servo <setup|init|workspace|skills|claim|plan|greenflag|start|status|prepare|task|fix|note|round|ci|review|ready|update|land> [...].",
   );
 
   if (command === "setup") {
@@ -651,16 +720,71 @@ async function main(): Promise<void> {
       return;
     }
 
+    case "skills": {
+      const [sub, ...args] = rest;
+      if (sub === "check") {
+        const usage = "Usage: servo skills check [--role <role>] [--ui].";
+        const { role, isUi } = parseSkillsArgs(args, usage);
+        const currentRun = load(root);
+        const config = loadBaseConfig(root, currentRun?.base, currentRun?.allowedRuleFiles);
+        const report = checkAllSkills(root, config, { role, isUi });
+        printJson(report);
+        if (!report.ok) {
+          const missing = report.missingRequired.map((entry) => entry.name).join(", ");
+          process.stderr.write(`Missing required skill(s): ${missing}.\n`);
+          process.exitCode = 1;
+        }
+        return;
+      }
+      if (sub === "resolve") {
+        const usage = "Usage: servo skills resolve --role <role> [--ui].";
+        const { role, isUi } = parseSkillsArgs(args, usage);
+        requireCondition(role !== undefined, usage);
+        const currentRun = load(root);
+        const config = loadBaseConfig(root, currentRun?.base, currentRun?.allowedRuleFiles);
+        printJson(
+          resolveSkillsForRole(root, config, role, {
+            isUi,
+            strictRequired: true,
+            repo: {
+              materializeDir: join(stateDirectory(root), "specs", "skills"),
+              useCheckoutFallback: true,
+            },
+          }),
+        );
+        return;
+      }
+      throw new Error(
+        "Usage: servo skills <check [--role <role>] [--ui]|resolve --role <role> [--ui]>.",
+      );
+    }
+
+    case "prepare": {
+      const { step, agent } = parsePrepareArgs(rest);
+      try {
+        const manifest = withClaim(root, token, () => {
+          const prepared = prepare(root, { step, agent, findPr });
+          remember(root, argv, { outcome: summarizePrepareOutcome(prepared) });
+          return prepared;
+        });
+        printJson(manifest);
+      } catch (error) {
+        recordRefusal(root, token, argv, error);
+        throw error;
+      }
+      return;
+    }
+
     case "task": {
       requireCondition(rest.length === 1 && /^\d+$/.test(rest[0]!), "Usage: servo task <n>.");
       const taskNumber = Number(rest[0]!);
-      printJson(runGuarded(root, token, argv, () => task(root, taskNumber)));
+      printJson(runCommitAcceptCommand(root, token, argv, () => task(root, taskNumber)));
       return;
     }
 
     case "fix": {
       requireCondition(rest.length === 0, "Usage: servo fix.");
-      printJson(runGuarded(root, token, argv, () => fix(root)));
+      printJson(runCommitAcceptCommand(root, token, argv, () => fix(root)));
       return;
     }
 

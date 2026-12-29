@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -987,5 +988,276 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
     expect(bindEntries).toHaveLength(2);
     expect(bindEntries[0]?.refused).toMatch(/changed after the plan check/i);
     expect(bindEntries[1]?.refused).toBeUndefined();
+  });
+
+  test("servo skills check/resolve and servo prepare work end-to-end and audit prepared skill paths in <slug>.jsonl", () => {
+    const stateHome = process.env.SERVO_STATE_HOME!;
+    const { root } = createRepoWithOrigin();
+    const fakeGh = installFakeGh({ pr: null, runs: [], mergeSetsMerged: true });
+    const skillRoot = makeTempDir("servo-e2e-skillroot-");
+    const emptySkillRoot = makeTempDir("servo-e2e-skillroot-empty-");
+    writeRel(skillRoot, "impeccable/SKILL.md", "# Impeccable UI skill\n");
+    const impeccablePath = realpathSync(join(skillRoot, "impeccable", "SKILL.md"));
+
+    writeRel(
+      root,
+      ".servo/config.toml",
+      [
+        "[skills.required]",
+        'phase_ui_direction = ["impeccable"]',
+        'implementer_ui = ["impeccable", "repo:fixture-check"]',
+        "",
+      ].join("\n"),
+    );
+    writeRel(root, ".servo/skills/fixture-check/SKILL.md", "# Fixture Repo Check\n");
+    git(root, "add", ".servo/config.toml", ".servo/skills/fixture-check/SKILL.md");
+    git(root, "commit", "-m", "configure skills fixture");
+    git(root, "push", "origin", "main");
+
+    // `servo skills check` exits 0 when all required skills resolve.
+    const checkOkRes = runCli(root, ["skills", "check"], {
+      stateHome,
+      fakeBin: fakeGh.fakeBin,
+      env: { SERVO_SKILL_ROOTS: skillRoot },
+    });
+    const checkOk = parseJsonStdout<{
+      ok: boolean;
+      required: { name: string; path: string }[];
+      missingRequired: unknown[];
+    }>(checkOkRes);
+    expect(checkOk.ok).toBe(true);
+    expect(checkOk.missingRequired).toEqual([]);
+    expect(checkOk.required.map((s) => s.name).sort()).toEqual([
+      "impeccable",
+      "repo:fixture-check",
+    ]);
+
+    // `servo skills check` exits 1 with JSON stdout and single-line stderr refusal when a required skill is missing.
+    const checkFailRes = runCli(root, ["skills", "check"], {
+      stateHome,
+      fakeBin: fakeGh.fakeBin,
+      env: { SERVO_SKILL_ROOTS: emptySkillRoot },
+    });
+    expect(checkFailRes.status).toBe(1);
+    const checkFail = JSON.parse(checkFailRes.stdout) as {
+      ok: boolean;
+      missingRequired: { name: string }[];
+    };
+    expect(checkFail.ok).toBe(false);
+    expect(checkFail.missingRequired.map((m) => m.name)).toContain("impeccable");
+    expect(checkFailRes.stderr.trim()).toContain("impeccable");
+    expect(checkFailRes.stderr.trim().split("\n")).toHaveLength(1);
+
+    // `servo skills resolve --role phase --ui` prints resolved skill paths.
+    const resolveRes = parseJsonStdout<{
+      role: string;
+      isUi: boolean;
+      required: { name: string; path: string }[];
+    }>(
+      runCli(root, ["skills", "resolve", "--role", "phase", "--ui"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        env: { SERVO_SKILL_ROOTS: skillRoot },
+      }),
+    );
+    expect(resolveRes.role).toBe("phase");
+    expect(resolveRes.isUi).toBe(true);
+    expect(resolveRes.required).toEqual([
+      expect.objectContaining({ name: "impeccable", path: impeccablePath }),
+    ]);
+
+    // Full-mode flow: greenflag -> start -> prepare plan -> draft plan -> prepare check-plan -> plan bind -> prepare task -> task 1.
+    const wtRoot = join(makeTempDir("servo-e2e-prep-"), "skills-prepare-e2e");
+    git(
+      root,
+      "worktree",
+      "add",
+      "--no-track",
+      "-b",
+      "feat/skills-prepare-e2e",
+      wtRoot,
+      "origin/main",
+    );
+    parseJsonStdout(
+      runCli(wtRoot, ["workspace", "register"], { stateHome, fakeBin: fakeGh.fakeBin }),
+    );
+
+    const specPath = "docs/specs/skills-prepare-e2e.md";
+    commitFile(wtRoot, specPath, makeSpec(), "add skills prepare spec");
+    recordApproval({
+      root: wtRoot,
+      artifactPath: specPath,
+      mode: "full",
+      autoMerge: true,
+      source: "tty",
+      isTty: true,
+    });
+
+    const claim = parseJsonStdout<{ token: string }>(
+      runCli(wtRoot, ["claim", "acquire", "deliver", "s1"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+      }),
+    );
+    const cliEnv = { SERVO_SKILL_ROOTS: skillRoot };
+
+    parseJsonStdout(
+      runCli(wtRoot, ["start", specPath], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+        env: cliEnv,
+      }),
+    );
+
+    const planManifest = parseJsonStdout<{
+      step: string;
+      batches: { role: string; specFile: string }[][];
+    }>(
+      runCli(wtRoot, ["prepare", "plan"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+        env: cliEnv,
+      }),
+    );
+    expect(planManifest.step).toBe("plan");
+    expect(existsSync(planManifest.batches[0]![0]!.specFile)).toBe(true);
+
+    const planPath = "docs/plans/skills-prepare-e2e.md";
+    const uiPlan = (done: boolean) =>
+      [
+        "# Skills Prepare Plan",
+        "",
+        "### Task 1: Build UI banner",
+        "",
+        `Update \`src/ui/banner.tsx\` to render the banner.`,
+        "",
+        `- [${done ? "x" : " "}] Render UI banner`,
+        "",
+      ].join("\n");
+    const planSha = commitFile(wtRoot, planPath, uiPlan(false), "draft UI plan");
+
+    const checkPlanManifest = parseJsonStdout<{
+      step: string;
+      batches: { role: string; specFile: string }[][];
+    }>(
+      runCli(wtRoot, ["prepare", "check-plan"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+        env: cliEnv,
+      }),
+    );
+    expect(checkPlanManifest.step).toBe("check-plan");
+    expect(checkPlanManifest.batches.flat()).toHaveLength(2);
+
+    parseJsonStdout(
+      runCli(wtRoot, ["plan", "bind", planPath, planSha], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+        env: cliEnv,
+      }),
+    );
+
+    const taskManifest = parseJsonStdout<{
+      step: string;
+      batches: {
+        role: string;
+        specFile: string;
+        skills: { required: { name: string; path: string; source: string }[] };
+      }[][];
+    }>(
+      runCli(wtRoot, ["prepare", "task"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+        env: cliEnv,
+      }),
+    );
+    expect(taskManifest.step).toBe("task");
+    const taskDispatch = taskManifest.batches[0]![0]!;
+    const reqSkills = taskDispatch.skills.required;
+    expect(reqSkills.map((s) => s.name)).toEqual(["impeccable", "repo:fixture-check"]);
+    const materializedRepoPath = reqSkills.find((s) => s.name === "repo:fixture-check")!.path;
+    expect(materializedRepoPath).toContain(join("specs", "skills", "fixture-check.md"));
+    const specFileBody = readFileSync(taskDispatch.specFile, "utf8");
+    expect(specFileBody).toContain(impeccablePath);
+    expect(specFileBody).toContain(materializedRepoPath);
+
+    // Committing without Skill-Applied trailers fails `servo task 1`.
+    writeRel(wtRoot, "src/ui/banner.tsx", "export const Banner = () => 'hi';\n");
+    writeRel(wtRoot, planPath, uiPlan(true));
+    git(wtRoot, "add", "src/ui/banner.tsx", planPath);
+    git(wtRoot, "commit", "-m", "implement UI banner without trailers");
+
+    const taskWithoutTrailers = runCli(wtRoot, ["task", "1"], {
+      stateHome,
+      fakeBin: fakeGh.fakeBin,
+      claim: claim.token,
+      env: cliEnv,
+    });
+    expect(taskWithoutTrailers.status).toBe(1);
+    expect(taskWithoutTrailers.stderr).toMatch(/impeccable/i);
+
+    // Amending with valid Skill-Applied trailers passes `servo task 1`.
+    git(
+      wtRoot,
+      "commit",
+      "--amend",
+      "-m",
+      [
+        "implement UI banner",
+        "",
+        "Skill-Applied: impeccable | applied | followed component layout and contrast rules on Banner",
+        "Skill-Applied: repo:fixture-check | applied | verified fixture-check checklist against banner.tsx",
+      ].join("\n"),
+    );
+
+    parseJsonStdout(
+      runCli(wtRoot, ["task", "1"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        claim: claim.token,
+        env: cliEnv,
+      }),
+    );
+
+    const wtGitDir = git(wtRoot, "rev-parse", "--absolute-git-dir").trim();
+    const logPath = join(wtGitDir, "servo-delivery", "skills-prepare-e2e.jsonl");
+    expect(existsSync(logPath)).toBe(true);
+    const entries = readFileSync(logPath, "utf8")
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            command: string[];
+            refused?: string;
+            outcome?: {
+              step?: string;
+              dispatches?: { requiredSkills: { name: string; path: string }[] }[];
+              skillsApplied?: { name: string; status: string; evidence: string }[];
+            };
+          },
+      );
+
+    const prepareTaskEntry = entries.find(
+      (entry) => entry.command[0] === "prepare" && entry.outcome?.step === "task",
+    );
+    expect(prepareTaskEntry).toBeDefined();
+    expect(prepareTaskEntry?.outcome?.dispatches?.[0]?.requiredSkills).toEqual([
+      { name: "impeccable", path: impeccablePath },
+      { name: "repo:fixture-check", path: materializedRepoPath },
+    ]);
+
+    const taskOkEntry = entries.find(
+      (entry) => entry.command[0] === "task" && entry.refused === undefined,
+    );
+    expect(taskOkEntry?.outcome?.skillsApplied?.map((s) => s.name)).toEqual([
+      "impeccable",
+      "repo:fixture-check",
+    ]);
   });
 });

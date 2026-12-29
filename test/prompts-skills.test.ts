@@ -1,6 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
+
+import { runSetup } from "../src/core/setup.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const PROMPTS_DIR = join(REPO_ROOT, "prompts");
@@ -115,5 +126,61 @@ describe("prompts/ canonical provider-neutral library", () => {
     expect(content).toContain("Access");
     expect(content).toContain("Consequences");
     expect(content).toContain("**Shared code:**");
+  });
+});
+
+const EXPECTED_SKILLS = ["servo-deliver", "servo-fast", "servo-phase", "servo-review"] as const;
+
+describe("skills/ global Orca skills", () => {
+  test("all 4 global Orca skills exist with valid YAML frontmatter, load orca-cli guide, contain zero Groundly hardcoding, and are symlinked by servo setup", () => {
+    const skillsDir = join(REPO_ROOT, "skills");
+    for (const skillName of EXPECTED_SKILLS) {
+      const skillPath = join(skillsDir, skillName, "SKILL.md");
+      expect(existsSync(skillPath), `missing skill file: skills/${skillName}/SKILL.md`).toBe(true);
+      const content = readFileSync(skillPath, "utf8");
+      expect(content.startsWith("---\n"), `${skillName} must start with YAML frontmatter`).toBe(
+        true,
+      );
+      const closingIdx = content.indexOf("\n---\n", 4);
+      expect(closingIdx, `${skillName} must close YAML frontmatter`).toBeGreaterThan(4);
+      const frontmatter = content.slice(4, closingIdx);
+      expect(frontmatter).toMatch(new RegExp(`^name:\\s*${skillName}$`, "m"));
+      expect(frontmatter).toMatch(/^description:\s*\S+/m);
+      expect(content).toContain("orca skills get orca-cli");
+      expect(content, `Groundly-specific string found in ${skillName}`).not.toMatch(
+        FORBIDDEN_GROUNDLY_PATTERN,
+      );
+    }
+
+    const tmpRoot = mkdtempSync(join(tmpdir(), "servo-skills-setup-"));
+    const tmpBin = join(tmpRoot, "bin");
+    const tmpAgents = join(tmpRoot, "agents");
+    const tmpClaude = join(tmpRoot, "claude");
+    const fakeBin = join(tmpRoot, "fake-bin");
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(join(fakeBin, "gh"), '#!/bin/sh\necho "gh version 2.99.0 (fake)"\n', {
+      encoding: "utf8",
+      mode: 0o755,
+    });
+    const origPath = process.env.PATH;
+    try {
+      process.env.PATH = `${fakeBin}${delimiter}${origPath ?? ""}`;
+      const result = runSetup({
+        repoRoot: REPO_ROOT,
+        binDir: tmpBin,
+        skillDirs: [tmpAgents, tmpClaude],
+      });
+      expect(result.linkedSkills).toEqual([...EXPECTED_SKILLS]);
+      for (const targetDir of [tmpAgents, tmpClaude]) {
+        for (const skillName of EXPECTED_SKILLS) {
+          const linkPath = join(targetDir, skillName);
+          expect(readlinkSync(linkPath)).toBe(join(REPO_ROOT, "skills", skillName));
+          expect(existsSync(join(linkPath, "SKILL.md"))).toBe(true);
+        }
+      }
+    } finally {
+      process.env.PATH = origPath;
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });
