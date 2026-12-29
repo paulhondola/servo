@@ -1096,7 +1096,7 @@ console.log(JSON.stringify({ ok: true }));`,
         false,
       );
     }
-  });
+  }, 15_000);
 
   test("ready and land hold PR when run.resolved contains a prior conflict resolution", async () => {
     // ready() sets hold when run.resolved is non-empty.

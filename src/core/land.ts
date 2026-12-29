@@ -1,3 +1,4 @@
+import { boardSync, type BoardSyncResult } from "../adapters/board.ts";
 import {
   fetchMain,
   gh,
@@ -8,7 +9,7 @@ import {
   ownMerge,
   requireCondition,
 } from "../adapters/git.ts";
-import { findPr } from "../adapters/github.ts";
+import { findPr, tickTakesOver, type TakeoverResult } from "../adapters/github.ts";
 import { runHooks, type HookContext } from "../adapters/hooks.ts";
 import { findApproval } from "./approvals.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
@@ -21,12 +22,19 @@ import {
   openBlockers,
   openDifferences,
   pendingTask,
+  runCardNumber,
+  runTakesOver,
   save,
   status,
   type Landing,
   type Run,
   type Status,
 } from "./run.ts";
+
+export interface LandResult extends Status {
+  board?: BoardSyncResult;
+  takeover?: TakeoverResult;
+}
 
 const LAPS = 5;
 
@@ -303,8 +311,54 @@ export function update(root: string): Status {
   return requireStatus(root);
 }
 
+function runPostMergeSideEffects(
+  root: string,
+  run: Run,
+  config: ServoConfig,
+): { board?: BoardSyncResult; takeover?: TakeoverResult } {
+  let board: BoardSyncResult | undefined;
+  if (config.github.board.enabled) {
+    const card = runCardNumber(root, run);
+    if (card !== null) {
+      try {
+        board = boardSync(root, card, "done", { unblock: true, config });
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        board = {
+          enabled: true,
+          ok: false,
+          card,
+          targetStatus: config.github.board.statuses.done,
+          updated: [],
+          unblocked: [],
+          warnings: [`Board sync warning: ${message}`],
+        };
+      }
+    }
+  }
+
+  let takeover: TakeoverResult | undefined;
+  const takesOver = runTakesOver(root, run);
+  if (takesOver.length > 0) {
+    try {
+      takeover = tickTakesOver(root, takesOver);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      takeover = {
+        updated: [],
+        warnings: [`Takes-over warning: ${message}`],
+      };
+    }
+  }
+
+  return {
+    ...(board ? { board } : {}),
+    ...(takeover ? { takeover } : {}),
+  };
+}
+
 /** Advance a ready delivery through guarded `origin/<defaultBranch>` merges, live approval verification, and auto-merge. */
-export function land(root: string): Status {
+export function land(root: string): LandResult {
   checkGitVersion(root);
   const run = loadActive(root);
   const config = loadBaseConfig(root, run.base, run.allowedRuleFiles);
@@ -314,8 +368,10 @@ export function land(root: string): Status {
 
   const pr = findPr(root, run);
   if (pr?.state === "MERGED" && pr.baseRefName === defaultBranch) {
-    save(root, { ...run, done: true });
-    return requireStatus(root, () => pr);
+    const doneRun: Run = { ...run, done: true };
+    save(root, doneRun);
+    const sideEffects = runPostMergeSideEffects(root, doneRun, config);
+    return { ...requireStatus(root, () => pr), ...sideEffects };
   }
   if ((!pr && run.pr) || (pr && (pr.state !== "OPEN" || pr.baseRefName !== defaultBranch))) {
     return requireStatus(root, () => pr);
@@ -486,6 +542,8 @@ export function land(root: string): Status {
     after?.state === "MERGED" && after.baseRefName === defaultBranch,
     `GitHub did not report PR ${pr.url} as merged into ${defaultBranch} after merge.`,
   );
-  save(root, { ...run, done: true });
-  return requireStatus(root, () => after);
+  const doneRun: Run = { ...run, done: true };
+  save(root, doneRun);
+  const sideEffects = runPostMergeSideEffects(root, doneRun, config);
+  return { ...requireStatus(root, () => after), ...sideEffects };
 }

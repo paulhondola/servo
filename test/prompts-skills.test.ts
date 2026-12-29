@@ -196,4 +196,92 @@ describe("skills/ global Orca skills", () => {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  test("servo-phase, servo-fast, and servo-deliver reference M3 commands and Bot handoff without target-repo hardcoding", () => {
+    const phase = readFileSync(join(REPO_ROOT, "skills/servo-phase/SKILL.md"), "utf8");
+    const fast = readFileSync(join(REPO_ROOT, "skills/servo-fast/SKILL.md"), "utf8");
+    const deliver = readFileSync(join(REPO_ROOT, "skills/servo-deliver/SKILL.md"), "utf8");
+
+    expect(phase).toContain("servo board check");
+    expect(phase).toContain("servo board sync");
+    expect(phase).toContain("servo context");
+    expect(phase).toContain("servo board link-spec");
+    expect(phase).toMatch(/servo.*bot/i);
+    expect(phase).toContain("/servo-deliver");
+
+    expect(fast).toContain("servo context");
+    expect(fast).toMatch(/servo.*bot/i);
+    expect(fast).toContain("/servo-deliver");
+
+    expect(deliver).toContain("servo issue create");
+    expect(deliver).toContain("servo item bind");
+    expect(deliver).toContain("--item");
+    expect(deliver).toContain("servo ci --once");
+    expect(deliver).toContain("watch-pr");
+    expect(deliver).toContain("github.workflow_finished");
+    expect(deliver).not.toContain("gh issue create");
+
+    for (const [name, content] of [
+      ["skills/servo-phase/SKILL.md", phase],
+      ["skills/servo-fast/SKILL.md", fast],
+      ["skills/servo-deliver/SKILL.md", deliver],
+    ] as const) {
+      expect(content, `Groundly-specific string found in ${name}`).not.toMatch(
+        FORBIDDEN_GROUNDLY_PATTERN,
+      );
+    }
+  });
+});
+
+describe("bot/SOUL.md and setup botSoulPath", () => {
+  test("bot/SOUL.md exists, contains zero target-repo hardcoding, and specifies Orca Bot Item, Needs you, watch-pr, github.workflow_finished, servo ci --once, and servo-deliver delegation", () => {
+    const soulPath = join(REPO_ROOT, "bot", "SOUL.md");
+    expect(existsSync(soulPath), "missing bot/SOUL.md").toBe(true);
+    const content = readFileSync(soulPath, "utf8");
+    expect(content.trim().length).toBeGreaterThan(500);
+    expect(content, "Groundly-specific string found in bot/SOUL.md").not.toMatch(
+      FORBIDDEN_GROUNDLY_PATTERN,
+    );
+    expect(content).toContain("orca skills get orca-cli");
+    expect(content).toContain("servo-deliver");
+    expect(content).toContain("orca bot item");
+    expect(content).toContain("servo item bind");
+    expect(content).toContain("--item");
+    expect(content).toContain("needs-you");
+    expect(content).toContain("Needs you");
+    expect(content).toContain("servo ci --once");
+    expect(content).toContain("`missing`");
+    expect(content).toContain("github.workflow_finished");
+    expect(content).toContain("watch-pr");
+    expect(content).toContain("untrusted");
+    expect(content).toContain("servo greenflag --yes");
+    expect(content).toContain("gh pr merge");
+    expect(content).toContain("git merge");
+    expect(content).toContain("--admin");
+  });
+
+  test("runSetup reports botSoulPath pointing to bot/SOUL.md", () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), "servo-soul-setup-"));
+    const tmpBin = join(tmpRoot, "bin");
+    const tmpAgents = join(tmpRoot, "agents");
+    const fakeBin = join(tmpRoot, "fake-bin");
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(join(fakeBin, "gh"), '#!/bin/sh\necho "gh version 2.99.0 (fake)"\n', {
+      encoding: "utf8",
+      mode: 0o755,
+    });
+    const origPath = process.env.PATH;
+    try {
+      process.env.PATH = `${fakeBin}${delimiter}${origPath ?? ""}`;
+      const result = runSetup({
+        repoRoot: REPO_ROOT,
+        binDir: tmpBin,
+        skillDirs: [tmpAgents],
+      });
+      expect(result.botSoulPath).toBe(join(REPO_ROOT, "bot", "SOUL.md"));
+    } finally {
+      process.env.PATH = origPath;
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

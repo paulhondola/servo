@@ -46,6 +46,8 @@ ports_per_worktree = 10
 [hooks]
 pre_plan_check = []
 pre_ready = []
+# Layer 4 deterministic skill hooks (copy from servo's examples/ into .servo/hooks/):
+# pre_ready = ["bun .servo/hooks/ponytail-debt.ts", "bun .servo/hooks/ui-anti-slop.ts"]
 pre_land = ["bun .servo/hooks/schema-clash.ts"]
 
 [skills]
@@ -82,3 +84,11 @@ project_number = 6
 owner = "paulhondola"
 component_label = "component"
 exclusive_labels = ["page"] # at most one active card per label across the repo
+
+# Optional Projects v2 single-select status names (defaults shown below):
+# [github.board.statuses]
+# backlog = "Backlog"
+# ready = "Ready"
+# in_progress = "In progress"
+# in_review = "In review"
+# done = "Done"

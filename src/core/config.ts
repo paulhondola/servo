@@ -75,12 +75,27 @@ export interface ServoSkillsConfig {
   recommended: Readonly<Record<string, readonly string[]>>;
 }
 
+export type BoardOwnerType = "user" | "org";
+
+export type BoardStatusKey = "backlog" | "ready" | "inProgress" | "inReview" | "done";
+
+export interface ServoGithubBoardStatuses {
+  backlog: string;
+  ready: string;
+  inProgress: string;
+  inReview: string;
+  done: string;
+}
+
 export interface ServoGithubBoardConfig {
   enabled: boolean;
   projectNumber: number | null;
   owner: string;
+  ownerType: BoardOwnerType;
   componentLabel: string;
   exclusiveLabels: readonly string[];
+  statusField: string;
+  statuses: ServoGithubBoardStatuses;
 }
 
 export interface ServoGithubConfig {
@@ -198,8 +213,17 @@ export const DEFAULT_CONFIG: Omit<ServoConfig, "name"> = deepFreeze({
       enabled: false,
       projectNumber: null,
       owner: "",
+      ownerType: "user",
       componentLabel: "component",
       exclusiveLabels: [],
+      statusField: "Status",
+      statuses: {
+        backlog: "Backlog",
+        ready: "Ready",
+        inProgress: "In progress",
+        inReview: "In review",
+        done: "Done",
+      },
     },
   },
 });
@@ -397,6 +421,21 @@ function readReviewerPreset(
   requireCondition(
     raw === "core" || raw === "full",
     `Config field "reviewers.preset" must be "core" or "full".`,
+  );
+  return raw;
+}
+
+function readBoardOwnerType(
+  obj: Record<string, unknown>,
+  fallback: BoardOwnerType,
+): BoardOwnerType {
+  const raw = obj.owner_type;
+  if (raw === undefined) {
+    return fallback;
+  }
+  requireCondition(
+    raw === "user" || raw === "org",
+    `Config field "github.board.owner_type" must be "user" or "org".`,
   );
   return raw;
 }
@@ -620,6 +659,7 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
   const rawSkills = readOptionalTable(raw, "skills");
   const rawGithub = readOptionalTable(raw, "github");
   const rawBoard = readOptionalTable(rawGithub, "board", "github");
+  const rawBoardStatuses = readOptionalTable(rawBoard, "statuses", "github.board");
 
   const preset = readReviewerPreset(rawReviewers, base.reviewers.preset);
   const activeCore = preset === "full" ? [...FULL_REVIEWERS] : [...CORE_REVIEWERS];
@@ -788,6 +828,7 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
           "github.board.project_number",
         ),
         owner: readString(rawBoard, "owner", base.github.board.owner, "github.board.owner", true),
+        ownerType: readBoardOwnerType(rawBoard, base.github.board.ownerType),
         componentLabel: readString(
           rawBoard,
           "component_label",
@@ -800,6 +841,44 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
           base.github.board.exclusiveLabels,
           "github.board.exclusive_labels",
         ),
+        statusField: readString(
+          rawBoard,
+          "status_field",
+          base.github.board.statusField,
+          "github.board.status_field",
+        ),
+        statuses: {
+          backlog: readString(
+            rawBoardStatuses,
+            "backlog",
+            base.github.board.statuses.backlog,
+            "github.board.statuses.backlog",
+          ),
+          ready: readString(
+            rawBoardStatuses,
+            "ready",
+            base.github.board.statuses.ready,
+            "github.board.statuses.ready",
+          ),
+          inProgress: readString(
+            rawBoardStatuses,
+            "in_progress",
+            base.github.board.statuses.inProgress,
+            "github.board.statuses.in_progress",
+          ),
+          inReview: readString(
+            rawBoardStatuses,
+            "in_review",
+            base.github.board.statuses.inReview,
+            "github.board.statuses.in_review",
+          ),
+          done: readString(
+            rawBoardStatuses,
+            "done",
+            base.github.board.statuses.done,
+            "github.board.statuses.done",
+          ),
+        },
       },
     },
   };

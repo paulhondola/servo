@@ -85,6 +85,7 @@ export interface Run {
   specBlob?: string;
   plan?: string;
   planBlob?: string;
+  itemId?: string;
   allowedRuleFiles: string[];
   reviewPlan: boolean;
   planReviewed: boolean;
@@ -130,6 +131,7 @@ export interface Status {
   mode: DeliveryMode;
   spec?: string;
   plan?: string;
+  itemId?: string;
   branch: string;
   head: string;
   dirty: boolean;
@@ -448,6 +450,17 @@ export function loadActive(root: string): Run {
   return run;
 }
 
+/** Bind an Orca Bot Item locator to the active delivery run. */
+export function bindItem(root: string, itemId: string): Run {
+  const run = loadActive(root);
+  const trimmed = itemId.trim();
+  requireCondition(
+    trimmed.length > 0 && !/\s/.test(trimmed),
+    `Invalid item ID "${itemId}": must be non-empty with no whitespace.`,
+  );
+  return save(root, { ...run, itemId: trimmed });
+}
+
 /** Append a structured command entry to `<gitDir>/servo-delivery/<slug>.jsonl`. */
 export function remember(
   root: string,
@@ -488,6 +501,74 @@ export function remember(
 export function approvedPlan(root: string, run: Run): Plan {
   requireCondition(Boolean(run.planBlob), "No plan blob has been bound to this run yet.");
   return parsePlan(git(root, "cat-file", "blob", run.planBlob!));
+}
+
+function readHeadersAt(
+  root: string,
+  revision: string,
+  path: string,
+  kind: "spec" | "plan",
+): DocumentHeaders | null {
+  try {
+    const content = git(root, "show", `${revision}:${path}`);
+    return kind === "spec" ? parseSpec(content).headers : parsePlan(content).headers;
+  } catch {
+    return null;
+  }
+}
+
+/** Extract the first `#<number>` from `headers.card` on `run`'s committed spec or plan at `run.head`. */
+export function runCardNumber(root: string, run: Run): number | null {
+  const candidates: { path: string; kind: "spec" | "plan" }[] = [];
+  if (run.mode === "full" && run.spec) {
+    candidates.push({ path: run.spec, kind: "spec" });
+  }
+  if (run.plan) {
+    candidates.push({ path: run.plan, kind: "plan" });
+  }
+  for (const candidate of candidates) {
+    const card = readHeadersAt(root, run.head, candidate.path, candidate.kind)?.card;
+    if (!card) {
+      continue;
+    }
+    const match = /#(\d+)\b/.exec(card);
+    if (!match?.[1]) {
+      continue;
+    }
+    const num = Number.parseInt(match[1], 10);
+    if (Number.isInteger(num) && num >= 1) {
+      return num;
+    }
+  }
+  return null;
+}
+
+/** Collect deduplicated `headers.takesOver` entries from `run`'s committed spec and plan at `run.head`. */
+export function runTakesOver(root: string, run: Run): string[] {
+  const candidates: { path: string; kind: "spec" | "plan" }[] = [];
+  if (run.mode === "full" && run.spec) {
+    candidates.push({ path: run.spec, kind: "spec" });
+  }
+  if (run.plan) {
+    candidates.push({ path: run.plan, kind: "plan" });
+  }
+  const seen = new Set<string>();
+  const entries: string[] = [];
+  for (const candidate of candidates) {
+    const list = readHeadersAt(root, run.head, candidate.path, candidate.kind)?.takesOver ?? [];
+    for (const raw of list) {
+      const cleaned = raw
+        .trim()
+        .replace(/^[-*+]\s+/, "")
+        .trim();
+      if (cleaned.length === 0 || seen.has(cleaned)) {
+        continue;
+      }
+      seen.add(cleaned);
+      entries.push(cleaned);
+    }
+  }
+  return entries;
 }
 
 /** Verify no forbidden delivery files or undeclared protected rule files changed between `base` and `HEAD`. */
@@ -1300,6 +1381,7 @@ export function status(
     mode: run.mode,
     ...(run.spec ? { spec: run.spec } : {}),
     ...(run.plan ? { plan: run.plan } : {}),
+    ...(run.itemId ? { itemId: run.itemId } : {}),
     branch: run.branch,
     head: run.head,
     dirty: !isClean(root),

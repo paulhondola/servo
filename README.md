@@ -5,7 +5,7 @@
   <p>Human-directed planning upfront. Deterministic Bun guardrails and Orca-supervised autonomous delivery downstream.</p>
 
   <p>
-    <img src="https://img.shields.io/badge/status-M1%20implemented-2ea043?style=flat-square" alt="Status: M1 implemented" />
+    <img src="https://img.shields.io/badge/status-M1%E2%80%93M3%20implemented-2ea043?style=flat-square" alt="Status: M1–M3 implemented" />
     <img src="https://img.shields.io/badge/bun-%3E%3D%201.5-f9f1e1?style=flat-square&logo=bun&logoColor=14151a" alt="Bun >= 1.5" />
     <img src="https://img.shields.io/badge/dependencies-zero-1f6feb?style=flat-square" alt="Zero runtime dependencies" />
     <a href="https://orca.dev"><img src="https://img.shields.io/badge/runtime-Orca--native-24272c?style=flat-square" alt="Orca-native" /></a>
@@ -22,7 +22,7 @@
 </div>
 
 > [!NOTE]
-> **Early Preview:** **Milestone 1** (the zero-dependency deterministic core CLI, `.servo/config.toml`, Spec-level Green Flag, `--fast` mode, and zero-network test suite) is implemented and usable today. **Milestones 2–5** (canonical prompts & skill enforcement, the `servo` Orca Bot, parallel `/wave` sprints, and two-tier `/retro` self-improvement) are in active development—see [docs/spec.md](docs/spec.md) for the full architecture specification.
+> **Early Preview:** **Milestones 1–3** (the zero-dependency deterministic core CLI, `.servo/config.toml`, Spec-level Green Flag, `--fast` mode, canonical prompts & 4-layer skill enforcement, `servo prepare`, the `servo` Orca Bot, `watch-pr`, opt-in GitHub Projects v2 board sync, and scrubbed `later` issues) are implemented and usable today. **Milestones 4–5** (parallel `/wave` sprints and two-tier `/retro` self-improvement) are in active development—see [docs/spec.md](docs/spec.md) for the full architecture specification.
 
 ---
 
@@ -203,29 +203,56 @@ bun test
 bun bin/servo.ts setup
 ```
 
+### `servo` Orca Bot Setup
+
+Create a persistent `servo` Orca Bot pointing at the canonical playbook reported in `servo setup` (`botSoulPath`, i.e., `bot/SOUL.md`):
+
+```sh
+# Confirm the canonical playbook path printed by setup
+servo setup
+
+# Propose/create the servo Bot in Orca (follow `orca skills get orca-cli` for exact flags)
+orca bot create --offer --name servo --soul-file "$(pwd)/bot/SOUL.md"
+```
+
+After running a local interactive TTY `servo greenflag <spec>` (or `servo greenflag <plan> --fast`), hand the worktree off to the `servo` Bot. It binds a Bot Item (`servo item bind <id>`), dispatches live watchable workers with `--item <id>`, waits at zero tokens with `servo ci --once` + `watch-pr` / `github.workflow_finished`, and batches `Human-Only` checks and escalations into `Needs you` quick-reply cards.
+
 ### Configuration (`.servo/config.toml`)
 
 Any repository works with **zero configuration** using lean universal defaults (`core` 4 reviewers: `correctness`, `requirements`, `security`, `testing`; universal invariants: `main path`, `data integrity`, `privacy`, `security`).
 
-Add `.servo/config.toml` to customize invariants, reviewer presets (`core` or `full` + repo `extra`), CI `slow_jobs`, protected paths, external skill enforcement, opt-in GitHub Projects v2 board sync, or fail-closed JSON stdin/stdout repo hooks. User-wide defaults live in `~/.local/state/servo/defaults.toml`.
+Add `.servo/config.toml` to customize invariants, reviewer presets (`core` or `full` + repo `extra`), CI `slow_jobs` / `fast_workflow`, protected paths, external skill enforcement, opt-in GitHub Projects v2 board sync (`[github.board]` and `[github.board.statuses]`), or fail-closed JSON stdin/stdout repo hooks. User-wide defaults live in `~/.local/state/servo/defaults.toml`.
 
-See [examples/groundly.config.toml](examples/groundly.config.toml) and [examples/schema-clash.hook.ts](examples/schema-clash.hook.ts) for a complete reference configuration and `pre_land` hook.
+Reference configs and Layer 4 deterministic example hooks live under `examples/`:
+
+- [examples/groundly.config.toml](examples/groundly.config.toml) — full example config with `[github.board.statuses]` and commented Layer 4 `[hooks].pre_ready` entries.
+- [examples/schema-clash.hook.ts](examples/schema-clash.hook.ts) — `pre_land` schema-collision guard.
+- [examples/ponytail-debt.hook.ts](examples/ponytail-debt.hook.ts) — `pre_ready` shortcut rationale, untracked `TODO`/`FIXME`/`HACK`/`XXX`, and unexplained suppression guard.
+- [examples/ui-anti-slop.hook.ts](examples/ui-anti-slop.hook.ts) — `pre_ready` static UI and accessibility guard (`outline: none`, `transition: all`, raw `100vh`, clickable `<div>`/`<span>` without `role=`).
 
 <details>
-<summary><strong>Current M1 CLI Surface</strong> — JSON on stdout, single-sentence refusal on stderr (exit 1)</summary>
+<summary><strong>CLI Surface (M1–M3)</strong> — JSON on stdout, single-sentence refusal on stderr (exit 1)</summary>
 
-| Command                                                                      | Purpose                                                                                                                                                       |
-| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `servo setup [--bin-dir <dir>]`                                              | Install `~/.local/bin/servo` Bun-pinned shim, symlink global skills, and verify local tools                                                                   |
-| `servo init <kind>/<phase> [--home <dir>] [--fast]`                          | Create or reopen a phase worktree from `origin/<default_branch>`                                                                                              |
-| `servo workspace register\|current\|list\|rename\|remove`                    | Register an Orca-created worktree or inspect/rename/remove phase workspaces                                                                                   |
-| `servo claim acquire\|recover\|release`                                      | Manage per-worktree single-writer SQLite claims (`SERVO_CLAIM`)                                                                                               |
-| `servo greenflag <spec-or-plan> [--fast] [--review-plan] [--chat]`           | Stamp tamper-proof approval in `approvals.sqlite` (TTY required for `autoMerge: true`)                                                                        |
-| `servo plan check <plan> \| bind <plan> <checked-sha>`                       | Validate plan structure/hooks and bind checked `planBlob` against pinned `specBlob`                                                                           |
-| `servo start [<spec-or-plan>] [--accept]`                                    | Start or resume delivery in `full` (autonomous planning) or `fast` mode                                                                                       |
-| `servo status`                                                               | Compute deterministic `next.step` (`plan`, `check-plan`, `review-plan`, `task`, `publish`, `ci`, `review`, `ready`, `land`, `resolve`, `held`, `ask`, `done`) |
-| `servo task <n> \| fix \| note <text> \| round <plan\|ci\|review> [--extra]` | Gate commits, track spec differences, and enforce bounded retry budgets                                                                                       |
-| `servo ci [--wait] \| review <report.json> \| ready \| update \| land`       | Run short-job CI overlap, validate preset review coverage & waivers, prove `ownMerge`, run hooks, and merge or hold                                           |
+| Command                                                                                         | Purpose                                                                                                                                                       |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `servo setup [--bin-dir <dir>]`                                                                 | Install `~/.local/bin/servo` Bun-pinned shim, symlink global skills, report `botSoulPath`, and verify local tools                                             |
+| `servo init <kind>/<phase> [--home <dir>] [--fast]`                                             | Create or reopen a phase worktree from `origin/<default_branch>`                                                                                              |
+| `servo workspace register\|current\|list\|rename\|remove`                                       | Register an Orca-created worktree or inspect/rename/remove phase workspaces                                                                                   |
+| `servo claim acquire\|recover\|release`                                                         | Manage per-worktree single-writer SQLite claims (`SERVO_CLAIM`)                                                                                               |
+| `servo greenflag <spec-or-plan> [--fast] [--review-plan] [--chat]`                              | Stamp tamper-proof approval in `approvals.sqlite` (TTY required for `autoMerge: true`)                                                                        |
+| `servo plan check <plan> \| bind <plan> <checked-sha>`                                          | Validate plan structure/hooks and bind checked `planBlob` against pinned `specBlob`                                                                           |
+| `servo start [<spec-or-plan>] [--accept]`                                                       | Start or resume delivery in `full` (autonomous planning) or `fast` mode                                                                                       |
+| `servo status`                                                                                  | Compute deterministic `next.step` (`plan`, `check-plan`, `review-plan`, `task`, `publish`, `ci`, `review`, `ready`, `land`, `resolve`, `held`, `ask`, `done`) |
+| `servo context [--area <keyword>]... [--no-github]`                                             | Hydrate repo rules, open `later`/bug issues (tagged `untrusted: true`), global `watch.jsonl`, and repo retro `Watch` items                                    |
+| `servo item bind <id>`                                                                          | Persist the active Orca Bot Item ID on `run.json` (requires `SERVO_CLAIM`, surfaced on `servo status`)                                                        |
+| `servo board check <card> [--key <card-key>]`                                                   | Fail-closed pre-flight gate on card status, open `blockedBy`, exclusive labels, and multi-card shared specs                                                   |
+| `servo board sync <card> [--status <backlog\|ready\|in_progress\|in_review\|done>] [--unblock]` | Fail-soft GitHub Projects v2 column update and downstream `blockedBy` unblock                                                                                 |
+| `servo board link-spec <component> <spec-path>`                                                 | Idempotently link a merged shared spec onto a Component issue and unblock eligible child cards                                                                |
+| `servo issue create <later\|bug\|enhancement> [--title ...] [--item ...] [--component <n>]`     | Create or deduplicate scrubbed public-repo issues (appending missing items to `<slug>: later` and parenting to Component)                                     |
+| `servo issue takeover`                                                                          | Tick matching `**Takes over:**` checklist items on referenced GitHub issues                                                                                   |
+| `servo prepare [step] [--agent <spec>]`                                                         | Render deterministic provider-neutral `--spec-file` manifests for Orca workers                                                                                |
+| `servo task <n> \| fix \| note <text> \| round <plan\|ci\|review> [--extra]`                    | Gate commits, track spec differences, and enforce bounded retry budgets                                                                                       |
+| `servo ci [--wait \| --once] \| review <report.json> \| ready \| update \| land`                | Poll or snapshot CI (`--once` exits `0` on `pending` for `watch-pr`), validate review coverage, prove `ownMerge`, sync board/takeover, and merge or hold      |
 
 </details>
 
@@ -238,7 +265,7 @@ Full design details live in [docs/spec.md](docs/spec.md).
 | Milestone | Scope                                                                                                                                                                                                                                     | Status          |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
 | **M1**    | Generalized Core CLI on Bun, `.servo/config.toml`, Spec-level Green Flag, `--fast`, `servo setup` ([plan](docs/plans/2026-12-28-milestone-1-core-cli.md))                                                                                 | **Implemented** |
-| **M2**    | Canonical `prompts/`, `src/core/skills.ts` (4-layer skill enforcement), `servo prepare`, global Orca skills ([design](docs/specs/2026-12-28-milestone-2-design.md) · [plan](docs/plans/2026-12-28-milestone-2-prompts-skills-prepare.md)) | Planned         |
-| **M3**    | `servo` Orca Bot (`bot/SOUL.md`), `watch-pr`, opt-in GitHub Projects v2 board & scrubbed `later` issues                                                                                                                                   | Planned         |
+| **M2**    | Canonical `prompts/`, `src/core/skills.ts` (4-layer skill enforcement), `servo prepare`, global Orca skills ([design](docs/specs/2026-12-28-milestone-2-design.md) · [plan](docs/plans/2026-12-28-milestone-2-prompts-skills-prepare.md)) | **Implemented** |
+| **M3**    | `servo` Orca Bot (`bot/SOUL.md`), `watch-pr`, opt-in GitHub Projects v2 board & scrubbed `later` issues                                                                                                                                   | **Implemented** |
 | **M4**    | Orca-native `/wave`, `resources.sqlite` local Mac leases, automatic Claude → Antigravity quota failover                                                                                                                                   | Planned         |
 | **M5**    | Two-tier `/retro`, `telemetry.sqlite` + `servo stats`, transcript skill-attestation audit                                                                                                                                                 | Planned         |

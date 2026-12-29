@@ -1,27 +1,40 @@
 import { unguarded, type WriteGuard } from "../core/claim.ts";
-import { loadBaseConfig } from "../core/config.ts";
+import { loadBaseConfig, loadConfig } from "../core/config.ts";
 import {
   checkFiles,
   knownBlockers,
+  load,
   loadActive,
   openBlockers,
   openDifferences,
   pendingTask,
+  runCardNumber,
   save,
   type Finding,
   type Landing,
   type Run,
 } from "../core/run.ts";
-import { gh, git, head, isAncestor, isClean, requireCondition } from "./git.ts";
+import { scrubPublicText } from "../core/scrub.ts";
+import { phaseWorkspace, workspaceRoots } from "../core/workspace.ts";
+import { addSubIssue, boardSync, resolveParentComponentNumber, resolveRepoSlug } from "./board.ts";
+import { gh, ghWithInput, git, head, isAncestor, isClean, requireCondition } from "./git.ts";
 import { runHooks } from "./hooks.ts";
 
 const PR_FIELDS = "number,url,state,isDraft,isCrossRepository,baseRefName,headRefOid,mergeable";
-const RUN_LIST_FIELDS = "databaseId,headSha,status,conclusion,attempt";
+const RUN_LIST_FIELDS = "databaseId,headSha,status,conclusion,attempt,url";
 const POLL_MS = 10_000;
 const MISSING_WAITS = 6;
 const PENDING_WAITS = 120;
 const PASSING_CONCLUSIONS = new Set(["success", "skipped", "neutral"]);
 const PR_NOT_FOUND_PATTERN = /not found|could not resolve|no pull requests/i;
+const PR_URL_PATTERN = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#]|$)/i;
+const ISSUE_URL_NUMBER_PATTERN = /\/issues\/(\d+)\b/;
+const FENCE_LINE_PATTERN = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
+const CHECKLIST_LINE_PATTERN = /^[ \t]*[-*+][ \t]+\[[ xX]\][ \t]+(.+)$/;
+const UNCHECKED_LINE_PATTERN = /^([ \t]*[-*+][ \t]+\[) (\][ \t]+)(.+)$/;
+const TAKES_OVER_SHORT_PATTERN = /^#(\d+)\s*(?:[:—–-]\s*(.+))$/;
+const TAKES_OVER_URL_PATTERN =
+  /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/issues\/(\d+)\s*(?:[:—–-]\s*(.+))$/;
 
 export interface PullRequest {
   number: number;
@@ -46,6 +59,7 @@ export interface WorkflowRun {
   status: string;
   conclusion: string | null;
   attempt: number;
+  url?: string;
   jobs?: WorkflowJob[];
 }
 
@@ -56,6 +70,42 @@ export interface CiOutcome {
   job?: string;
   blockers?: Finding[];
   since?: string;
+  prRef?: string;
+  runUrl?: string;
+  fastRunUrl?: string;
+  fastStatus?: string;
+}
+
+export type IssueKind = "later" | "bug" | "enhancement";
+
+export interface IssueCreateOptions {
+  kind: IssueKind;
+  title?: string;
+  body?: string;
+  items?: readonly string[];
+  slug?: string;
+  component?: number;
+  dryRun?: boolean;
+}
+
+export interface IssueCreateResult {
+  kind: IssueKind;
+  title: string;
+  label: string;
+  created: boolean;
+  updated: boolean;
+  duplicate: boolean;
+  dryRun: boolean;
+  number: number | null;
+  url: string | null;
+  addedItems: string[];
+  componentLinked?: boolean;
+  warnings: string[];
+}
+
+export interface TakeoverResult {
+  updated: { number: number; url: string; ticked: string[] }[];
+  warnings: string[];
 }
 
 export interface ReadyResult {
@@ -176,6 +226,12 @@ function parseWorkflowRun(value: unknown): WorkflowRun {
     typeof attempt === "number" && Number.isInteger(attempt) && attempt > 0,
     "GitHub returned a workflow run with an invalid attempt.",
   );
+  requireCondition(
+    record.url === undefined || record.url === null || typeof record.url === "string",
+    "GitHub returned a workflow run with an invalid url.",
+  );
+  const url =
+    typeof record.url === "string" && record.url.trim().length > 0 ? record.url.trim() : undefined;
   let jobs: WorkflowJob[] | undefined;
   if (record.jobs !== undefined) {
     requireCondition(Array.isArray(record.jobs), "GitHub returned invalid workflow jobs.");
@@ -187,8 +243,30 @@ function parseWorkflowRun(value: unknown): WorkflowRun {
     status: record.status,
     conclusion: typeof record.conclusion === "string" ? record.conclusion : null,
     attempt,
+    ...(url !== undefined ? { url } : {}),
     ...(jobs !== undefined ? { jobs } : {}),
   };
+}
+
+function prRefFromUrl(url: string): string | undefined {
+  const match = PR_URL_PATTERN.exec(url.trim());
+  if (!match?.[1] || !match[2] || !match[3]) {
+    return undefined;
+  }
+  return `${match[1]}/${match[2]}#${match[3]}`;
+}
+
+function isPassingWorkflowRun(run: WorkflowRun): boolean {
+  return (
+    run.status === "completed" && run.conclusion !== null && PASSING_CONCLUSIONS.has(run.conclusion)
+  );
+}
+
+function isFailedWorkflowRun(run: WorkflowRun): boolean {
+  return (
+    run.status === "completed" &&
+    (run.conclusion === null || !PASSING_CONCLUSIONS.has(run.conclusion))
+  );
 }
 
 function isFailedJob(job: WorkflowJob): boolean {
@@ -407,7 +485,7 @@ export function ciRun(root: string, revision: string, workflow: string): Workflo
   return runs[0]!;
 }
 
-/** Poll the configured CI workflow for the current delivery commit, returning early review/failure signals or recording completion. */
+/** Poll the configured CI workflow (or inspect a single zero-wait snapshot when `once` is true) for the current delivery commit. */
 export async function ci(
   root: string,
   options?: {
@@ -415,8 +493,11 @@ export async function ci(
     write?: WriteGuard;
     bind?: WriteGuard;
     whole?: boolean;
+    once?: boolean;
   },
 ): Promise<CiOutcome> {
+  requireCondition(!(options?.once && options?.whole), "Cannot combine --once and --wait.");
+
   const run = loadActive(root);
   const config = loadBaseConfig(root, run.base, run.allowedRuleFiles);
   assertPlanBoundAndReviewed(run);
@@ -440,6 +521,116 @@ export async function ci(
         save(root, { ...latest, pr: { url: pr.url, number: pr.number } });
       }
     });
+  }
+
+  if (options?.once) {
+    const prRef = prRefFromUrl(pr.url);
+    if (pr.mergeable === "CONFLICTING") {
+      return {
+        result: "conflicted",
+        runId: 0,
+        attempt: 0,
+        ...(prRef !== undefined ? { prRef } : {}),
+      };
+    }
+
+    const primary = ciRun(root, revision, config.ci.workflow);
+    const fastWorkflow = config.ci.fastWorkflow.trim();
+    const fastRun =
+      primary?.status === "completed" || fastWorkflow.length === 0
+        ? null
+        : ciRun(root, revision, fastWorkflow);
+    const meta = {
+      ...(prRef !== undefined ? { prRef } : {}),
+      ...(primary?.url !== undefined ? { runUrl: primary.url } : {}),
+      ...(fastRun?.url !== undefined ? { fastRunUrl: fastRun.url } : {}),
+      ...(fastRun !== null ? { fastStatus: fastRun.status } : {}),
+    };
+
+    if (primary?.status === "completed") {
+      const result: "passed" | "failed" = primary.conclusion === "success" ? "passed" : "failed";
+      const saved = writeGuard(() => {
+        const latest = loadActive(root);
+        requireCondition(
+          latest.head === revision,
+          "The delivery HEAD changed while waiting for CI.",
+        );
+        return save(root, {
+          ...latest,
+          pr: latest.pr ?? { url: pr.url, number: pr.number },
+          ci: { head: revision, result, runId: primary.databaseId, attempt: primary.attempt },
+        });
+      });
+      const blockers = result === "failed" ? knownBlockers(saved) : [];
+      return {
+        result,
+        runId: primary.databaseId,
+        attempt: primary.attempt,
+        ...meta,
+        ...(blockers.length > 0 ? { blockers } : {}),
+      };
+    }
+
+    if (fastRun !== null && isFailedWorkflowRun(fastRun)) {
+      const blockers = knownBlockers(run);
+      return {
+        result: "failing",
+        runId: fastRun.databaseId,
+        attempt: fastRun.attempt,
+        job: fastWorkflow,
+        ...meta,
+        ...(blockers.length > 0 ? { blockers } : {}),
+      };
+    }
+
+    if (
+      fastRun !== null &&
+      isPassingWorkflowRun(fastRun) &&
+      run.review?.head !== revision &&
+      !run.landing
+    ) {
+      return {
+        result: "review",
+        runId: primary?.databaseId ?? fastRun.databaseId,
+        attempt: primary?.attempt ?? fastRun.attempt,
+        ...meta,
+        ...(run.review?.head ? { since: run.review.head } : {}),
+      };
+    }
+
+    if (!primary && !fastRun) {
+      return {
+        result: "missing",
+        runId: 0,
+        attempt: 0,
+        ...(prRef !== undefined ? { prRef } : {}),
+      };
+    }
+
+    if (primary) {
+      const jobs = primary.jobs ?? workflowJobs(root, primary.databaseId);
+      const latest = loadActive(root);
+      requireCondition(latest.head === revision, "The delivery HEAD changed while checking CI.");
+      const early = checkEarly(
+        latest,
+        revision,
+        primary,
+        jobs,
+        config.ci.slowJobs,
+        fastWorkflow.length === 0 && config.ci.earlyReviewOnShortJobs,
+        false,
+      );
+      if (early) {
+        return { ...early, ...meta };
+      }
+    }
+
+    return {
+      result: "pending",
+      runId: primary?.databaseId ?? 0,
+      attempt: primary?.attempt ?? 0,
+      ...meta,
+    };
   }
 
   let missingWaits = 0;
@@ -651,5 +842,561 @@ export async function ready(
     return nextLanding;
   });
 
+  if (config.github.board.enabled) {
+    const latest = load(root) ?? run;
+    const card = runCardNumber(root, latest);
+    if (card !== null) {
+      try {
+        const sync = boardSync(root, card, "inReview", { config });
+        warnings.push(...sync.warnings);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        warnings.push(`Board sync warning: ${message}`);
+      }
+    }
+  }
+
   return { pr: after, landing, warnings };
+}
+
+interface ListedIssue {
+  number: number;
+  title: string;
+  url: string;
+  body?: string;
+}
+
+interface ViewedIssue {
+  number: number;
+  state: string;
+  body: string;
+  url: string;
+}
+
+interface FenceState {
+  marker: "`" | "~";
+  length: number;
+}
+
+function stepFence(
+  line: string,
+  current: FenceState | null,
+): { next: FenceState | null; skip: boolean } {
+  const match = FENCE_LINE_PATTERN.exec(line);
+  if (match) {
+    const fence = match[1] ?? "";
+    const rest = match[2] ?? "";
+    const marker = fence[0] as "`" | "~";
+    if (current !== null) {
+      if (marker === current.marker && fence.length >= current.length && /^[ \t]*$/.test(rest)) {
+        return { next: null, skip: true };
+      }
+      return { next: current, skip: true };
+    }
+    if (!(marker === "`" && rest.includes("`"))) {
+      return { next: { marker, length: fence.length }, skip: true };
+    }
+  }
+  return { next: current, skip: current !== null };
+}
+
+function normalizeInlineText(text: string): string {
+  return text.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function extractChecklistSet(body: string): Set<string> {
+  const seen = new Set<string>();
+  let fence: FenceState | null = null;
+  for (const line of body.split(/\r?\n/)) {
+    const state = stepFence(line, fence);
+    fence = state.next;
+    if (state.skip) {
+      continue;
+    }
+    const match = CHECKLIST_LINE_PATTERN.exec(line);
+    if (match?.[1]) {
+      seen.add(normalizeInlineText(match[1]));
+    }
+  }
+  return seen;
+}
+
+function parseIssueList(raw: string): ListedIssue[] {
+  const parsed = parseJson(raw || "[]", "GitHub returned invalid JSON for issue list.");
+  requireCondition(Array.isArray(parsed), "GitHub returned an invalid issue list.");
+  return parsed.map((entry) => {
+    const record = asRecord(entry, "GitHub returned an invalid issue record.");
+    requireCondition(
+      typeof record.number === "number" && Number.isInteger(record.number) && record.number > 0,
+      "GitHub returned an issue with an invalid number.",
+    );
+    requireCondition(
+      typeof record.title === "string",
+      "GitHub returned an issue with an invalid title.",
+    );
+    requireCondition(
+      typeof record.url === "string",
+      "GitHub returned an issue with an invalid url.",
+    );
+    return {
+      number: record.number,
+      title: record.title,
+      url: record.url,
+      ...(typeof record.body === "string" ? { body: record.body } : {}),
+    };
+  });
+}
+
+function parseCreatedIssue(output: string): { number: number | null; url: string | null } {
+  const lines = output
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const url = lines.find((line) => ISSUE_URL_NUMBER_PATTERN.test(line)) ?? lines[0] ?? null;
+  const match = url ? ISSUE_URL_NUMBER_PATTERN.exec(url) : null;
+  const num = match?.[1] ? Number.parseInt(match[1], 10) : null;
+  return { number: num !== null && Number.isInteger(num) && num >= 1 ? num : null, url };
+}
+
+function dedupeItems(items: readonly string[], existing?: ReadonlySet<string>): string[] {
+  const seen = new Set(existing);
+  const result: string[] = [];
+  for (const item of items) {
+    const key = normalizeInlineText(item);
+    if (key.length === 0 || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    result.push(item);
+  }
+  return result;
+}
+
+/**
+ * Create (or deduplicate/append for `later`) a GitHub issue after fail-closed public-repo
+ * scrubbing and repo-root path relativization.
+ */
+export function issueCreate(root: string, options: IssueCreateOptions): IssueCreateResult {
+  const { kind } = options;
+  requireCondition(
+    kind === "later" || kind === "bug" || kind === "enhancement",
+    `Invalid issue kind "${String(kind)}"; expected "later", "bug", or "enhancement".`,
+  );
+  if (options.component !== undefined) {
+    requireCondition(
+      Number.isInteger(options.component) && options.component >= 1,
+      `Component issue number must be a positive integer, got ${String(options.component)}.`,
+    );
+  }
+
+  const current = load(root);
+  const activeRun = current && !current.done ? current : null;
+  const config = activeRun
+    ? loadBaseConfig(root, activeRun.base, activeRun.allowedRuleFiles)
+    : loadConfig(root);
+
+  const label =
+    kind === "later"
+      ? config.github.laterLabel
+      : kind === "bug"
+        ? config.github.bugLabel
+        : config.github.upgradeLabel;
+
+  let rawTitle: string;
+  if (kind === "later") {
+    const explicit = options.title?.trim();
+    if (explicit) {
+      rawTitle = explicit;
+    } else {
+      const slug = options.slug?.trim() || phaseWorkspace(root)?.phase || "";
+      requireCondition(
+        slug.length > 0,
+        "Specify --slug or run inside a registered phase workspace for a later issue.",
+      );
+      rawTitle = `${slug}: later`;
+    }
+  } else {
+    rawTitle = options.title?.trim() ?? "";
+    requireCondition(rawTitle.length > 0, "Specify --title for bug and enhancement issues.");
+  }
+
+  const rawBody = options.body ?? "";
+  const rawItems = (options.items ?? []).map((item) => item.trim()).filter(Boolean);
+  const dryRun = Boolean(options.dryRun);
+
+  // Scrub title, body, and every checklist item before invoking gh.
+  const scrubOptions = {
+    root,
+    publicRepo: config.github.publicRepo,
+    extraRoots: workspaceRoots(root),
+  };
+  const title = scrubPublicText(rawTitle, scrubOptions).text;
+  const body = rawBody.length > 0 ? scrubPublicText(rawBody, scrubOptions).text : "";
+  const items = rawItems.map((item) => scrubPublicText(item, scrubOptions).text);
+
+  const warnings: string[] = [];
+
+  if (kind === "later") {
+    const existing = parseIssueList(
+      gh(
+        root,
+        "issue",
+        "list",
+        "--state",
+        "open",
+        "--label",
+        label,
+        "--limit",
+        "100",
+        "--json",
+        "number,title,url,body",
+      ),
+    );
+    const match = existing.find((issue) => issue.title.trim() === title.trim());
+    if (match) {
+      const addedItems = dedupeItems(items, extractChecklistSet(match.body ?? ""));
+      if (!dryRun && addedItems.length > 0) {
+        const checklist = addedItems.map((item) => `- [ ] ${item}`).join("\n");
+        const trimmedEnd = (match.body ?? "").trimEnd();
+        const nextBody = trimmedEnd.length > 0 ? `${trimmedEnd}\n${checklist}` : checklist;
+        ghWithInput(root, nextBody, "issue", "edit", String(match.number), "--body-file", "-");
+      }
+      return {
+        kind,
+        title,
+        label,
+        created: false,
+        updated: !dryRun && addedItems.length > 0,
+        duplicate: addedItems.length === 0,
+        dryRun,
+        number: match.number,
+        url: match.url,
+        addedItems,
+        warnings,
+      };
+    }
+
+    const addedItems = dedupeItems(items);
+    if (dryRun) {
+      return {
+        kind,
+        title,
+        label,
+        created: false,
+        updated: false,
+        duplicate: false,
+        dryRun: true,
+        number: null,
+        url: null,
+        addedItems,
+        warnings,
+      };
+    }
+
+    const checklist = addedItems.map((item) => `- [ ] ${item}`).join("\n");
+    const newBody = [body.trimEnd(), checklist].filter((part) => part.length > 0).join("\n\n");
+    const created = parseCreatedIssue(
+      ghWithInput(
+        root,
+        newBody,
+        "issue",
+        "create",
+        "--title",
+        title,
+        "--label",
+        label,
+        "--body-file",
+        "-",
+      ),
+    );
+
+    let componentLinked: boolean | undefined;
+    let componentNumber = options.component;
+    if (componentNumber === undefined && config.github.board.enabled && activeRun) {
+      const cardNumber = runCardNumber(root, activeRun);
+      if (cardNumber !== null) {
+        componentNumber = resolveParentComponentNumber(root, cardNumber, config) ?? undefined;
+      }
+    }
+    if (componentNumber !== undefined && created.number !== null) {
+      const linked = addSubIssue(root, componentNumber, created.number);
+      componentLinked = linked.ok;
+      if (linked.warning) {
+        warnings.push(linked.warning);
+      }
+    }
+
+    return {
+      kind,
+      title,
+      label,
+      created: true,
+      updated: false,
+      duplicate: false,
+      dryRun: false,
+      number: created.number,
+      url: created.url,
+      addedItems,
+      ...(componentLinked !== undefined ? { componentLinked } : {}),
+      warnings,
+    };
+  }
+
+  const existing = parseIssueList(
+    gh(
+      root,
+      "issue",
+      "list",
+      "--state",
+      "open",
+      "--label",
+      label,
+      "--limit",
+      "100",
+      "--json",
+      "number,title,url",
+    ),
+  );
+  const normalizedTitle = normalizeInlineText(title);
+  const match = existing.find((issue) => normalizeInlineText(issue.title) === normalizedTitle);
+  if (match) {
+    return {
+      kind,
+      title,
+      label,
+      created: false,
+      updated: false,
+      duplicate: true,
+      dryRun,
+      number: match.number,
+      url: match.url,
+      addedItems: [],
+      warnings,
+    };
+  }
+
+  if (dryRun) {
+    return {
+      kind,
+      title,
+      label,
+      created: false,
+      updated: false,
+      duplicate: false,
+      dryRun: true,
+      number: null,
+      url: null,
+      addedItems: [],
+      warnings,
+    };
+  }
+
+  const checklist = dedupeItems(items)
+    .map((item) => `- [ ] ${item}`)
+    .join("\n");
+  const newBody = [body.trimEnd(), checklist].filter((part) => part.length > 0).join("\n\n");
+  const created = parseCreatedIssue(
+    ghWithInput(
+      root,
+      newBody,
+      "issue",
+      "create",
+      "--title",
+      title,
+      "--label",
+      label,
+      "--body-file",
+      "-",
+    ),
+  );
+  return {
+    kind,
+    title,
+    label,
+    created: true,
+    updated: false,
+    duplicate: false,
+    dryRun: false,
+    number: created.number,
+    url: created.url,
+    addedItems: [],
+    warnings,
+  };
+}
+
+interface ParsedTakesOverEntry {
+  owner?: string;
+  repo?: string;
+  number: number;
+  target: string;
+}
+
+function parseTakesOverEntry(entry: string): ParsedTakesOverEntry | null {
+  const trimmed = entry
+    .trim()
+    .replace(/^[-*+]\s+/, "")
+    .trim();
+  const shortMatch = TAKES_OVER_SHORT_PATTERN.exec(trimmed);
+  if (shortMatch?.[1] && shortMatch[2]) {
+    const num = Number.parseInt(shortMatch[1], 10);
+    const target = shortMatch[2].trim();
+    if (!Number.isInteger(num) || num < 1 || target.length === 0) {
+      return null;
+    }
+    return { number: num, target };
+  }
+  const urlMatch = TAKES_OVER_URL_PATTERN.exec(trimmed);
+  if (urlMatch?.[1] && urlMatch[2] && urlMatch[3] && urlMatch[4]) {
+    const num = Number.parseInt(urlMatch[3], 10);
+    const target = urlMatch[4].trim();
+    if (!Number.isInteger(num) || num < 1 || target.length === 0) {
+      return null;
+    }
+    return { owner: urlMatch[1], repo: urlMatch[2], number: num, target };
+  }
+  return null;
+}
+
+function parseViewedIssue(raw: string): ViewedIssue {
+  const record = asRecord(
+    parseJson(raw, "GitHub returned invalid JSON for issue details."),
+    "GitHub returned an invalid issue record.",
+  );
+  requireCondition(
+    typeof record.number === "number" && Number.isInteger(record.number) && record.number > 0,
+    "GitHub returned an issue with an invalid number.",
+  );
+  requireCondition(typeof record.url === "string", "GitHub returned an issue with an invalid url.");
+  return {
+    number: record.number,
+    state: typeof record.state === "string" ? record.state : "",
+    body: typeof record.body === "string" ? record.body : "",
+    url: record.url,
+  };
+}
+
+/**
+ * Tick matching unchecked checklist lines for `**Takes over:**` entries. Never throws;
+ * missing items and GitHub API failures are returned in `warnings`.
+ */
+export function tickTakesOver(root: string, entries: readonly string[]): TakeoverResult {
+  const updated: { number: number; url: string; ticked: string[] }[] = [];
+  const warnings: string[] = [];
+  const grouped = new Map<number, string[]>();
+  const parsedEntries: ParsedTakesOverEntry[] = [];
+
+  for (const entry of entries) {
+    const parsed = parseTakesOverEntry(entry);
+    if (!parsed) {
+      warnings.push(`Skipped takes-over entry without item text: "${entry.trim()}".`);
+      continue;
+    }
+    parsedEntries.push(parsed);
+  }
+
+  let currentSlug: { owner: string; name: string } | null = null;
+  const hasUrlEntry = parsedEntries.some(
+    (entry) => entry.owner !== undefined && entry.repo !== undefined,
+  );
+  if (hasUrlEntry) {
+    try {
+      const slug = resolveRepoSlug(root);
+      currentSlug = {
+        owner: slug.owner.trim().toLowerCase(),
+        name: slug.name.trim().toLowerCase(),
+      };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      warnings.push(
+        `Could not resolve current repository slug for takes-over URL entries: ${message}`,
+      );
+    }
+  }
+
+  for (const parsed of parsedEntries) {
+    if (parsed.owner !== undefined && parsed.repo !== undefined) {
+      if (currentSlug === null) {
+        warnings.push(
+          `Skipped takes-over URL entry "${parsed.owner}/${parsed.repo}#${parsed.number}" because current repository slug is unavailable.`,
+        );
+        continue;
+      }
+      if (
+        parsed.owner.toLowerCase() !== currentSlug.owner ||
+        parsed.repo.toLowerCase() !== currentSlug.name
+      ) {
+        warnings.push(
+          `Skipped cross-repo takes-over entry "${parsed.owner}/${parsed.repo}#${parsed.number}" (current repository is "${currentSlug.owner}/${currentSlug.name}").`,
+        );
+        continue;
+      }
+    }
+    const list = grouped.get(parsed.number) ?? [];
+    list.push(parsed.target);
+    grouped.set(parsed.number, list);
+  }
+
+  for (const [issueNumber, targets] of grouped) {
+    try {
+      const issue = parseViewedIssue(
+        gh(root, "issue", "view", String(issueNumber), "--json", "number,state,body,url"),
+      );
+      const newline = issue.body.includes("\r\n") ? "\r\n" : "\n";
+      const lines = issue.body.split(/\r?\n/);
+      const matchedIndexes = new Set<number>();
+      let fence: FenceState | null = null;
+      let changed = false;
+
+      const nextLines = lines.map((line) => {
+        const state = stepFence(line, fence);
+        fence = state.next;
+        if (state.skip) {
+          return line;
+        }
+        const match = UNCHECKED_LINE_PATTERN.exec(line);
+        if (!match?.[1] || !match[2] || !match[3]) {
+          return line;
+        }
+        const normalizedLine = normalizeInlineText(match[3]);
+        let hit = false;
+        for (let i = 0; i < targets.length; i += 1) {
+          if (matchedIndexes.has(i)) {
+            continue;
+          }
+          const needle = normalizeInlineText(targets[i]!);
+          if (needle.length > 0 && normalizedLine.includes(needle)) {
+            matchedIndexes.add(i);
+            hit = true;
+          }
+        }
+        if (!hit) {
+          return line;
+        }
+        changed = true;
+        return `${match[1]}x${match[2]}${match[3]}`;
+      });
+
+      const ticked: string[] = [];
+      for (let i = 0; i < targets.length; i += 1) {
+        if (matchedIndexes.has(i)) {
+          ticked.push(targets[i]!);
+        } else {
+          warnings.push(
+            `Could not find unchecked takes-over item "${targets[i]}" on issue #${issueNumber}.`,
+          );
+        }
+      }
+
+      if (changed) {
+        const nextBody = nextLines.join(newline);
+        ghWithInput(root, nextBody, "issue", "edit", String(issueNumber), "--body-file", "-");
+        updated.push({ number: issueNumber, url: issue.url, ticked });
+      }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      warnings.push(`Takes-over warning for issue #${issueNumber}: ${message}`);
+    }
+  }
+
+  return { updated, warnings };
 }

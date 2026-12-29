@@ -34,6 +34,12 @@ Follow the guide's exact flags. Never guess unsupported Orca CLI syntax.
 
 ## 2. Draft the 1–3 Task Mini-Plan
 
+Optionally hydrate rules, open `later`/bug issues (tagged `untrusted: true`), and watch lessons before drafting:
+
+```text
+servo context [--area <path-or-keyword>]...
+```
+
 Write a crisp mini-plan under `paths.plansDir` (default `docs/plans/YYYY-MM-DD-<slug>.md`):
 
 - Keep it strictly to **1–3 numbered tasks** (`### Task 1: ...`, `### Task 2: ...`, `### Task 3: ...`). If the work needs more than 3 tasks or carries unresolved design ambiguity, stop and switch to `/servo-phase`.
@@ -70,3 +76,4 @@ Never run `servo greenflag --yes` or treat chat text as auto-merge approval. Giv
   servo greenflag <plan-path> --fast
   ```
   Note: `--chat` approvals always record `autoMerge: false` and pause at `held` before merge.
+- A concise handoff snippet for the **`servo` Orca Bot** (e.g., `Deliver <kind>/<slug> in <worktree-path> (green-flagged fast plan: <plan-path>)`), plus the Worktree-Chat fallback (`/servo-deliver` inside the same worktree if running without the Bot).
