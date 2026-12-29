@@ -20,10 +20,15 @@ function formatCommandError(command: string, args: readonly string[], detail: st
   return new Error(`Command "${command} ${args.join(" ")}" failed${suffix}.`);
 }
 
-function runSubprocess(command: string, root: string, args: readonly string[]): ExecOutcome {
+function runSubprocess(
+  command: string,
+  root: string,
+  args: readonly string[],
+  input?: string,
+): ExecOutcome {
   const result = Bun.spawnSync([command, ...args], {
     cwd: root,
-    stdin: "ignore",
+    stdin: input !== undefined ? Buffer.from(input, "utf8") : "ignore",
     stdout: "pipe",
     stderr: "pipe",
     timeout: TIMEOUT_MS,
@@ -55,6 +60,15 @@ export function git(root: string, ...args: string[]): string {
 /** Run a gh CLI command in `root` and return trimmed trailing-newline stdout. */
 export function gh(root: string, ...args: string[]): string {
   const outcome = runSubprocess("gh", root, args);
+  if (outcome.status !== 0) {
+    throw formatCommandError("gh", args, outcome.stderr || outcome.stdout);
+  }
+  return outcome.stdout.trimEnd();
+}
+
+/** Run a gh CLI command in `root` with UTF-8 `input` piped to stdin and return trimmed stdout. */
+export function ghWithInput(root: string, input: string, ...args: string[]): string {
+  const outcome = runSubprocess("gh", root, args, input);
   if (outcome.status !== 0) {
     throw formatCommandError("gh", args, outcome.stderr || outcome.stdout);
   }

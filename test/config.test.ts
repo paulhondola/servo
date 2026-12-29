@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
 import {
   branch,
   fetchMain,
+  ghWithInput,
   git,
   head,
   isAncestor,
@@ -370,6 +371,57 @@ prompts_dir = ".servo/custom-reviewers"
     expect(cfg.paths.protectedRules).toContain(".servo/skills");
     expect(cfg.paths.protectedRules).toContain(".servo/custom-reviewers");
   });
+
+  test("parses optional github.board owner_type, status_field, and statuses with Groundly defaults", () => {
+    const defaultRepo = makeTempDir("servo-board-default-");
+    const defaultCfg = loadConfig(defaultRepo);
+    expect(defaultCfg.github.board.ownerType).toBe("user");
+    expect(defaultCfg.github.board.statusField).toBe("Status");
+    expect(defaultCfg.github.board.statuses).toEqual({
+      backlog: "Backlog",
+      ready: "Ready",
+      inProgress: "In progress",
+      inReview: "In review",
+      done: "Done",
+    });
+
+    const customRepo = makeTempDir("servo-board-custom-");
+    writeRepoConfig(
+      customRepo,
+      `
+schema_version = 1
+
+[github.board]
+enabled = true
+project_number = 12
+owner = "acme"
+owner_type = "org"
+status_field = "Stage"
+
+[github.board.statuses]
+in_progress = "Doing"
+done = "Shipped"
+`,
+    );
+    const customCfg = loadConfig(customRepo);
+    expect(customCfg.github.board.ownerType).toBe("org");
+    expect(customCfg.github.board.statusField).toBe("Stage");
+    expect(customCfg.github.board.statuses).toEqual({
+      backlog: "Backlog",
+      ready: "Ready",
+      inProgress: "Doing",
+      inReview: "In review",
+      done: "Shipped",
+    });
+
+    const badOwnerTypeRepo = makeTempDir("servo-board-owner-type-");
+    writeRepoConfig(badOwnerTypeRepo, 'schema_version = 1\n[github.board]\nowner_type = "team"\n');
+    expect(() => loadConfig(badOwnerTypeRepo)).toThrow(/owner_type/i);
+
+    const emptyFieldRepo = makeTempDir("servo-board-status-field-");
+    writeRepoConfig(emptyFieldRepo, 'schema_version = 1\n[github.board]\nstatus_field = ""\n');
+    expect(() => loadConfig(emptyFieldRepo)).toThrow(/status_field/i);
+  });
 });
 
 describe("git adapter", () => {
@@ -432,5 +484,26 @@ describe("git adapter", () => {
     expect(isClean(repo)).toBe(false);
 
     expect(() => requireCondition(false, "Nope.")).toThrow("Nope.");
+  });
+
+  test("ghWithInput pipes UTF-8 stdin to gh subprocess and returns stdout", () => {
+    const binDir = makeTempDir("servo-fake-gh-");
+    const repo = makeTempDir("servo-gh-repo-");
+    const fakeGh = join(binDir, "gh");
+    writeFileSync(fakeGh, "#!/bin/sh\nprintf 'args=%s\\nstdin=' \"$*\"\ncat\n", "utf8");
+    chmodSync(fakeGh, 0o755);
+
+    const savedPath = process.env.PATH;
+    try {
+      process.env.PATH = `${binDir}:${savedPath ?? ""}`;
+      const output = ghWithInput(repo, "hello world — unicode\n", "issue", "edit", "42");
+      expect(output).toBe("args=issue edit 42\nstdin=hello world — unicode");
+    } finally {
+      if (savedPath === undefined) {
+        delete process.env.PATH;
+      } else {
+        process.env.PATH = savedPath;
+      }
+    }
   });
 });
