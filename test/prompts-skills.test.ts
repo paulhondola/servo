@@ -1,0 +1,119 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+const REPO_ROOT = resolve(import.meta.dir, "..");
+const PROMPTS_DIR = join(REPO_ROOT, "prompts");
+
+const EXPECTED_PROMPTS = [
+  "prompts/planner.md",
+  "prompts/plan-checker.md",
+  "prompts/implementer.md",
+  "prompts/ci-fixer.md",
+  "prompts/review-fixer.md",
+  "prompts/merge-resolver.md",
+  "prompts/review-protocol.md",
+  "prompts/reviewers/correctness.md",
+  "prompts/reviewers/architecture.md",
+  "prompts/reviewers/security.md",
+  "prompts/reviewers/simplicity.md",
+  "prompts/reviewers/testing.md",
+  "prompts/reviewers/reliability.md",
+  "prompts/reviewers/performance.md",
+  "prompts/reviewers/requirements.md",
+] as const;
+
+const FORBIDDEN_GROUNDLY_PATTERN =
+  /GROUNDLY_HOME|GROUNDLY_PORT|pyrefly|\bruff\b|uv lock|\bPaul\b|factory\/|study data|citations/i;
+
+const TEMPLATE_SYNTAX_PATTERN = /\{\{[^}]*\}\}/;
+
+function readPrompt(relPath: string): string {
+  return readFileSync(join(REPO_ROOT, relPath), "utf8");
+}
+
+describe("prompts/ canonical provider-neutral library", () => {
+  test("contains all 15 expected prompt files and each is non-empty (> 200 chars)", () => {
+    for (const relPath of EXPECTED_PROMPTS) {
+      const fullPath = join(REPO_ROOT, relPath);
+      expect(existsSync(fullPath), `missing prompt file: ${relPath}`).toBe(true);
+      const content = readFileSync(fullPath, "utf8");
+      expect(content.trim().length, `${relPath} must exceed 200 chars`).toBeGreaterThan(200);
+    }
+
+    const glob = new Bun.Glob("**/*.md");
+    const discovered = Array.from(glob.scanSync(PROMPTS_DIR))
+      .map((entry) => `prompts/${entry.replaceAll("\\", "/")}`)
+      .sort();
+    expect(discovered).toEqual([...EXPECTED_PROMPTS].sort());
+  });
+
+  test("contains zero Groundly-specific strings, template syntax, or YAML frontmatter", () => {
+    for (const relPath of EXPECTED_PROMPTS) {
+      const content = readPrompt(relPath);
+      expect(content, `Groundly-specific string found in ${relPath}`).not.toMatch(
+        FORBIDDEN_GROUNDLY_PATTERN,
+      );
+      expect(content, `custom template syntax found in ${relPath}`).not.toMatch(
+        TEMPLATE_SYNTAX_PATTERN,
+      );
+      expect(content.startsWith("---\n"), `YAML frontmatter found in ${relPath}`).toBe(false);
+    }
+  });
+
+  test("prompts/implementer.md documents required execution, trailer, live-check, and safety contracts", () => {
+    const content = readPrompt("prompts/implementer.md");
+    expect(content).toContain("Skill-Applied:");
+    expect(content).toContain("Differs from the spec:");
+    expect(content).toContain("Breaks:");
+    expect(content).toContain("orca browser");
+    expect(content).toContain("orca computer");
+    expect(content).toContain("orca emulator");
+    expect(content).toMatch(/personal apps/i);
+    expect(content).toMatch(/Keychain/i);
+    expect(content).toMatch(/paid API/i);
+  });
+
+  test("prompts/ci-fixer.md and prompts/review-fixer.md document two-stage cause-first workflow and Skill-Applied trailers", () => {
+    const ciFixer = readPrompt("prompts/ci-fixer.md");
+    expect(ciFixer).toMatch(/stage 1/i);
+    expect(ciFixer).toMatch(/stage 2/i);
+    expect(ciFixer).toContain("gh run view");
+    expect(ciFixer).toContain("--log-failed");
+    expect(ciFixer).toMatch(/flake/i);
+    expect(ciFixer).toContain("Skill-Applied:");
+
+    const reviewFixer = readPrompt("prompts/review-fixer.md");
+    expect(reviewFixer).toMatch(/stage 1/i);
+    expect(reviewFixer).toMatch(/stage 2/i);
+    expect(reviewFixer).toMatch(/confirmed/i);
+    expect(reviewFixer).toMatch(/disputed/i);
+    expect(reviewFixer).toContain("Skill-Applied:");
+  });
+
+  test("prompts/review-protocol.md documents skills_applied, invariants, Breaks:, acceptance tiers, multi-card, read-only, and untrusted data", () => {
+    const content = readPrompt("prompts/review-protocol.md");
+    expect(content).toContain("skills_applied");
+    expect(content).toContain("invariants");
+    expect(content).toContain("Breaks:");
+    expect(content).toContain("Must");
+    expect(content).toContain("Later");
+    expect(content).toContain("Human-Only");
+    expect(content).toContain("**Card:**");
+    expect(content).toMatch(/read-only/i);
+    expect(content).toContain("<<<UNTRUSTED_DATA>>>");
+  });
+
+  test("prompts/plan-checker.md documents defect kinds, Human-Only criteria, and **Shared code:**", () => {
+    const content = readPrompt("prompts/plan-checker.md");
+    expect(content).toContain("contradicted");
+    expect(content).toContain("missing");
+    expect(content).toContain("conflict");
+    expect(content).toContain("spec gap");
+    expect(content).toContain("Human-Only");
+    expect(content).toContain("Judgment");
+    expect(content).toContain("Access");
+    expect(content).toContain("Consequences");
+    expect(content).toContain("**Shared code:**");
+  });
+});
