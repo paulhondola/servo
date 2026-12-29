@@ -805,7 +805,7 @@ describe("github adapter", () => {
       "--commit",
       doneHead,
       "--json",
-      "databaseId,headSha,status,conclusion,attempt",
+      "databaseId,headSha,status,conclusion,attempt,url",
       "--limit",
       "20",
     ]);

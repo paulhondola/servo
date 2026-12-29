@@ -490,6 +490,74 @@ export function approvedPlan(root: string, run: Run): Plan {
   return parsePlan(git(root, "cat-file", "blob", run.planBlob!));
 }
 
+function readHeadersAt(
+  root: string,
+  revision: string,
+  path: string,
+  kind: "spec" | "plan",
+): DocumentHeaders | null {
+  try {
+    const content = git(root, "show", `${revision}:${path}`);
+    return kind === "spec" ? parseSpec(content).headers : parsePlan(content).headers;
+  } catch {
+    return null;
+  }
+}
+
+/** Extract the first `#<number>` from `headers.card` on `run`'s committed spec or plan at `run.head`. */
+export function runCardNumber(root: string, run: Run): number | null {
+  const candidates: { path: string; kind: "spec" | "plan" }[] = [];
+  if (run.mode === "full" && run.spec) {
+    candidates.push({ path: run.spec, kind: "spec" });
+  }
+  if (run.plan) {
+    candidates.push({ path: run.plan, kind: "plan" });
+  }
+  for (const candidate of candidates) {
+    const card = readHeadersAt(root, run.head, candidate.path, candidate.kind)?.card;
+    if (!card) {
+      continue;
+    }
+    const match = /#(\d+)\b/.exec(card);
+    if (!match?.[1]) {
+      continue;
+    }
+    const num = Number.parseInt(match[1], 10);
+    if (Number.isInteger(num) && num >= 1) {
+      return num;
+    }
+  }
+  return null;
+}
+
+/** Collect deduplicated `headers.takesOver` entries from `run`'s committed spec and plan at `run.head`. */
+export function runTakesOver(root: string, run: Run): string[] {
+  const candidates: { path: string; kind: "spec" | "plan" }[] = [];
+  if (run.mode === "full" && run.spec) {
+    candidates.push({ path: run.spec, kind: "spec" });
+  }
+  if (run.plan) {
+    candidates.push({ path: run.plan, kind: "plan" });
+  }
+  const seen = new Set<string>();
+  const entries: string[] = [];
+  for (const candidate of candidates) {
+    const list = readHeadersAt(root, run.head, candidate.path, candidate.kind)?.takesOver ?? [];
+    for (const raw of list) {
+      const cleaned = raw
+        .trim()
+        .replace(/^[-*+]\s+/, "")
+        .trim();
+      if (cleaned.length === 0 || seen.has(cleaned)) {
+        continue;
+      }
+      seen.add(cleaned);
+      entries.push(cleaned);
+    }
+  }
+  return entries;
+}
+
 /** Verify no forbidden delivery files or undeclared protected rule files changed between `base` and `HEAD`. */
 export function checkFiles(
   root: string,

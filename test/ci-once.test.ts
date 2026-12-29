@@ -1,0 +1,492 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+import { git, head } from "../src/adapters/git.ts";
+import { ci, type PullRequest } from "../src/adapters/github.ts";
+import { recordApproval } from "../src/core/approvals.ts";
+import { load, start, task } from "../src/core/run.ts";
+
+interface FakeGhResponse {
+  status?: number;
+  stdout?: string;
+  stderr?: string;
+}
+
+const tempRoots: string[] = [];
+let savedPath: string | undefined;
+let savedStateHome: string | undefined;
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempRoots.push(dir);
+  return dir;
+}
+
+function writeRel(root: string, relPath: string, content: string): void {
+  const fullPath = join(root, relPath);
+  mkdirSync(dirname(fullPath), { recursive: true });
+  writeFileSync(fullPath, content, "utf8");
+}
+
+function commitFile(root: string, relPath: string, content: string, message: string): string {
+  writeRel(root, relPath, content);
+  git(root, "add", relPath);
+  git(root, "commit", "-m", message);
+  return head(root);
+}
+
+function createRepoWithOrigin(): string {
+  const origin = makeTempDir("servo-ci-once-origin-");
+  git(origin, "init", "--bare", "-b", "main");
+
+  const root = makeTempDir("servo-ci-once-repo-");
+  git(root, "init", "-b", "main");
+  git(root, "config", "user.name", "Test User");
+  git(root, "config", "user.email", "test@example.com");
+  git(root, "remote", "add", "origin", origin);
+  commitFile(root, "README.md", "# Demo\n", "initial commit");
+  git(root, "push", "-u", "origin", "main");
+  return root;
+}
+
+function makePlan(done = false): string {
+  const mark = done ? "x" : " ";
+  return [
+    "# Demo Plan",
+    "",
+    "### Task 1: Implement feature",
+    "",
+    `- [${mark}] Write implementation`,
+    "",
+  ].join("\n");
+}
+
+function startFastRun(root: string, configToml = ""): { doneHead: string } {
+  if (configToml.length > 0) {
+    commitFile(root, ".servo/config.toml", configToml, "add config");
+    git(root, "push", "origin", "main");
+  }
+  const planPath = "docs/plans/demo.md";
+  git(root, "checkout", "-b", "feat/demo");
+  commitFile(root, planPath, makePlan(false), "add plan");
+  const planBlob = git(root, "rev-parse", `HEAD:${planPath}`).trim();
+  recordApproval({
+    root,
+    artifactPath: planPath,
+    mode: "fast",
+    autoMerge: true,
+    reviewPlan: false,
+    allowedRuleFiles: [],
+    source: "tty",
+    isTty: true,
+    expectedBlob: planBlob,
+  });
+  start(root, planPath);
+
+  commitFile(root, "src/feature.ts", "export const value = 1;\n", "implement feature");
+  const doneHead = commitFile(root, planPath, makePlan(true), "tick task 1");
+  task(root, 1);
+  return { doneHead };
+}
+
+function makePr(overrides?: Partial<PullRequest>): PullRequest {
+  return {
+    number: 12,
+    url: "https://github.com/acme/demo/pull/12",
+    state: "OPEN",
+    isDraft: true,
+    isCrossRepository: false,
+    baseRefName: "main",
+    headRefOid: "",
+    mergeable: "MERGEABLE",
+    ...overrides,
+  };
+}
+
+function installFakeGh(
+  responses: Record<string, FakeGhResponse[]>,
+  fallback?: FakeGhResponse,
+): { calls: () => string[][] } {
+  const binDir = makeTempDir("servo-ci-once-gh-");
+  const statePath = join(binDir, "state.json");
+  const logPath = join(binDir, "calls.jsonl");
+  writeFileSync(statePath, JSON.stringify({ responses, fallback, indexes: {} }), "utf8");
+
+  const ghPath = join(binDir, "gh");
+  writeFileSync(
+    ghPath,
+    `#!/usr/bin/env bun
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(args) + "\\n", "utf8");
+const state = JSON.parse(readFileSync(${JSON.stringify(statePath)}, "utf8"));
+const key = args.slice(0, 2).join(" ");
+const queue = state.responses[key];
+let chosen;
+if (Array.isArray(queue) && queue.length > 0) {
+  const idx = state.indexes[key] ?? 0;
+  chosen = queue[Math.min(idx, queue.length - 1)];
+  state.indexes[key] = idx + 1;
+  writeFileSync(${JSON.stringify(statePath)}, JSON.stringify(state), "utf8");
+} else {
+  chosen = state.fallback ?? { status: 1, stderr: "unexpected gh call: " + args.join(" ") };
+}
+if (chosen.stdout) process.stdout.write(chosen.stdout);
+if (chosen.stderr) process.stderr.write(chosen.stderr);
+process.exit(chosen.status ?? 0);
+`,
+    "utf8",
+  );
+  chmodSync(ghPath, 0o755);
+  process.env.PATH = `${binDir}:${savedPath ?? ""}`;
+
+  return {
+    calls: () => {
+      if (!existsSync(logPath)) {
+        return [];
+      }
+      return readFileSync(logPath, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as string[]);
+    },
+  };
+}
+
+beforeEach(() => {
+  savedPath = process.env.PATH;
+  savedStateHome = process.env.SERVO_STATE_HOME;
+  process.env.SERVO_STATE_HOME = makeTempDir("servo-ci-once-state-");
+});
+
+afterEach(() => {
+  process.env.PATH = savedPath;
+  if (savedStateHome === undefined) {
+    delete process.env.SERVO_STATE_HOME;
+  } else {
+    process.env.SERVO_STATE_HOME = savedStateHome;
+  }
+  while (tempRoots.length > 0) {
+    rmSync(tempRoots.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("ci({ once: true })", () => {
+  test("ci({ once: true }) returns pending immediately with prRef, runUrl, and zero wait calls", async () => {
+    const root = createRepoWithOrigin();
+    const { doneHead } = startFastRun(root);
+    const runUrl = "https://github.com/acme/demo/actions/runs/501";
+
+    installFakeGh({
+      "pr list": [{ stdout: JSON.stringify([makePr({ headRefOid: doneHead })]) }],
+      "run list": [
+        {
+          stdout: JSON.stringify([
+            {
+              databaseId: 501,
+              headSha: doneHead,
+              status: "in_progress",
+              conclusion: null,
+              attempt: 1,
+              url: runUrl,
+            },
+          ]),
+        },
+      ],
+      "run view": [
+        {
+          stdout: JSON.stringify({
+            jobs: [{ name: "build", status: "in_progress", conclusion: null }],
+          }),
+        },
+      ],
+    });
+
+    let waitCalls = 0;
+    const outcome = await ci(root, {
+      once: true,
+      wait: async () => {
+        waitCalls += 1;
+      },
+    });
+
+    expect(waitCalls).toBe(0);
+    expect(outcome).toEqual({
+      result: "pending",
+      runId: 501,
+      attempt: 1,
+      prRef: "acme/demo#12",
+      runUrl,
+    });
+  });
+
+  test("ci({ once: true }) records passed or failed when primary workflow completed", async () => {
+    const passRoot = createRepoWithOrigin();
+    const passHead = startFastRun(passRoot).doneHead;
+    const passUrl = "https://github.com/acme/demo/actions/runs/601";
+
+    installFakeGh({
+      "pr list": [{ stdout: JSON.stringify([makePr({ headRefOid: passHead })]) }],
+      "run list": [
+        {
+          stdout: JSON.stringify([
+            {
+              databaseId: 601,
+              headSha: passHead,
+              status: "completed",
+              conclusion: "success",
+              attempt: 2,
+              url: passUrl,
+            },
+          ]),
+        },
+      ],
+    });
+
+    const passOutcome = await ci(passRoot, { once: true });
+    expect(passOutcome).toEqual({
+      result: "passed",
+      runId: 601,
+      attempt: 2,
+      prRef: "acme/demo#12",
+      runUrl: passUrl,
+    });
+    expect(load(passRoot)?.ci).toEqual({
+      head: passHead,
+      result: "passed",
+      runId: 601,
+      attempt: 2,
+    });
+
+    const failRoot = createRepoWithOrigin();
+    const failHead = startFastRun(failRoot).doneHead;
+    const failUrl = "https://github.com/acme/demo/actions/runs/602";
+
+    installFakeGh({
+      "pr list": [{ stdout: JSON.stringify([makePr({ headRefOid: failHead })]) }],
+      "run list": [
+        {
+          stdout: JSON.stringify([
+            {
+              databaseId: 602,
+              headSha: failHead,
+              status: "completed",
+              conclusion: "failure",
+              attempt: 1,
+              url: failUrl,
+            },
+          ]),
+        },
+      ],
+    });
+
+    const failOutcome = await ci(failRoot, { once: true });
+    expect(failOutcome).toEqual({
+      result: "failed",
+      runId: 602,
+      attempt: 1,
+      prRef: "acme/demo#12",
+      runUrl: failUrl,
+    });
+    expect(load(failRoot)?.ci).toEqual({
+      head: failHead,
+      result: "failed",
+      runId: 602,
+      attempt: 1,
+    });
+  });
+
+  test("ci({ once: true }) checks fast_workflow: returns review when fast_workflow passed, failing when fast_workflow failed, and includes fastRunUrl when fast_workflow is still in progress", async () => {
+    const configToml = `[ci]\nworkflow = "ci.yml"\nfast_workflow = "fast.yml"\n`;
+    const primaryUrl = "https://github.com/acme/demo/actions/runs/700";
+    const fastUrl = "https://github.com/acme/demo/actions/runs/701";
+
+    // Case 1: fast_workflow passed -> review
+    const reviewRoot = createRepoWithOrigin();
+    const reviewHead = startFastRun(reviewRoot, configToml).doneHead;
+    installFakeGh({
+      "pr list": [{ stdout: JSON.stringify([makePr({ headRefOid: reviewHead })]) }],
+      "run list": [
+        {
+          stdout: JSON.stringify([
+            {
+              databaseId: 700,
+              headSha: reviewHead,
+              status: "in_progress",
+              conclusion: null,
+              attempt: 1,
+              url: primaryUrl,
+            },
+          ]),
+        },
+        {
+          stdout: JSON.stringify([
+            {
+              databaseId: 701,
+              headSha: reviewHead,
+              status: "completed",
+              conclusion: "success",
+              attempt: 1,
+              url: fastUrl,
+            },
+          ]),
+        },
+      ],
+    });
+
+    const reviewOutcome = await ci(reviewRoot, { once: true });
+    expect(reviewOutcome).toEqual({
+      result: "review",
+      runId: 700,
+      attempt: 1,
+      prRef: "acme/demo#12",
+      runUrl: primaryUrl,
+      fastRunUrl: fastUrl,
+      fastStatus: "completed",
+    });
+
+    // Case 2: fast_workflow failed -> failing
+    const failingRoot = createRepoWithOrigin();
+    const failingHead = startFastRun(failingRoot, configToml).doneHead;
+    installFakeGh({
+      "pr list": [{ stdout: JSON.stringify([makePr({ headRefOid: failingHead })]) }],
+      "run list": [
+        {
+          stdout: JSON.stringify([
+            {
+              databaseId: 710,
+              headSha: failingHead,
+              status: "in_progress",
+              conclusion: null,
+              attempt: 1,
+              url: primaryUrl,
+            },
+          ]),
+        },
+        {
+          stdout: JSON.stringify([
+            {
+              databaseId: 711,
+              headSha: failingHead,
+              status: "completed",
+              conclusion: "failure",
+              attempt: 2,
+              url: fastUrl,
+            },
+          ]),
+        },
+      ],
+    });
+
+    const failingOutcome = await ci(failingRoot, { once: true });
+    expect(failingOutcome).toEqual({
+      result: "failing",
+      runId: 711,
+      attempt: 2,
+      job: "fast.yml",
+      prRef: "acme/demo#12",
+      runUrl: primaryUrl,
+      fastRunUrl: fastUrl,
+      fastStatus: "completed",
+    });
+
+    // Case 3: fast_workflow still in progress -> pending with fastRunUrl and fastStatus
+    const pendingRoot = createRepoWithOrigin();
+    const pendingHead = startFastRun(pendingRoot, configToml).doneHead;
+    installFakeGh({
+      "pr list": [{ stdout: JSON.stringify([makePr({ headRefOid: pendingHead })]) }],
+      "run list": [
+        {
+          stdout: JSON.stringify([
+            {
+              databaseId: 720,
+              headSha: pendingHead,
+              status: "in_progress",
+              conclusion: null,
+              attempt: 1,
+              url: primaryUrl,
+            },
+          ]),
+        },
+        {
+          stdout: JSON.stringify([
+            {
+              databaseId: 721,
+              headSha: pendingHead,
+              status: "in_progress",
+              conclusion: null,
+              attempt: 1,
+              url: fastUrl,
+            },
+          ]),
+        },
+      ],
+      "run view": [{ stdout: JSON.stringify({ jobs: [] }) }],
+    });
+
+    const pendingOutcome = await ci(pendingRoot, { once: true });
+    expect(pendingOutcome).toEqual({
+      result: "pending",
+      runId: 720,
+      attempt: 1,
+      prRef: "acme/demo#12",
+      runUrl: primaryUrl,
+      fastRunUrl: fastUrl,
+      fastStatus: "in_progress",
+    });
+  });
+
+  test("ci({ once: true }) returns conflicted when PR mergeable is CONFLICTING and missing when no workflow run exists", async () => {
+    const conflictRoot = createRepoWithOrigin();
+    const conflictHead = startFastRun(conflictRoot).doneHead;
+    installFakeGh({
+      "pr list": [
+        {
+          stdout: JSON.stringify([makePr({ headRefOid: conflictHead, mergeable: "CONFLICTING" })]),
+        },
+      ],
+    });
+
+    const conflictOutcome = await ci(conflictRoot, { once: true });
+    expect(conflictOutcome).toEqual({
+      result: "conflicted",
+      runId: 0,
+      attempt: 0,
+      prRef: "acme/demo#12",
+    });
+
+    const missingRoot = createRepoWithOrigin();
+    const missingHead = startFastRun(missingRoot).doneHead;
+    installFakeGh({
+      "pr list": [{ stdout: JSON.stringify([makePr({ headRefOid: missingHead })]) }],
+      "run list": [{ stdout: "[]" }],
+    });
+
+    const missingOutcome = await ci(missingRoot, { once: true });
+    expect(missingOutcome).toEqual({
+      result: "missing",
+      runId: 0,
+      attempt: 0,
+      prRef: "acme/demo#12",
+    });
+  });
+
+  test("ci rejects once: true combined with whole: true", async () => {
+    const root = createRepoWithOrigin();
+    startFastRun(root);
+
+    await expect(ci(root, { once: true, whole: true })).rejects.toThrow(
+      "Cannot combine --once and --wait.",
+    );
+  });
+});
