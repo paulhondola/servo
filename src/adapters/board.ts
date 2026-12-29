@@ -97,6 +97,7 @@ interface ProjectItemNode {
   content?: {
     number?: number;
     state?: string;
+    repository?: { owner?: { login?: string | null } | null; name?: string | null } | null;
     labels?: IssueLabelConnection | null;
   } | null;
 }
@@ -192,9 +193,11 @@ query($owner: String!, $name: String!, $number: Int!) {
   }
 }`;
 
-const PROJECT_QUERY_USER = `
+function buildProjectQuery(ownerType: "user" | "org"): string {
+  const rootField = ownerType === "org" ? "organization" : "user";
+  return `
 query($owner: String!, $projectNumber: Int!, $cursor: String) {
-  user(login: $owner) {
+  ${rootField}(login: $owner) {
     projectV2(number: $projectNumber) {
       id
       fields(first: 50) {
@@ -222,6 +225,7 @@ query($owner: String!, $projectNumber: Int!, $cursor: String) {
             ... on Issue {
               number
               state
+              repository { owner { login } name }
               labels(first: 50) { nodes { name } }
             }
           }
@@ -230,45 +234,7 @@ query($owner: String!, $projectNumber: Int!, $cursor: String) {
     }
   }
 }`;
-
-const PROJECT_QUERY_ORG = `
-query($owner: String!, $projectNumber: Int!, $cursor: String) {
-  organization(login: $owner) {
-    projectV2(number: $projectNumber) {
-      id
-      fields(first: 50) {
-        nodes {
-          ... on ProjectV2SingleSelectField {
-            id
-            name
-            options { id name }
-          }
-        }
-      }
-      items(first: 100, after: $cursor) {
-        pageInfo { hasNextPage endCursor }
-        nodes {
-          id
-          fieldValues(first: 20) {
-            nodes {
-              ... on ProjectV2ItemFieldSingleSelectValue {
-                name
-                field { ... on ProjectV2FieldCommon { name } }
-              }
-            }
-          }
-          content {
-            ... on Issue {
-              number
-              state
-              labels(first: 50) { nodes { name } }
-            }
-          }
-        }
-      }
-    }
-  }
-}`;
+}
 
 const ADD_PROJECT_ITEM_MUTATION = `
 mutation($projectId: ID!, $contentId: ID!) {
@@ -446,12 +412,18 @@ function fetchIssue(
   return issue;
 }
 
-function loadProjectSnapshot(root: string, config: ServoConfig): ProjectSnapshot {
+function loadProjectSnapshot(
+  root: string,
+  config: ServoConfig,
+  slug: { owner: string; name: string },
+): ProjectSnapshot {
   const { projectNumber, owner } = requireBoardConfig(config);
   const { ownerType, statusField } = config.github.board;
-  const query = ownerType === "org" ? PROJECT_QUERY_ORG : PROJECT_QUERY_USER;
+  const query = buildProjectQuery(ownerType);
   const rootKey = ownerType === "org" ? "organization" : "user";
   const wantedFieldLower = statusField.trim().toLowerCase();
+  const slugOwnerLower = slug.owner.trim().toLowerCase();
+  const slugNameLower = slug.name.trim().toLowerCase();
 
   let projectId: string | null = null;
   let statusFieldId: string | null = null;
@@ -501,6 +473,14 @@ function loadProjectSnapshot(root: string, config: ServoConfig): ProjectSnapshot
     for (const item of itemNodes) {
       if (!item || typeof item.content?.number !== "number") {
         continue;
+      }
+      const itemRepo = item.content.repository;
+      if (itemRepo) {
+        const itemOwner = itemRepo.owner?.login?.trim().toLowerCase() ?? "";
+        const itemName = itemRepo.name?.trim().toLowerCase() ?? "";
+        if (itemOwner !== slugOwnerLower || itemName !== slugNameLower) {
+          continue;
+        }
       }
       let statusName: string | null = null;
       const fieldValues = item.fieldValues?.nodes ?? [];
@@ -602,7 +582,7 @@ function verifyOriginRegularFile(
   return { specPath: normalized, content };
 }
 
-function extractSharedSpecPath(texts: readonly string[], specsDir: string): string | null {
+function findSpecPathInTexts(texts: readonly string[], specsDir: string): string | null {
   for (const text of texts) {
     const marker = /<!--\s*servo-spec:\s*([^\r\n>]+?)\s*-->/i.exec(text);
     if (marker?.[1]) {
@@ -621,6 +601,14 @@ function extractSharedSpecPath(texts: readonly string[], specsDir: string): stri
     }
   }
   return null;
+}
+
+function extractSharedSpecPath(
+  bodyTexts: readonly string[],
+  commentTexts: readonly string[],
+  specsDir: string,
+): string | null {
+  return findSpecPathInTexts(bodyTexts, specsDir) ?? findSpecPathInTexts(commentTexts, specsDir);
 }
 
 function deriveCardKey(
@@ -793,7 +781,7 @@ export function boardCheck(
   const cardNumber = resolveCardNumber(cardInput);
   const slug = resolveRepoSlug(root);
   const issue = fetchIssue(root, slug, cardNumber);
-  const snapshot = loadProjectSnapshot(root, cfg);
+  const snapshot = loadProjectSnapshot(root, cfg, slug);
   const { statuses, exclusiveLabels, componentLabel } = cfg.github.board;
   const labels = extractLabelNames(issue.labels);
   const boardItem = snapshot.itemsByNumber.get(cardNumber);
@@ -855,16 +843,17 @@ export function boardCheck(
     const cardCount = parent.subIssues?.totalCount ?? parent.subIssues?.nodes?.length ?? 0;
     component = { number: parent.number, title: parent.title, cardCount };
     if (cardCount > 1) {
-      const candidateTexts: string[] = [];
+      const bodyTexts: string[] = [];
       if (typeof parent.body === "string" && parent.body.length > 0) {
-        candidateTexts.push(parent.body);
+        bodyTexts.push(parent.body);
       }
+      const commentTexts: string[] = [];
       for (const comment of parent.comments?.nodes ?? []) {
         if (typeof comment?.body === "string" && comment.body.length > 0) {
-          candidateTexts.push(comment.body);
+          commentTexts.push(comment.body);
         }
       }
-      const rawSpecPath = extractSharedSpecPath(candidateTexts, cfg.paths.specsDir);
+      const rawSpecPath = extractSharedSpecPath(bodyTexts, commentTexts, cfg.paths.specsDir);
       requireCondition(
         rawSpecPath !== null,
         `Multi-card component #${parent.number} has no linked shared spec in its body or comments.`,
@@ -940,7 +929,7 @@ export function boardSync(
 
   try {
     const slug = resolveRepoSlug(root);
-    const snapshot = loadProjectSnapshot(root, cfg);
+    const snapshot = loadProjectSnapshot(root, cfg, slug);
     const issue = fetchIssue(root, slug, cardNumber);
     const labels = extractLabelNames(issue.labels);
 

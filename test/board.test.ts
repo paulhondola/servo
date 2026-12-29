@@ -63,6 +63,9 @@ interface FakeProjectItem {
   id: string;
   issueNumber: number;
   status: string | null;
+  repoOwner?: string;
+  repoName?: string;
+  contentLabels?: string[];
 }
 
 interface FakeGhState {
@@ -370,6 +373,8 @@ if (args[0] === "api" && args[1] === "graphql") {
         },
         nodes: slice.map((it) => {
           const iss = state.issues?.[String(it.issueNumber)];
+          const hasForeignRepo = it.repoOwner !== undefined || it.repoName !== undefined;
+          const labels = it.contentLabels ?? iss?.labels ?? [];
           return {
             id: it.id,
             fieldValues: {
@@ -377,13 +382,18 @@ if (args[0] === "api" && args[1] === "graphql") {
                 ? [{ name: it.status, field: { name: fieldName } }]
                 : [],
             },
-            content: iss
-              ? {
-                  number: iss.number,
-                  state: iss.state,
-                  labels: { nodes: (iss.labels ?? []).map((name) => ({ name })) },
-                }
-              : null,
+            content:
+              iss || hasForeignRepo
+                ? {
+                    number: it.issueNumber,
+                    state: iss?.state ?? "OPEN",
+                    repository: {
+                      owner: { login: it.repoOwner ?? state.repoOwner ?? "octocat" },
+                      name: it.repoName ?? state.repoName ?? "demo",
+                    },
+                    labels: { nodes: labels.map((name) => ({ name })) },
+                  }
+                : null,
           };
         }),
       },
@@ -746,6 +756,99 @@ describe("boardCheck", () => {
     expect(() => boardCheck(root, 63)).toThrow(/symlink|120000/i);
     expect(() => boardCheck(root, 64)).toThrow(/card-a/);
     expect(() => boardCheck(root, 65)).toThrow(/traversal|\.\.|relative/i);
+  });
+
+  test("ignores project items from other repositories with the same issue number or exclusive label", () => {
+    const { root } = createRepoWithOrigin(enabledBoardConfig());
+    const fake = installFakeGh({
+      repoOwner: "octocat",
+      repoName: "demo",
+      issues: {
+        "42": makeIssue(42, { title: "Local card", labels: ["page"] }),
+      },
+      items: [
+        // Foreign repo item with same number and Done status must not shadow local #42.
+        {
+          id: "PVTI_FOREIGN_42",
+          issueNumber: 42,
+          status: "Done",
+          repoOwner: "other-org",
+          repoName: "other-repo",
+          contentLabels: ["page"],
+        },
+        // Foreign repo item with same exclusive label in In progress must not conflict.
+        {
+          id: "PVTI_FOREIGN_99",
+          issueNumber: 99,
+          status: "In progress",
+          repoOwner: "octocat",
+          repoName: "other-repo",
+          contentLabels: ["page"],
+        },
+        // Case-insensitive match on current repo still applies.
+        {
+          id: "PVTI_LOCAL_42",
+          issueNumber: 42,
+          status: "Ready",
+          repoOwner: "OctoCat",
+          repoName: "Demo",
+          contentLabels: ["page"],
+        },
+      ],
+    });
+
+    const checkRes = boardCheck(root, 42);
+    expect(checkRes.ok).toBe(true);
+    expect(checkRes.card?.status).toBe("Ready");
+
+    const syncRes = boardSync(root, 42, "inProgress");
+    expect(syncRes.ok).toBe(true);
+    const finalState = fake.readState();
+    expect(finalState.items?.find((i) => i.id === "PVTI_FOREIGN_42")?.status).toBe("Done");
+    expect(finalState.items?.find((i) => i.id === "PVTI_LOCAL_42")?.status).toBe("In progress");
+  });
+
+  test("prefers plain-text spec path in Component body over servo-spec marker in comments", () => {
+    const { root } = createRepoWithOrigin(enabledBoardConfig());
+    commitFile(
+      root,
+      "docs/specs/real.md",
+      "# Real Spec\n\n1. `card-a`: implemented here.\n",
+      "add real shared spec",
+    );
+    commitFile(
+      root,
+      "docs/specs/other.md",
+      "# Other Spec\n\n1. `different-card`: unrelated.\n",
+      "add other spec",
+    );
+    git(root, "push", "origin", "main");
+
+    installFakeGh({
+      issues: {
+        "70": makeIssue(70, {
+          body: "**Card:** card-a, #70",
+          parent: {
+            id: "I_170",
+            number: 170,
+            title: "Component",
+            state: "OPEN",
+            body: "Shared spec lives at `docs/specs/real.md`.",
+            labels: ["component"],
+            comments: ["<!-- servo-spec: docs/specs/other.md -->"],
+            subIssues: [
+              { id: "I_70", number: 70, state: "OPEN" },
+              { id: "I_71", number: 71, state: "OPEN" },
+            ],
+          },
+        }),
+      },
+      items: [],
+    });
+
+    const res = boardCheck(root, 70);
+    expect(res.ok).toBe(true);
+    expect(res.component?.specPath).toBe("docs/specs/real.md");
   });
 });
 
