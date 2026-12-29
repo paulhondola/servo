@@ -1,0 +1,33 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(bun test*)",
+      "Bash(bun run *)",
+      "Bash(bun fmt*)",
+      "Bash(bun lint*)",
+      "Bash(bun check*)",
+      "Bash(bun bin/servo.ts*)",
+      "Bash(gh pr view:*)",
+      "Bash(gh pr list:*)",
+      "Bash(gh pr diff:*)",
+      "Bash(gh pr checks:*)",
+      "Bash(gh run list:*)",
+      "Bash(gh run view:*)",
+      "Bash(gh issue list:*)",
+      "Bash(gh issue view:*)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=$(bun -e 'const d = JSON.parse(await Bun.stdin.text()); console.log(d?.tool_input?.file_path ?? \"\");'); case \"$f\" in *.ts) ;; *) exit 0 ;; esac; [ -f \"$f\" ] || exit 0; bun fmt --ignore-unknown --no-error-on-unmatched-pattern \"$f\" >/dev/null 2>&1; bun lint --fix --no-error-on-unmatched-pattern \"$f\" >&2 || exit 2"
+          }
+        ]
+      }
+    ]
+  }
+}

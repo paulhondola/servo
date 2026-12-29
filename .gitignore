@@ -3,6 +3,10 @@ dist/
 .codegraph/
 .superpowers/
 
+# Claude local state
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+
 # MacOS
 Icon?
 .DS_Store
