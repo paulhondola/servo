@@ -558,7 +558,7 @@ function verifyOriginRegularFile(
     const entry = git(root, "ls-tree", ref, "--", prefix).trim();
     requireCondition(
       entry.length > 0,
-      `Shared spec path "${normalized}" is missing "${prefix}" on ${ref}.`,
+      `Shared spec path "${normalized}" is missing "${prefix}" on ${ref} (run "git fetch origin ${defaultBranch}" first if the PR just merged).`,
     );
     const firstLine = entry.split(/\r?\n/, 1)[0] ?? "";
     const mode = firstLine.split(/\s+/, 1)[0] ?? "";
@@ -597,7 +597,10 @@ function findSpecPathInTexts(texts: readonly string[], specsDir: string): string
   for (const text of texts) {
     const match = fallbackPattern.exec(text);
     if (match?.[1]) {
-      return match[1].trim();
+      const cleaned = match[1].trim().replace(/[.,;:!?]+$/, "");
+      if (cleaned.length > 0) {
+        return cleaned;
+      }
     }
   }
   return null;
@@ -943,7 +946,7 @@ export function boardSync(
     if (options?.unblock) {
       const backlogLower = cfg.github.board.statuses.backlog.trim().toLowerCase();
       const readyStatus = cfg.github.board.statuses.ready;
-      const readyOption = findStatusOption(snapshot, readyStatus);
+      let readyOption: ProjectFieldOption | null = null;
       const candidateNumbers = new Set<number>();
 
       for (const node of issue.blocking?.nodes ?? []) {
@@ -974,6 +977,7 @@ export function boardSync(
         if (hasOpenBlocker) {
           continue;
         }
+        readyOption ??= findStatusOption(snapshot, readyStatus);
         setProjectItemStatus(root, snapshot, candidateItem, readyOption);
         unblocked.push({ number: candidateNumber, status: readyStatus });
       }

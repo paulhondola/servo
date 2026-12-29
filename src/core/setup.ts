@@ -38,6 +38,7 @@ function probeVersion(command: string, required: boolean): string | null {
       stdout: "pipe",
       stderr: "pipe",
       timeout: 15_000,
+      env: { ...process.env },
     });
     if (result.exitCode !== 0) {
       const detail =

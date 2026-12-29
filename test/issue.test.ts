@@ -444,6 +444,7 @@ describe("tickTakesOver", () => {
   test("tickTakesOver flips matching unchecked lines across '#N: item' and full URL formats, preserves other checkboxes, and warns non-blockingly on misses or gh errors", () => {
     const root = createRepo();
     const gh = installScriptedGh({
+      "repo view": [{ stdout: JSON.stringify({ owner: { login: "acme" }, name: "demo" }) }],
       "issue view": [
         {
           stdout: JSON.stringify({
@@ -507,6 +508,79 @@ describe("tickTakesOver", () => {
     expect(editCalls[0]?.stdin).toContain("- [x] Already ticked box");
     expect(editCalls[1]?.stdin).toContain("- [x] Add pagination cursor");
     expect(editCalls[1]?.stdin).toContain("- [ ] Keep export format");
+  });
+
+  test("tickTakesOver matches same-repo URLs case-insensitively and skips cross-repo URLs with warning and zero issue calls", () => {
+    const root = createRepo();
+    const gh = installScriptedGh({
+      "repo view": [{ stdout: JSON.stringify({ owner: { login: "acme" }, name: "demo" }) }],
+      "issue view": [
+        {
+          stdout: JSON.stringify({
+            number: 34,
+            state: "OPEN",
+            url: "https://github.com/acme/demo/issues/34",
+            body: "- [ ] Add pagination cursor\n",
+          }),
+        },
+      ],
+      "issue edit": [{ stdout: "" }],
+    });
+
+    const result = tickTakesOver(root, [
+      "https://github.com/Acme/Demo/issues/34: pagination cursor",
+      "https://github.com/other-org/other-repo/issues/88: foreign item",
+    ]);
+
+    expect(result.updated).toEqual([
+      {
+        number: 34,
+        url: "https://github.com/acme/demo/issues/34",
+        ticked: ["pagination cursor"],
+      },
+    ]);
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]).toContain("other-org/other-repo#88");
+
+    const issueCalls = gh.calls().filter((call) => call.args[0] === "issue");
+    expect(issueCalls.some((call) => call.args.includes("88"))).toBe(false);
+    expect(issueCalls.filter((call) => call.args[1] === "view")).toHaveLength(1);
+    expect(issueCalls.filter((call) => call.args[1] === "edit")).toHaveLength(1);
+  });
+
+  test("tickTakesOver skips URL entries when repo slug lookup fails while still ticking '#N:' entries", () => {
+    const root = createRepo();
+    const gh = installScriptedGh({
+      "repo view": [{ status: 1, stderr: "gh auth error" }],
+      "issue view": [
+        {
+          stdout: JSON.stringify({
+            number: 12,
+            state: "OPEN",
+            url: "https://github.com/acme/demo/issues/12",
+            body: "- [ ] Fix retry bug\n",
+          }),
+        },
+      ],
+      "issue edit": [{ stdout: "" }],
+    });
+
+    const result = tickTakesOver(root, [
+      "#12: Fix retry bug",
+      "https://github.com/acme/demo/issues/34: unverified url item",
+    ]);
+
+    expect(result.updated).toEqual([
+      {
+        number: 12,
+        url: "https://github.com/acme/demo/issues/12",
+        ticked: ["Fix retry bug"],
+      },
+    ]);
+    expect(result.warnings.some((w) => w.includes("repository slug"))).toBe(true);
+    expect(result.warnings.some((w) => w.includes("acme/demo#34"))).toBe(true);
+    const issueCalls = gh.calls().filter((call) => call.args[0] === "issue");
+    expect(issueCalls.some((call) => call.args.includes("34"))).toBe(false);
   });
 });
 

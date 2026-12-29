@@ -850,6 +850,43 @@ describe("boardCheck", () => {
     expect(res.ok).toBe(true);
     expect(res.component?.specPath).toBe("docs/specs/real.md");
   });
+
+  test("strips trailing sentence punctuation from fallback prose spec paths in Component text", () => {
+    const { root } = createRepoWithOrigin(enabledBoardConfig());
+    commitFile(
+      root,
+      "docs/specs/real.md",
+      "# Real Spec\n\n1. `card-a`: implemented here.\n",
+      "add real shared spec",
+    );
+    git(root, "push", "origin", "main");
+
+    installFakeGh({
+      issues: {
+        "72": makeIssue(72, {
+          body: "**Card:** card-a, #72",
+          parent: {
+            id: "I_172",
+            number: 172,
+            title: "Component",
+            state: "OPEN",
+            body: "See docs/specs/real.md.",
+            labels: ["component"],
+            comments: [],
+            subIssues: [
+              { id: "I_72", number: 72, state: "OPEN" },
+              { id: "I_73", number: 73, state: "OPEN" },
+            ],
+          },
+        }),
+      },
+      items: [],
+    });
+
+    const res = boardCheck(root, 72);
+    expect(res.ok).toBe(true);
+    expect(res.component?.specPath).toBe("docs/specs/real.md");
+  });
 });
 
 describe("boardSync", () => {
@@ -954,6 +991,40 @@ describe("boardSync", () => {
     expect(res.unblocked).toEqual([]);
     expect(res.warnings.length).toBeGreaterThan(0);
     expect(res.warnings[0]).toMatch(/API rate limit exceeded/i);
+  });
+
+  test("lazily resolves Ready option when unblock finds no eligible Backlog downstream candidates", () => {
+    const { root } = createRepoWithOrigin(enabledBoardConfig());
+    installFakeGh({
+      statusOptions: [
+        { id: "opt_backlog", name: "Backlog" },
+        { id: "opt_in_progress", name: "In progress" },
+        { id: "opt_done", name: "Done" },
+      ],
+      issues: {
+        "10": makeIssue(10, {
+          title: "Card with no eligible downstream",
+          blocking: [{ id: "I_21", number: 21, state: "OPEN" }],
+        }),
+        "21": makeIssue(21, {
+          title: "Still blocked",
+          blockedBy: [
+            { number: 99, state: "OPEN", url: "https://github.com/octocat/demo/issues/99" },
+          ],
+        }),
+      },
+      items: [
+        { id: "PVTI_10", issueNumber: 10, status: "In progress" },
+        { id: "PVTI_21", issueNumber: 21, status: "Backlog" },
+      ],
+    });
+
+    const res = boardSync(root, 10, "done", { unblock: true });
+    expect(res.enabled).toBe(true);
+    expect(res.ok).toBe(true);
+    expect(res.updated).toEqual([{ number: 10, status: "Done" }]);
+    expect(res.unblocked).toEqual([]);
+    expect(res.warnings).toEqual([]);
   });
 });
 

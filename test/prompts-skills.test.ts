@@ -250,6 +250,7 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
     expect(content).toContain("needs-you");
     expect(content).toContain("Needs you");
     expect(content).toContain("servo ci --once");
+    expect(content).toContain("`missing`");
     expect(content).toContain("github.workflow_finished");
     expect(content).toContain("watch-pr");
     expect(content).toContain("untrusted");

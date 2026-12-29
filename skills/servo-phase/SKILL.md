@@ -107,7 +107,7 @@ git add <spec-and-doc-paths>
 git commit -m "docs: add <slug> spec"
 ```
 
-Verify `git status` is clean, then release the `phase` claim:
+Verify `git status` is clean, then release the `phase` claim **once** (here for regular specs, or after `servo board link-spec` if using the Multi-Card Component Shortcut below):
 
 ```text
 servo claim release
@@ -117,11 +117,12 @@ servo claim release
 
 When planning a Component issue with multiple child cards (`subIssues > 1`), commit one shared spec containing numbered card-keyed acceptance lines (``1. `<card-key>`: ...``), open a docs-only PR straight to `<default_branch>`, and after it merges:
 
-1. Link the merged shared spec onto the Component issue and unblock eligible child cards:
+1. Fetch the merged `<default_branch>` commit, then link the merged shared spec onto the Component issue and unblock eligible child cards:
    ```text
+   git fetch origin <default_branch>
    servo board link-spec <component> <spec-path>
    ```
-2. Release the `phase` claim (`servo claim release`) and remove the temporary planning worktree (`orca worktree rm <name>`). Each child card can then be planned and delivered independently.
+2. Release the `phase` claim (`servo claim release`) if not already released and remove the temporary planning worktree (`orca worktree rm <name>`). Each child card can then be planned and delivered independently.
 
 ## 6. Hand Off for Local TTY Green Flag
 

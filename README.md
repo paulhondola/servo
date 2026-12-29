@@ -5,7 +5,7 @@
   <p>Human-directed planning upfront. Deterministic Bun guardrails and Orca-supervised autonomous delivery downstream.</p>
 
   <p>
-    <img src="https://img.shields.io/badge/status-M1%20implemented-2ea043?style=flat-square" alt="Status: M1 implemented" />
+    <img src="https://img.shields.io/badge/status-M1%E2%80%93M3%20implemented-2ea043?style=flat-square" alt="Status: M1–M3 implemented" />
     <img src="https://img.shields.io/badge/bun-%3E%3D%201.5-f9f1e1?style=flat-square&logo=bun&logoColor=14151a" alt="Bun >= 1.5" />
     <img src="https://img.shields.io/badge/dependencies-zero-1f6feb?style=flat-square" alt="Zero runtime dependencies" />
     <a href="https://orca.dev"><img src="https://img.shields.io/badge/runtime-Orca--native-24272c?style=flat-square" alt="Orca-native" /></a>
@@ -22,7 +22,7 @@
 </div>
 
 > [!NOTE]
-> **Early Preview:** **Milestone 1** (the zero-dependency deterministic core CLI, `.servo/config.toml`, Spec-level Green Flag, `--fast` mode, and zero-network test suite) is implemented and usable today. **Milestones 2–5** (canonical prompts & skill enforcement, the `servo` Orca Bot, parallel `/wave` sprints, and two-tier `/retro` self-improvement) are in active development—see [docs/spec.md](docs/spec.md) for the full architecture specification.
+> **Early Preview:** **Milestones 1–3** (the zero-dependency deterministic core CLI, `.servo/config.toml`, Spec-level Green Flag, `--fast` mode, canonical prompts & 4-layer skill enforcement, `servo prepare`, the `servo` Orca Bot, `watch-pr`, opt-in GitHub Projects v2 board sync, and scrubbed `later` issues) are implemented and usable today. **Milestones 4–5** (parallel `/wave` sprints and two-tier `/retro` self-improvement) are in active development—see [docs/spec.md](docs/spec.md) for the full architecture specification.
 
 ---
 
@@ -265,7 +265,7 @@ Full design details live in [docs/spec.md](docs/spec.md).
 | Milestone | Scope                                                                                                                                                                                                                                     | Status          |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
 | **M1**    | Generalized Core CLI on Bun, `.servo/config.toml`, Spec-level Green Flag, `--fast`, `servo setup` ([plan](docs/plans/2026-12-28-milestone-1-core-cli.md))                                                                                 | **Implemented** |
-| **M2**    | Canonical `prompts/`, `src/core/skills.ts` (4-layer skill enforcement), `servo prepare`, global Orca skills ([design](docs/specs/2026-12-28-milestone-2-design.md) · [plan](docs/plans/2026-12-28-milestone-2-prompts-skills-prepare.md)) | Planned         |
-| **M3**    | `servo` Orca Bot (`bot/SOUL.md`), `watch-pr`, opt-in GitHub Projects v2 board & scrubbed `later` issues                                                                                                                                   | Planned         |
+| **M2**    | Canonical `prompts/`, `src/core/skills.ts` (4-layer skill enforcement), `servo prepare`, global Orca skills ([design](docs/specs/2026-12-28-milestone-2-design.md) · [plan](docs/plans/2026-12-28-milestone-2-prompts-skills-prepare.md)) | **Implemented** |
+| **M3**    | `servo` Orca Bot (`bot/SOUL.md`), `watch-pr`, opt-in GitHub Projects v2 board & scrubbed `later` issues                                                                                                                                   | **Implemented** |
 | **M4**    | Orca-native `/wave`, `resources.sqlite` local Mac leases, automatic Claude → Antigravity quota failover                                                                                                                                   | Planned         |
 | **M5**    | Two-tier `/retro`, `telemetry.sqlite` + `servo stats`, transcript skill-attestation audit                                                                                                                                                 | Planned         |

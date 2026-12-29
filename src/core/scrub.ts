@@ -38,7 +38,7 @@ const SCRUB_RULES: readonly ScrubRule[] = [
   },
   {
     category: "Bearer authorization header",
-    pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b/,
+    pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}(?=$|[^A-Za-z0-9._~+/=-])/,
   },
   {
     category: "embedded URL credentials",
@@ -70,12 +70,12 @@ const SCRUB_RULES: readonly ScrubRule[] = [
   },
   {
     category: "private network host",
-    pattern: /https?:\/\/[^\s/]*\.(?:ts\.net|local)(?:[:/]|$)/i,
+    pattern: /https?:\/\/[^\s/]*\.(?:ts\.net|local)(?=$|[:/?#\s"'`)\],;>]|\.(?![A-Za-z0-9]))/i,
   },
   {
     category: "private IPv4 endpoint",
     pattern:
-      /https?:\/\/(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?:[:/]|$)/,
+      /https?:\/\/(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?=$|[:/?#\s"'`)\],;>]|\.(?![A-Za-z0-9]))/,
   },
 ];
 

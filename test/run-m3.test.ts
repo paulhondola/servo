@@ -728,6 +728,7 @@ describe("M3 run/ready/land/setup integrations", () => {
     });
     expect(withSoul.botSoulPath).toBe(join(repoWithSoul, "bot", "SOUL.md"));
     expect(existsSync(withSoul.botSoulPath!)).toBe(true);
+    expect(withSoul.tools.gh).toBe("gh version 2.99.0 (fake)");
 
     const repoWithoutSoul = makeTempDir("servo-m3-setup-nosoul-");
     writeRel(repoWithoutSoul, "bin/servo.ts", "#!/usr/bin/env bun\n");
@@ -737,5 +738,6 @@ describe("M3 run/ready/land/setup integrations", () => {
       skillDirs: [makeTempDir("servo-m3-skills-2-")],
     });
     expect(withoutSoul.botSoulPath).toBeNull();
+    expect(withoutSoul.tools.gh).toBe("gh version 2.99.0 (fake)");
   });
 });

@@ -77,6 +77,8 @@ describe("scrubPublicText", () => {
     const slackToken = fixture("xoxb-", "1234567890", "-", "abcdef");
     const pemHeader = fixture("-----BEGIN ", "RSA ", "PRIVATE KEY-----");
     const bearerLong = fixture("Bearer", " ", "a".repeat(30));
+    const bearerPad2 = fixture("Bearer", " ", "a".repeat(18), "==");
+    const bearerPad1 = fixture("Bearer", " ", "a".repeat(19), "=");
     const urlPass = fixture("synthetic", "pass");
     const envVal = fixture("synthetic", "value123");
 
@@ -92,6 +94,16 @@ describe("scrubPublicText", () => {
         category: "Bearer authorization header",
         secret: bearerLong,
         text: `Authorization: ${bearerLong}`,
+      },
+      {
+        category: "Bearer authorization header",
+        secret: bearerPad2,
+        text: `Authorization: ${bearerPad2}`,
+      },
+      {
+        category: "Bearer authorization header",
+        secret: bearerPad1,
+        text: `Header (${bearerPad1})`,
       },
       {
         category: "embedded URL credentials",
@@ -128,9 +140,15 @@ describe("scrubPublicText", () => {
       "~/.ssh/id_ed25519",
       "~/.local/state/servo/approvals.sqlite",
       "https://my-mac.tail123.ts.net/api",
+      "https://my-mac.tail123.ts.net in Tailscale",
+      "`http://mybox.local`",
       "http://mybox.local:8080",
+      "http://mybox.local#top",
+      "(http://192.168.1.25)",
       "http://192.168.1.25:3000",
+      "http://10.0.0.5.",
       "http://10.0.0.5/admin",
+      "http://172.16.4.2?debug=1",
       "http://172.16.4.2/db",
     ];
 
@@ -147,9 +165,11 @@ describe("scrubPublicText", () => {
     }
   });
 
-  test("allows clean public markdown with relative paths and public URLs", () => {
+  test("allows clean public markdown, non-private host suffixes, and sibling-prefix paths", () => {
     const input = [
       "Updated `src/core/run.ts` for https://github.com/owner/repo/issues/42.",
+      "Public hosts https://foo.local.example.com and https://10.0.0.5.example.com are allowed.",
+      "Sibling path /srv/app/demo-other/README.md must not be relativized.",
       "Local dev uses localhost without credentials.",
       "```ts",
       'const msg = "ok";',

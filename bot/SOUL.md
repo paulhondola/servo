@@ -55,9 +55,10 @@ Never poll CI in a loop. On `next.step === "ci"`, run:
 servo ci --once
 ```
 
-Exit `0` covers `passed`, `review`, and `pending`. Handle the returned JSON deterministically:
+Exit `0` covers `passed`, `review`, and `pending`; `missing` exits `1` with JSON on stdout (`result: "missing"`). Handle the returned JSON deterministically:
 
 - **`passed`, `review`, `failed`, `failing`, or `conflicted`:** Immediately execute the matching `servo-deliver` step.
+- **`missing` (immediately after `publish`, while GitHub Actions registers the run):** If `prRef` is present on an initial post-push check, arm a shorter `watch-pr` wait (e.g., `--for 15m`) so CI/PR events wake you once Actions registers, link it to the Item, set the Item to `waiting --note "Waiting for CI run to register on <prRef>"`, and end your turn. Only escalate to `Needs you` if a deadline wake still reports `missing` (no workflow configured or CI failed to trigger) or if `prRef` is absent.
 - **`pending` with `fastRunUrl` present (and review not yet recorded for `HEAD`):**
   1. Run `orca automations trigger-options` to check whether `github.workflow_finished` is supported.
   2. If supported, arm a one-shot wait:

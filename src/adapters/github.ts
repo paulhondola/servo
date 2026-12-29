@@ -16,7 +16,7 @@ import {
 } from "../core/run.ts";
 import { scrubPublicText } from "../core/scrub.ts";
 import { phaseWorkspace, workspaceRoots } from "../core/workspace.ts";
-import { addSubIssue, boardSync, resolveParentComponentNumber } from "./board.ts";
+import { addSubIssue, boardSync, resolveParentComponentNumber, resolveRepoSlug } from "./board.ts";
 import { gh, ghWithInput, git, head, isAncestor, isClean, requireCondition } from "./git.ts";
 import { runHooks } from "./hooks.ts";
 
@@ -34,7 +34,7 @@ const CHECKLIST_LINE_PATTERN = /^[ \t]*[-*+][ \t]+\[[ xX]\][ \t]+(.+)$/;
 const UNCHECKED_LINE_PATTERN = /^([ \t]*[-*+][ \t]+\[) (\][ \t]+)(.+)$/;
 const TAKES_OVER_SHORT_PATTERN = /^#(\d+)\s*(?:[:—–-]\s*(.+))$/;
 const TAKES_OVER_URL_PATTERN =
-  /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/(\d+)\s*(?:[:—–-]\s*(.+))$/;
+  /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/issues\/(\d+)\s*(?:[:—–-]\s*(.+))$/;
 
 export interface PullRequest {
   number: number;
@@ -1224,21 +1224,37 @@ export function issueCreate(root: string, options: IssueCreateOptions): IssueCre
   };
 }
 
-function parseTakesOverEntry(entry: string): { number: number; target: string } | null {
+interface ParsedTakesOverEntry {
+  owner?: string;
+  repo?: string;
+  number: number;
+  target: string;
+}
+
+function parseTakesOverEntry(entry: string): ParsedTakesOverEntry | null {
   const trimmed = entry
     .trim()
     .replace(/^[-*+]\s+/, "")
     .trim();
-  const match = TAKES_OVER_SHORT_PATTERN.exec(trimmed) ?? TAKES_OVER_URL_PATTERN.exec(trimmed);
-  if (!match?.[1] || !match[2]) {
-    return null;
+  const shortMatch = TAKES_OVER_SHORT_PATTERN.exec(trimmed);
+  if (shortMatch?.[1] && shortMatch[2]) {
+    const num = Number.parseInt(shortMatch[1], 10);
+    const target = shortMatch[2].trim();
+    if (!Number.isInteger(num) || num < 1 || target.length === 0) {
+      return null;
+    }
+    return { number: num, target };
   }
-  const num = Number.parseInt(match[1], 10);
-  const target = match[2].trim();
-  if (!Number.isInteger(num) || num < 1 || target.length === 0) {
-    return null;
+  const urlMatch = TAKES_OVER_URL_PATTERN.exec(trimmed);
+  if (urlMatch?.[1] && urlMatch[2] && urlMatch[3] && urlMatch[4]) {
+    const num = Number.parseInt(urlMatch[3], 10);
+    const target = urlMatch[4].trim();
+    if (!Number.isInteger(num) || num < 1 || target.length === 0) {
+      return null;
+    }
+    return { owner: urlMatch[1], repo: urlMatch[2], number: num, target };
   }
-  return { number: num, target };
+  return null;
 }
 
 function parseViewedIssue(raw: string): ViewedIssue {
@@ -1267,12 +1283,53 @@ export function tickTakesOver(root: string, entries: readonly string[]): Takeove
   const updated: { number: number; url: string; ticked: string[] }[] = [];
   const warnings: string[] = [];
   const grouped = new Map<number, string[]>();
+  const parsedEntries: ParsedTakesOverEntry[] = [];
 
   for (const entry of entries) {
     const parsed = parseTakesOverEntry(entry);
     if (!parsed) {
       warnings.push(`Skipped takes-over entry without item text: "${entry.trim()}".`);
       continue;
+    }
+    parsedEntries.push(parsed);
+  }
+
+  let currentSlug: { owner: string; name: string } | null = null;
+  const hasUrlEntry = parsedEntries.some(
+    (entry) => entry.owner !== undefined && entry.repo !== undefined,
+  );
+  if (hasUrlEntry) {
+    try {
+      const slug = resolveRepoSlug(root);
+      currentSlug = {
+        owner: slug.owner.trim().toLowerCase(),
+        name: slug.name.trim().toLowerCase(),
+      };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      warnings.push(
+        `Could not resolve current repository slug for takes-over URL entries: ${message}`,
+      );
+    }
+  }
+
+  for (const parsed of parsedEntries) {
+    if (parsed.owner !== undefined && parsed.repo !== undefined) {
+      if (currentSlug === null) {
+        warnings.push(
+          `Skipped takes-over URL entry "${parsed.owner}/${parsed.repo}#${parsed.number}" because current repository slug is unavailable.`,
+        );
+        continue;
+      }
+      if (
+        parsed.owner.toLowerCase() !== currentSlug.owner ||
+        parsed.repo.toLowerCase() !== currentSlug.name
+      ) {
+        warnings.push(
+          `Skipped cross-repo takes-over entry "${parsed.owner}/${parsed.repo}#${parsed.number}" (current repository is "${currentSlug.owner}/${currentSlug.name}").`,
+        );
+        continue;
+      }
     }
     const list = grouped.get(parsed.number) ?? [];
     list.push(parsed.target);
