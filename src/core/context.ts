@@ -88,12 +88,17 @@ function isStrictlyInside(candidateReal: string, baseReal: string): boolean {
   return rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
-function splitSafeRelativeSegments(rawPath: string): string[] | null {
+/** Split a repo-relative POSIX path into safe segments, rejecting absolute, backslash, or `..` segments before normalization. */
+export function splitSafeRelativeSegments(rawPath: string): string[] | null {
   const trimmed = rawPath.trim();
   if (trimmed.length === 0 || trimmed.includes("\0") || trimmed.includes("\\")) {
     return null;
   }
   if (isAbsolute(trimmed) || trimmed.startsWith("/")) {
+    return null;
+  }
+  const rawSegments = trimmed.replace(/\/+$/, "").split("/");
+  if (rawSegments.length === 0 || rawSegments.some((seg) => seg === "..")) {
     return null;
   }
   const normalized = posix.normalize(trimmed).replace(/\/+$/, "");

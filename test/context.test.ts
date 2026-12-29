@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { gatherContext } from "../src/core/context.ts";
+import { gatherContext, splitSafeRelativeSegments } from "../src/core/context.ts";
 import { recordApproval } from "../src/core/approvals.ts";
 import { start } from "../src/core/run.ts";
 import { git, head } from "../src/adapters/git.ts";
@@ -546,5 +546,20 @@ describe("gatherContext", () => {
     for (const warning of result.warnings) {
       expect(warning).toContain("watch.jsonl");
     }
+  });
+
+  test("rejects internal '..' segments before normalizing relative paths", () => {
+    expect(splitSafeRelativeSegments("foo/../AGENTS.md")).toBeNull();
+    expect(splitSafeRelativeSegments("foo//../AGENTS.md")).toBeNull();
+    expect(splitSafeRelativeSegments("../AGENTS.md")).toBeNull();
+    expect(splitSafeRelativeSegments("a/b/..")).toBeNull();
+    expect(splitSafeRelativeSegments("/etc/passwd")).toBeNull();
+    expect(splitSafeRelativeSegments("foo\\bar")).toBeNull();
+    expect(splitSafeRelativeSegments("")).toBeNull();
+    expect(splitSafeRelativeSegments(".")).toBeNull();
+
+    expect(splitSafeRelativeSegments("AGENTS.md")).toEqual(["AGENTS.md"]);
+    expect(splitSafeRelativeSegments("./AGENTS.md")).toEqual(["AGENTS.md"]);
+    expect(splitSafeRelativeSegments("docs/retros/")).toEqual(["docs", "retros"]);
   });
 });
