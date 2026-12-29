@@ -727,7 +727,13 @@ async function main(): Promise<void> {
         const { role, isUi } = parseSkillsArgs(args, usage);
         const currentRun = load(root);
         const config = loadBaseConfig(root, currentRun?.base, currentRun?.allowedRuleFiles);
-        const report = checkAllSkills(root, config, { role, isUi });
+        const report = checkAllSkills(root, config, {
+          role,
+          isUi,
+          repo: currentRun
+            ? { baseRev: currentRun.base, allowedRuleFiles: currentRun.allowedRuleFiles }
+            : undefined,
+        });
         printJson(report);
         if (!report.ok) {
           const missing = report.missingRequired.map((entry) => entry.name).join(", ");
@@ -748,7 +754,10 @@ async function main(): Promise<void> {
             strictRequired: true,
             repo: {
               materializeDir: join(stateDirectory(root), "specs", "skills"),
-              useCheckoutFallback: true,
+              useCheckoutFallback: !currentRun,
+              ...(currentRun
+                ? { baseRev: currentRun.base, allowedRuleFiles: currentRun.allowedRuleFiles }
+                : {}),
             },
           }),
         );

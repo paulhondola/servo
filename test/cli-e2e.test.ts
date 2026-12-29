@@ -1259,5 +1259,42 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
       "impeccable",
       "repo:fixture-check",
     ]);
+
+    // Active run pins `skills check` and `skills resolve` to `run.base` rather than `origin/main` or dirty checkout edits.
+    writeRel(wtRoot, ".servo/skills/fixture-check/SKILL.md", "# MUTATED UNTRUSTED\n");
+    rmSync(join(root, ".servo", "skills", "fixture-check", "SKILL.md"));
+    git(root, "add", "-u", ".servo/skills/fixture-check/SKILL.md");
+    git(root, "commit", "-m", "remove fixture-check on main after run started");
+    git(root, "push", "origin", "main");
+    git(wtRoot, "fetch", "origin");
+
+    const activeCheck = parseJsonStdout<{
+      ok: boolean;
+      required: { name: string }[];
+      missingRequired: unknown[];
+    }>(
+      runCli(wtRoot, ["skills", "check"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        env: cliEnv,
+      }),
+    );
+    expect(activeCheck.ok).toBe(true);
+    expect(activeCheck.missingRequired).toEqual([]);
+    expect(activeCheck.required.map((s) => s.name)).toContain("repo:fixture-check");
+
+    const activeResolve = parseJsonStdout<{
+      required: { name: string; path: string }[];
+    }>(
+      runCli(wtRoot, ["skills", "resolve", "--role", "implementer", "--ui"], {
+        stateHome,
+        fakeBin: fakeGh.fakeBin,
+        env: cliEnv,
+      }),
+    );
+    const activeRepoSkill = activeResolve.required.find((s) => s.name === "repo:fixture-check");
+    expect(activeRepoSkill).toBeDefined();
+    expect(activeRepoSkill!.path).toContain(join("specs", "skills", "fixture-check.md"));
+    expect(readFileSync(activeRepoSkill!.path, "utf8")).toBe("# Fixture Repo Check");
   });
 });
