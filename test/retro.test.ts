@@ -2170,3 +2170,273 @@ describe("prepareRetro", () => {
     expect(archContent).not.toContain("Lesson matching archive.repository only");
   });
 });
+
+describe("M5 CLI end-to-end flow", () => {
+  const BIN_PATH = join(import.meta.dir, "..", "bin", "servo.ts");
+
+  function runCli(
+    cwd: string,
+    args: string[],
+    envOverrides?: Record<string, string>,
+  ): { status: number; stdout: string; stderr: string } {
+    const result = Bun.spawnSync([process.execPath, BIN_PATH, ...args], {
+      cwd,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: {
+        ...process.env,
+        SERVO_STATE_HOME: process.env.SERVO_STATE_HOME!,
+        ...envOverrides,
+      },
+    });
+    return {
+      status: result.exitCode ?? 1,
+      stdout: result.stdout.toString("utf8"),
+      stderr: result.stderr.toString("utf8"),
+    };
+  }
+
+  afterEach(() => {
+    restoreFakeGh();
+  });
+
+  test("spawns bin/servo.ts through dispatch record -> retro resolve -> audit -> prepare retro -> archive -> stats -> watch -> check-cleanup", () => {
+    const { main, wt, pr, run } = setupMergedWorktreeRun({
+      phase: "e2e-cli-m5",
+      prNumber: 901,
+      autoMerge: false,
+      done: false,
+    });
+    installFakeGh({ "901": pr });
+
+    const fakeOrcaPath = join(makeTempDir("servo-cli-m5-orca-"), "orca");
+    writeFileSync(
+      fakeOrcaPath,
+      [
+        "#!/bin/sh",
+        'if [ "$1" = "orchestration" ] && [ "$2" = "worker-read" ]; then',
+        '  printf \'{"ok":true,"result":{"rows":[{"role":"assistant","text":"Read /skills/tdd/SKILL.md and applied it."}]}}\\n\'',
+        "  exit 0",
+        "fi",
+        'printf \'{"ok":true,"result":{"workers":[]}}\\n\'',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    chmodSync(fakeOrcaPath, 0o755);
+
+    const specsDir = join(stateDirectory(wt), "specs");
+    mkdirSync(specsDir, { recursive: true, mode: 0o700 });
+    const workerSpecFile = join(specsDir, "review-correctness-1.md");
+    writeFileSync(workerSpecFile, "# Worker spec\n", "utf8");
+
+    // 1. dispatch record requires SERVO_CLAIM
+    const noClaimDispatch = runCli(wt, [
+      "dispatch",
+      "record",
+      "disp-e2e-1",
+      "--step",
+      "review",
+      "--role",
+      "correctness",
+    ]);
+    expect(noClaimDispatch.status).toBe(1);
+    expect(noClaimDispatch.stdout).toBe("");
+
+    // Acquire deliver claim and record dispatch (verify no double-log in jsonl).
+    const deliverClaim = acquireClaim(wt, "deliver", "sess-e2e-deliver");
+    const recordedRes = runCli(
+      wt,
+      [
+        "dispatch",
+        "record",
+        "disp-e2e-1",
+        "--step",
+        "review",
+        "--role",
+        "correctness",
+        "--agent",
+        "claude",
+        "--model",
+        "sonnet",
+        "--spec-file",
+        workerSpecFile,
+      ],
+      { SERVO_CLAIM: deliverClaim.token },
+    );
+    expect(recordedRes.status).toBe(0);
+    const recordedJson = JSON.parse(recordedRes.stdout) as {
+      dispatchId: string;
+      step: string;
+      role: string;
+      agent: string;
+      model: string;
+    };
+    expect(recordedJson.dispatchId).toBe("disp-e2e-1");
+    expect(recordedJson.step).toBe("review");
+    expect(recordedJson.role).toBe("correctness");
+    expect(recordedJson.agent).toBe("claude");
+    expect(recordedJson.model).toBe("sonnet");
+
+    const logPath = join(stateDirectory(wt), "e2e-cli-m5.jsonl");
+    const dispatchEvents = readFileSync(logPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { command: string[] })
+      .filter((entry) => entry.command[0] === "dispatch");
+    expect(dispatchEvents).toHaveLength(1);
+
+    // Seed a prepare event linking workerSpecFile to a required skill for audit.
+    remember(wt, ["prepare", "review"], {
+      outcome: {
+        step: "review",
+        head: run.head,
+        dispatches: [
+          {
+            role: "correctness",
+            agent: "claude",
+            model: "sonnet",
+            specFile: workerSpecFile,
+            requiredSkills: [{ name: "tdd", path: "/skills/tdd/SKILL.md" }],
+            recommendedSkills: [],
+          },
+        ],
+      },
+    });
+    save(wt, { ...load(wt)!, done: true });
+    releaseClaim(wt, deliverClaim.token);
+
+    // 2. retro resolve --no-orca
+    const resolveRes = runCli(wt, ["retro", "resolve", "--no-orca"]);
+    expect(resolveRes.status).toBe(0);
+    const resolvedJson = JSON.parse(resolveRes.stdout) as {
+      kind: string;
+      pr: { number: number };
+      recordedDispatches: Array<{ dispatchId: string }>;
+    };
+    expect(resolvedJson.kind).toBe("live");
+    expect(resolvedJson.pr.number).toBe(901);
+    expect(resolvedJson.recordedDispatches.map((d) => d.dispatchId)).toEqual(["disp-e2e-1"]);
+
+    // 3. retro audit --max-pages 2
+    const auditRes = runCli(wt, ["retro", "audit", "--max-pages", "2"], {
+      ORCA_CLI_COMMAND: fakeOrcaPath,
+    });
+    expect(auditRes.status).toBe(0);
+    const auditJson = JSON.parse(auditRes.stdout) as {
+      summary: { dispatchesAudited: number; verified: number };
+    };
+    expect(auditJson.summary.dispatchesAudited).toBe(1);
+    expect(auditJson.summary.verified).toBe(1);
+    const auditFile = join(stateDirectory(wt), "retro-audit.json");
+    writeFileSync(auditFile, auditRes.stdout, "utf8");
+
+    // 4. prepare retro --no-orca (runs post-done without active-run claim)
+    const prepareRes = runCli(wt, [
+      "prepare",
+      "retro",
+      "--selector",
+      "901",
+      "--agent",
+      "claude:opus",
+      "--no-orca",
+    ]);
+    expect(prepareRes.status).toBe(0);
+    const prepareJson = JSON.parse(prepareRes.stdout) as {
+      step: string;
+      dispatch: { specFile: string; agent: string };
+    };
+    expect(prepareJson.step).toBe("retro");
+    expect(prepareJson.dispatch.agent).toBe("claude");
+    expect(existsSync(prepareJson.dispatch.specFile)).toBe(true);
+
+    // 5. Commit report on docs/retro-e2e-cli-m5 branch and archive with --scores --audit
+    git(wt, "checkout", "-b", "docs/retro-e2e-cli-m5", "origin/main");
+    const reportPath = "docs/retros/2026-12-30-e2e-cli-m5.md";
+    commitFile(wt, reportPath, "# E2E Retro\n", "docs: add e2e retro");
+
+    const scoresFile = join(stateDirectory(wt), "retro-scores.json");
+    writeFileSync(
+      scoresFile,
+      JSON.stringify({
+        reviewers: [{ role: "correctness", confirmed: 2, falseAlarm: 0, missed: 0 }],
+        postMergeFixes: 0,
+        laterFallout: 0,
+      }),
+      "utf8",
+    );
+
+    // Without SERVO_CLAIM, archive must fail.
+    const unguardedArchive = runCli(wt, [
+      "retro",
+      "archive",
+      reportPath,
+      pr.url,
+      "--scores",
+      scoresFile,
+      "--audit",
+      auditFile,
+    ]);
+    expect(unguardedArchive.status).toBe(1);
+    expect(unguardedArchive.stdout).toBe("");
+
+    const retroClaim = acquireClaim(wt, "retro", "sess-e2e-retro");
+    const archiveRes = runCli(
+      wt,
+      ["retro", "archive", reportPath, pr.url, "--scores", scoresFile, "--audit", auditFile],
+      { SERVO_CLAIM: retroClaim.token },
+    );
+    expect(archiveRes.status).toBe(0);
+    const archiveJson = JSON.parse(archiveRes.stdout) as {
+      pr: { number: number };
+      report: { path: string };
+    };
+    expect(archiveJson.pr.number).toBe(901);
+    expect(archiveJson.report.path).toBe(reportPath);
+    releaseClaim(wt, retroClaim.token);
+
+    // 6. stats reflects the archived run, reviewer score, and skill audit
+    const statsRes = runCli(main, ["stats", "--limit", "5"]);
+    expect(statsRes.status).toBe(0);
+    const statsJson = JSON.parse(statsRes.stdout) as {
+      runs: { total: number };
+      reviewers: Array<{ role: string; confirmed: number }>;
+      skills: Array<{ skillName: string; verified: number }>;
+    };
+    expect(statsJson.runs.total).toBe(1);
+    expect(statsJson.reviewers.find((r) => r.role === "correctness")?.confirmed).toBe(2);
+    expect(statsJson.skills.find((s) => s.skillName === "tdd")?.verified).toBe(1);
+
+    // 7. watch add / bump / list --ready
+    const watchAdd = runCli(main, ["watch", "add", "Record dispatch ids right away"]);
+    expect(watchAdd.status).toBe(0);
+    const watchAdded = JSON.parse(watchAdd.stdout) as { entry: { id: string; count: number } };
+    expect(watchAdded.entry.count).toBe(1);
+
+    const watchBump = runCli(main, ["watch", "bump", watchAdded.entry.id]);
+    expect(watchBump.status).toBe(0);
+    expect(
+      (JSON.parse(watchBump.stdout) as { graduationEligible: boolean }).graduationEligible,
+    ).toBe(true);
+
+    const watchReady = runCli(main, ["watch", "list", "--ready"]);
+    expect(watchReady.status).toBe(0);
+    expect(
+      (JSON.parse(watchReady.stdout) as { entries: Array<{ id: string }> }).entries.map(
+        (entry) => entry.id,
+      ),
+    ).toEqual([watchAdded.entry.id]);
+
+    // 8. retro check-cleanup from outside the target worktree
+    const cleanupRes = runCli(main, ["retro", "check-cleanup", "e2e-cli-m5"]);
+    expect(cleanupRes.status).toBe(0);
+    const cleanupJson = JSON.parse(cleanupRes.stdout) as {
+      ok: boolean;
+      phase: string;
+      nextAction: string;
+    };
+    expect(cleanupJson.ok).toBe(true);
+    expect(cleanupJson.phase).toBe("e2e-cli-m5");
+    expect(cleanupJson.nextAction).toContain("orca worktree rm");
+  });
+});

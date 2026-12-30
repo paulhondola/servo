@@ -27,13 +27,14 @@ import { clearFailover, failoverStatus, setFailover } from "../src/core/failover
 import { gatherFleet } from "../src/core/fleet.ts";
 import { land, update } from "../src/core/land.ts";
 import { parsePlan, parseSpec } from "../src/core/plan.ts";
-import { prepare, summarizePrepareOutcome } from "../src/core/prepare.ts";
+import { prepare, prepareRetro, summarizePrepareOutcome } from "../src/core/prepare.ts";
 import {
   acquireLease,
   listLeases,
   recoverStaleLeases,
   releaseLease,
 } from "../src/core/resources.ts";
+import { archiveRetro, auditRetro, checkCleanup, resolveRetro } from "../src/core/retro.ts";
 import { review } from "../src/core/review.ts";
 import {
   bindItem,
@@ -42,6 +43,7 @@ import {
   inferArtifactKind,
   load,
   note,
+  recordDispatch,
   registerPhasePlan,
   remember,
   round,
@@ -55,6 +57,8 @@ import {
 } from "../src/core/run.ts";
 import { runSetup } from "../src/core/setup.ts";
 import { checkAllSkills, parseSkillTrailers, resolveSkillsForRole } from "../src/core/skills.ts";
+import { queryStats } from "../src/core/telemetry.ts";
+import { addWatch, bumpWatch, listWatch, removeWatch } from "../src/core/watch.ts";
 import {
   bindWorkspacePlan,
   bindWorkspaceSpec,
@@ -420,6 +424,341 @@ function parseFleetArgs(args: string[]): { noGithub: boolean } {
     throw new Error(`Unknown option for fleet: ${arg}. ${usage}`);
   }
   return { noGithub };
+}
+
+function parsePositiveIntOption(value: string | undefined, label: string, usage: string): number {
+  requireCondition(value !== undefined && /^\d+$/.test(value), usage);
+  const parsed = Number.parseInt(value, 10);
+  requireCondition(parsed >= 1, `${label} must be a positive integer.`);
+  return parsed;
+}
+
+function parseStatsArgs(args: string[]): { repo?: string; since?: string; limit?: number } {
+  const usage = "Usage: servo stats [--repo <name>] [--since <iso|Nd>] [--limit <n>].";
+  let repo: string | undefined;
+  let since: string | undefined;
+  let limit: number | undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--repo") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      repo = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--since") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      since = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--limit") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && /^\d+$/.test(value), usage);
+      limit = Number.parseInt(value, 10);
+      i += 1;
+      continue;
+    }
+    throw new Error(`Unknown option for stats: ${arg}. ${usage}`);
+  }
+  return {
+    ...(repo !== undefined ? { repo } : {}),
+    ...(since !== undefined ? { since } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  };
+}
+
+function parseWatchListArgs(args: string[]): {
+  repo?: string;
+  area?: string;
+  readyOnly: boolean;
+} {
+  const usage = "Usage: servo watch list [--repo <name>] [--area <area>] [--ready].";
+  let repo: string | undefined;
+  let area: string | undefined;
+  let readyOnly = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--repo") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      repo = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--area") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      area = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--ready") {
+      readyOnly = true;
+      continue;
+    }
+    throw new Error(`Unknown option for watch list: ${arg}. ${usage}`);
+  }
+  return {
+    ...(repo !== undefined ? { repo } : {}),
+    ...(area !== undefined ? { area } : {}),
+    readyOnly,
+  };
+}
+
+function parseWatchAddArgs(args: string[]): {
+  lesson: string;
+  repo?: string;
+  area?: string;
+  count?: number;
+} {
+  const usage = "Usage: servo watch add <lesson> [--repo <name>] [--area <area>] [--count <n>].";
+  let lesson: string | undefined;
+  let repo: string | undefined;
+  let area: string | undefined;
+  let count: number | undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--repo") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      repo = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--area") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      area = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--count") {
+      count = parsePositiveIntOption(args[i + 1], "Count", usage);
+      i += 1;
+      continue;
+    }
+    requireCondition(!arg.startsWith("--"), `Unknown option for watch add: ${arg}. ${usage}`);
+    requireCondition(lesson === undefined, usage);
+    lesson = arg;
+  }
+  requireCondition(lesson !== undefined && lesson.length > 0, usage);
+  return {
+    lesson,
+    ...(repo !== undefined ? { repo } : {}),
+    ...(area !== undefined ? { area } : {}),
+    ...(count !== undefined ? { count } : {}),
+  };
+}
+
+function parseWatchBumpArgs(args: string[]): { id: string; by?: number } {
+  const usage = "Usage: servo watch bump <id> [--by <n>].";
+  let id: string | undefined;
+  let by: number | undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--by") {
+      by = parsePositiveIntOption(args[i + 1], "Bump amount", usage);
+      i += 1;
+      continue;
+    }
+    requireCondition(!arg.startsWith("--"), `Unknown option for watch bump: ${arg}. ${usage}`);
+    requireCondition(id === undefined, usage);
+    id = arg;
+  }
+  requireCondition(id !== undefined && id.length > 0, usage);
+  return { id, ...(by !== undefined ? { by } : {}) };
+}
+
+function parseDispatchRecordArgs(args: string[]): {
+  dispatchId: string;
+  step: string;
+  role: string;
+  agent?: string;
+  model?: string;
+  specFile?: string;
+} {
+  const usage =
+    "Usage: servo dispatch record <dispatch-id> --step <step> --role <role> [--agent <agent>] [--model <model>] [--spec-file <path>].";
+  let dispatchId: string | undefined;
+  let step: string | undefined;
+  let role: string | undefined;
+  let agent: string | undefined;
+  let model: string | undefined;
+  let specFile: string | undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--step") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      step = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--role") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      role = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--agent") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      agent = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--model") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      model = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--spec-file") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      specFile = isAbsolute(value) ? value : resolve(process.cwd(), value);
+      i += 1;
+      continue;
+    }
+    requireCondition(!arg.startsWith("--"), `Unknown option for dispatch record: ${arg}. ${usage}`);
+    requireCondition(dispatchId === undefined, usage);
+    dispatchId = arg;
+  }
+  requireCondition(dispatchId !== undefined && step !== undefined && role !== undefined, usage);
+  return {
+    dispatchId,
+    step,
+    role,
+    ...(agent !== undefined ? { agent } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(specFile !== undefined ? { specFile } : {}),
+  };
+}
+
+function parseRetroResolveArgs(args: string[]): { selector?: string; noOrca: boolean } {
+  const usage = "Usage: servo retro resolve [<plan-or-PR>] [--no-orca].";
+  let selector: string | undefined;
+  let noOrca = false;
+  for (const arg of args) {
+    if (arg === "--no-orca") {
+      noOrca = true;
+      continue;
+    }
+    requireCondition(!arg.startsWith("--"), `Unknown option for retro resolve: ${arg}. ${usage}`);
+    requireCondition(selector === undefined, usage);
+    selector = arg;
+  }
+  return { ...(selector !== undefined ? { selector } : {}), noOrca };
+}
+
+function parseRetroAuditArgs(args: string[]): { selector?: string; maxPages?: number } {
+  const usage = "Usage: servo retro audit [<plan-or-PR>] [--max-pages <n>].";
+  let selector: string | undefined;
+  let maxPages: number | undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--max-pages") {
+      maxPages = parsePositiveIntOption(args[i + 1], "max-pages", usage);
+      i += 1;
+      continue;
+    }
+    requireCondition(!arg.startsWith("--"), `Unknown option for retro audit: ${arg}. ${usage}`);
+    requireCondition(selector === undefined, usage);
+    selector = arg;
+  }
+  return {
+    ...(selector !== undefined ? { selector } : {}),
+    ...(maxPages !== undefined ? { maxPages } : {}),
+  };
+}
+
+function parseRetroArchiveArgs(args: string[]): {
+  reportPath: string;
+  selector?: string;
+  scoresPath?: string;
+  auditPath?: string;
+} {
+  const usage =
+    "Usage: servo retro archive <report-path> [<selector>] [--scores <file>] [--audit <file>].";
+  let reportPath: string | undefined;
+  let selector: string | undefined;
+  let scoresPath: string | undefined;
+  let auditPath: string | undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--scores") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      scoresPath = isAbsolute(value) ? value : resolve(process.cwd(), value);
+      i += 1;
+      continue;
+    }
+    if (arg === "--audit") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      auditPath = isAbsolute(value) ? value : resolve(process.cwd(), value);
+      i += 1;
+      continue;
+    }
+    requireCondition(!arg.startsWith("--"), `Unknown option for retro archive: ${arg}. ${usage}`);
+    if (reportPath === undefined) {
+      reportPath = arg;
+    } else if (selector === undefined) {
+      selector = arg;
+    } else {
+      throw new Error(usage);
+    }
+  }
+  requireCondition(reportPath !== undefined, usage);
+  return {
+    reportPath,
+    ...(selector !== undefined ? { selector } : {}),
+    ...(scoresPath !== undefined ? { scoresPath } : {}),
+    ...(auditPath !== undefined ? { auditPath } : {}),
+  };
+}
+
+function parsePrepareRetroArgs(args: string[]): {
+  selector?: string;
+  agent?: string;
+  noOrca: boolean;
+} {
+  const usage = "Usage: servo prepare retro [--selector <plan|PR>] [--agent <id>] [--no-orca].";
+  let selector: string | undefined;
+  let agent: string | undefined;
+  let noOrca = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--selector") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      selector = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--agent") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      agent = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--no-orca") {
+      noOrca = true;
+      continue;
+    }
+    throw new Error(`Unknown option for prepare retro: ${arg}. ${usage}`);
+  }
+  return {
+    ...(selector !== undefined ? { selector } : {}),
+    ...(agent !== undefined ? { agent } : {}),
+    noOrca,
+  };
 }
 
 function printJson(value: unknown): void {
@@ -1070,6 +1409,42 @@ async function main(): Promise<void> {
     );
   }
 
+  if (command === "stats") {
+    printJson(queryStats(parseStatsArgs(rest)));
+    return;
+  }
+
+  if (command === "watch") {
+    const [sub, ...args] = rest;
+    if (sub === "list") {
+      printJson(listWatch(parseWatchListArgs(args)));
+      return;
+    }
+    if (sub === "add") {
+      const { lesson, repo, area, count } = parseWatchAddArgs(args);
+      printJson(
+        addWatch(lesson, {
+          ...(repo !== undefined ? { repo } : {}),
+          ...(area !== undefined ? { area } : {}),
+          ...(count !== undefined ? { count } : {}),
+        }),
+      );
+      return;
+    }
+    if (sub === "bump") {
+      const { id, by } = parseWatchBumpArgs(args);
+      printJson(bumpWatch(id, by !== undefined ? { by } : undefined));
+      return;
+    }
+    if (sub === "remove" && args.length === 1 && !args[0]!.startsWith("--")) {
+      printJson(removeWatch(args[0]!));
+      return;
+    }
+    throw new Error(
+      "Usage: servo watch <list [--repo <name>] [--area <area>] [--ready]|add <lesson> [--repo <name>] [--area <area>] [--count <n>]|bump <id> [--by <n>]|remove <id>>.",
+    );
+  }
+
   const root = git(process.cwd(), "rev-parse", "--show-toplevel").trim();
 
   switch (command) {
@@ -1235,6 +1610,18 @@ async function main(): Promise<void> {
     }
 
     case "prepare": {
+      if (rest[0] === "retro") {
+        const { selector, agent, noOrca } = parsePrepareRetroArgs(rest.slice(1));
+        printJson(
+          prepareRetro(root, {
+            ...(selector !== undefined ? { selector } : {}),
+            ...(agent !== undefined ? { agent } : {}),
+            noOrca,
+            promptsRoot: resolve(import.meta.dir, "..", "prompts"),
+          }),
+        );
+        return;
+      }
       const { step, agent } = parsePrepareArgs(rest);
       try {
         const manifest = withClaim(root, token, () => {
@@ -1253,6 +1640,57 @@ async function main(): Promise<void> {
         throw error;
       }
       return;
+    }
+
+    case "dispatch": {
+      const [sub, ...args] = rest;
+      if (sub === "record") {
+        const parsed = parseDispatchRecordArgs(args);
+        try {
+          // recordDispatch() logs via remember() internally, so avoid double-logging with runGuarded.
+          const recorded = withClaim(root, token, () => recordDispatch(root, parsed));
+          printJson(recorded);
+        } catch (error) {
+          recordRefusal(root, token, argv, error);
+          throw error;
+        }
+        return;
+      }
+      throw new Error(
+        "Usage: servo dispatch record <dispatch-id> --step <step> --role <role> [--agent <agent>] [--model <model>] [--spec-file <path>].",
+      );
+    }
+
+    case "retro": {
+      const [sub, ...args] = rest;
+      if (sub === "resolve") {
+        const { selector, noOrca } = parseRetroResolveArgs(args);
+        printJson(resolveRetro(root, selector, { noOrca }));
+        return;
+      }
+      if (sub === "audit") {
+        const { selector, maxPages } = parseRetroAuditArgs(args);
+        printJson(auditRetro(root, selector, maxPages !== undefined ? { maxPages } : undefined));
+        return;
+      }
+      if (sub === "archive") {
+        const { reportPath, selector, scoresPath, auditPath } = parseRetroArchiveArgs(args);
+        const archived = withClaim(root, token, () =>
+          archiveRetro(root, reportPath, selector, {
+            ...(scoresPath !== undefined ? { scoresPath } : {}),
+            ...(auditPath !== undefined ? { auditPath } : {}),
+          }),
+        );
+        printJson(archived);
+        return;
+      }
+      if (sub === "check-cleanup" && args.length === 1 && !args[0]!.startsWith("--")) {
+        printJson(checkCleanup(root, args[0]!));
+        return;
+      }
+      throw new Error(
+        "Usage: servo retro <resolve [<plan-or-PR>] [--no-orca]|audit [<plan-or-PR>] [--max-pages <n>]|archive <report-path> [<selector>] [--scores <file>] [--audit <file>]|check-cleanup <phase>>.",
+      );
     }
 
     case "task": {

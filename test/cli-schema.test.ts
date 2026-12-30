@@ -221,6 +221,93 @@ describe("declarative CLI schema", () => {
     expect(leaseListNoAll.stderr).toMatch(/--all/i);
   });
 
+  test("repo-independent stats, watch, and help payloads for M5 commands work outside a git repo", () => {
+    const plainDir = makeTempDir("servo-cli-schema-m5-plain-");
+    const stateHome = process.env.SERVO_STATE_HOME!;
+
+    // help payloads for M5 commands
+    for (const cmd of ["retro", "dispatch", "stats", "watch"]) {
+      const res = runCli(plainDir, ["help", cmd], stateHome);
+      expect(res.status).toBe(0);
+      const parsed = JSON.parse(res.stdout) as { command: CliCommandSchema; usage: string };
+      expect(parsed.command.name).toBe(cmd);
+      expect(parsed.usage).toContain(cmd);
+    }
+
+    // stats works outside a git repo before any telemetry.sqlite exists
+    const statsRes = runCli(plainDir, ["stats", "--since", "30d", "--limit", "5"], stateHome);
+    expect(statsRes.status).toBe(0);
+    const statsJson = JSON.parse(statsRes.stdout) as {
+      filters: { repo: string | null; since: string | null; limit: number };
+      runs: { total: number };
+    };
+    expect(statsJson.filters.repo).toBeNull();
+    expect(statsJson.filters.since).not.toBeNull();
+    expect(statsJson.filters.limit).toBe(5);
+    expect(statsJson.runs.total).toBe(0);
+
+    // invalid stats option fails closed with single-line stderr
+    const badStats = runCli(plainDir, ["stats", "--bogus"], stateHome);
+    expect(badStats.status).toBe(1);
+    expect(badStats.stdout).toBe("");
+    expect(badStats.stderr.trim().split("\n")).toHaveLength(1);
+
+    // watch list/add/bump/remove work outside a git repo
+    const emptyList = runCli(plainDir, ["watch", "list"], stateHome);
+    expect(emptyList.status).toBe(0);
+    expect(JSON.parse(emptyList.stdout)).toEqual({ entries: [], warnings: [] });
+
+    const added = runCli(
+      plainDir,
+      ["watch", "add", "Always check symlink guards", "--repo", "demo", "--area", "security"],
+      stateHome,
+    );
+    expect(added.status).toBe(0);
+    const addedJson = JSON.parse(added.stdout) as {
+      entry: { id: string; lesson: string; repo: string; area: string; count: number };
+      created: boolean;
+      graduationEligible: boolean;
+    };
+    expect(addedJson.created).toBe(true);
+    expect(addedJson.graduationEligible).toBe(false);
+    expect(addedJson.entry.count).toBe(1);
+    expect(addedJson.entry.repo).toBe("demo");
+    expect(addedJson.entry.area).toBe("security");
+
+    const bumped = runCli(plainDir, ["watch", "bump", addedJson.entry.id, "--by", "1"], stateHome);
+    expect(bumped.status).toBe(0);
+    const bumpedJson = JSON.parse(bumped.stdout) as {
+      entry: { id: string; count: number };
+      graduationEligible: boolean;
+    };
+    expect(bumpedJson.entry.count).toBe(2);
+    expect(bumpedJson.graduationEligible).toBe(true);
+
+    const readyList = runCli(
+      plainDir,
+      ["watch", "list", "--repo", "demo", "--area", "security", "--ready"],
+      stateHome,
+    );
+    expect(readyList.status).toBe(0);
+    const readyJson = JSON.parse(readyList.stdout) as { entries: Array<{ id: string }> };
+    expect(readyJson.entries.map((entry) => entry.id)).toEqual([addedJson.entry.id]);
+
+    const removed = runCli(plainDir, ["watch", "remove", addedJson.entry.id], stateHome);
+    expect(removed.status).toBe(0);
+    const removedJson = JSON.parse(removed.stdout) as { removed: { id: string } };
+    expect(removedJson.removed.id).toBe(addedJson.entry.id);
+
+    const afterRemove = runCli(plainDir, ["watch", "list"], stateHome);
+    expect(afterRemove.status).toBe(0);
+    expect(JSON.parse(afterRemove.stdout)).toEqual({ entries: [], warnings: [] });
+
+    // unknown watch flag fails closed
+    const badWatch = runCli(plainDir, ["watch", "list", "--unknown"], stateHome);
+    expect(badWatch.status).toBe(1);
+    expect(badWatch.stdout).toBe("");
+    expect(badWatch.stderr.trim().split("\n")).toHaveLength(1);
+  });
+
   test("servo lease recover --expired-only preserves live leases with 0 workers while reclaiming expired ones", () => {
     const stateHome = process.env.SERVO_STATE_HOME!;
     const repo = makeTempDir("servo-cli-recover-repo-");
