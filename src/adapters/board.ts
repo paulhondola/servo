@@ -582,7 +582,11 @@ function verifyOriginRegularFile(
   return { specPath: normalized, content };
 }
 
-function findSpecPathInTexts(texts: readonly string[], specsDir: string): string | null {
+function findSpecPathInTexts(
+  texts: readonly string[],
+  specsDir: string,
+  blobPrefix: string,
+): string | null {
   for (const text of texts) {
     const marker = /<!--\s*servo-spec:\s*([^\r\n>]+?)\s*-->/i.exec(text);
     if (marker?.[1]) {
@@ -591,7 +595,7 @@ function findSpecPathInTexts(texts: readonly string[], specsDir: string): string
   }
   const normalizedSpecsDir = posix.normalize(specsDir.replaceAll("\\", "/")).replace(/\/+$/, "");
   const fallbackPattern = new RegExp(
-    `(?:^|[\\s\`'"(])(${escapeRegex(normalizedSpecsDir)}/[^\\s\`'")>]+)`,
+    `(?:^|[\\s\`'"(<])(?:${escapeRegex(blobPrefix)})?(${escapeRegex(normalizedSpecsDir)}/[^\\s\`'")>#?]+)`,
     "i",
   );
   for (const text of texts) {
@@ -610,8 +614,12 @@ function extractSharedSpecPath(
   bodyTexts: readonly string[],
   commentTexts: readonly string[],
   specsDir: string,
+  blobPrefix: string,
 ): string | null {
-  return findSpecPathInTexts(bodyTexts, specsDir) ?? findSpecPathInTexts(commentTexts, specsDir);
+  return (
+    findSpecPathInTexts(bodyTexts, specsDir, blobPrefix) ??
+    findSpecPathInTexts(commentTexts, specsDir, blobPrefix)
+  );
 }
 
 function deriveCardKey(
@@ -856,7 +864,12 @@ export function boardCheck(
           commentTexts.push(comment.body);
         }
       }
-      const rawSpecPath = extractSharedSpecPath(bodyTexts, commentTexts, cfg.paths.specsDir);
+      const rawSpecPath = extractSharedSpecPath(
+        bodyTexts,
+        commentTexts,
+        cfg.paths.specsDir,
+        `https://github.com/${slug.owner}/${slug.name}/blob/${cfg.defaultBranch}/`,
+      );
       requireCondition(
         rawSpecPath !== null,
         `Multi-card component #${parent.number} has no linked shared spec in its body or comments.`,

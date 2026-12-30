@@ -851,7 +851,8 @@ describe("boardCheck", () => {
     expect(res.component?.specPath).toBe("docs/specs/real.md");
   });
 
-  test("strips trailing sentence punctuation from fallback prose spec paths in Component text", () => {
+  /** Check card #72 of a two-card Component whose body is `body`; `docs/specs/real.md` is on `origin/main`. */
+  function checkCardOfComponent(body: string) {
     const { root } = createRepoWithOrigin(enabledBoardConfig());
     commitFile(
       root,
@@ -870,7 +871,7 @@ describe("boardCheck", () => {
             number: 172,
             title: "Component",
             state: "OPEN",
-            body: "See docs/specs/real.md.",
+            body,
             labels: ["component"],
             comments: [],
             subIssues: [
@@ -883,9 +884,36 @@ describe("boardCheck", () => {
       items: [],
     });
 
-    const res = boardCheck(root, 72);
+    return boardCheck(root, 72);
+  }
+
+  test("strips trailing sentence punctuation from fallback prose spec paths in Component text", () => {
+    const res = checkCardOfComponent("See docs/specs/real.md.");
     expect(res.ok).toBe(true);
     expect(res.component?.specPath).toBe("docs/specs/real.md");
+  });
+
+  test("accepts a link to this repository's default branch as the Component's shared spec", () => {
+    const url = "https://github.com/octocat/demo/blob/main/docs/specs/real.md";
+    for (const body of [
+      `Spec: [Real](${url})`,
+      `Spec: ${url}.`,
+      `<${url}>`,
+      `[Must](${url}#must)`,
+    ]) {
+      expect(checkCardOfComponent(body).component?.specPath, body).toBe("docs/specs/real.md");
+    }
+  });
+
+  test("a link to another repository, branch or commit is not a spec link", () => {
+    for (const place of [
+      "octocat/other/blob/main",
+      "octocat/demo/blob/feat/x",
+      "octocat/demo/blob/0a1b2c3",
+    ]) {
+      const body = `[Real](https://github.com/${place}/docs/specs/real.md)`;
+      expect(() => checkCardOfComponent(body), place).toThrow(/no linked shared spec/);
+    }
   });
 });
 
