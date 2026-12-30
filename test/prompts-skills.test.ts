@@ -23,6 +23,7 @@ const EXPECTED_PROMPTS = [
   "prompts/ci-fixer.md",
   "prompts/review-fixer.md",
   "prompts/merge-resolver.md",
+  "prompts/retro.md",
   "prompts/review-protocol.md",
   "prompts/reviewers/correctness.md",
   "prompts/reviewers/architecture.md",
@@ -44,7 +45,7 @@ function readPrompt(relPath: string): string {
 }
 
 describe("prompts/ canonical provider-neutral library", () => {
-  test("contains all 15 expected prompt files and each is non-empty (> 200 chars)", () => {
+  test("contains all 16 expected prompt files and each is non-empty (> 200 chars)", () => {
     for (const relPath of EXPECTED_PROMPTS) {
       const fullPath = join(REPO_ROOT, relPath);
       expect(existsSync(fullPath), `missing prompt file: ${relPath}`).toBe(true);

@@ -1066,6 +1066,8 @@ function roleSkillKeys(role: string): { always: string[]; ui: string[] } {
       return { always: ["plan_checker"], ui: [] };
     case "merge-resolver":
       return { always: ["merge_resolver"], ui: [] };
+    case "retro":
+      return { always: ["retro"], ui: [] };
     default:
       if (role.startsWith("reviewer:")) {
         const reviewerRole = role.slice("reviewer:".length).trim();
