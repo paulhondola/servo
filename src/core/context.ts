@@ -2,8 +2,9 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, type Stats } from "
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
 
 import { gh } from "../adapters/git.ts";
-import { loadBaseConfig, loadConfig, stateHome, type ServoConfig } from "./config.ts";
+import { loadBaseConfig, loadConfig, type ServoConfig } from "./config.ts";
 import { load } from "./run.ts";
+import { readWatchEntries } from "./watch.ts";
 
 const ISSUE_EXCERPT_LIMIT = 240;
 const ISSUE_LIST_LIMIT = 30;
@@ -363,126 +364,24 @@ function collectGlobalWatch(
   areas: readonly string[],
   warnings: string[],
 ): GlobalWatchEntry[] {
-  const baseState = stateHome();
-  const baseStat = lstatOrNull(baseState, "SERVO_STATE_HOME", warnings);
-  if (baseStat === null || !baseStat.isDirectory()) {
-    return [];
-  }
-  let baseReal: string;
-  try {
-    baseReal = realpathSync(baseState);
-  } catch {
-    warnings.push("Skipping global watch lessons: could not resolve SERVO_STATE_HOME.");
-    return [];
-  }
-
-  const lessonsDir = join(baseState, "lessons");
-  const lessonsStat = lstatOrNull(lessonsDir, "lessons", warnings);
-  if (lessonsStat === null) {
-    return [];
-  }
-  if (lessonsStat.isSymbolicLink()) {
-    warnings.push("Skipping symlinked global lessons directory: lessons.");
-    return [];
-  }
-  if (!lessonsStat.isDirectory()) {
-    warnings.push("Skipping global lessons directory: lessons is not a regular directory.");
-    return [];
-  }
-  let lessonsReal: string;
-  try {
-    lessonsReal = realpathSync(lessonsDir);
-  } catch {
-    warnings.push("Skipping global lessons directory: could not resolve real path.");
-    return [];
-  }
-  if (!isStrictlyInside(lessonsReal, baseReal)) {
-    warnings.push("Skipping global lessons directory outside SERVO_STATE_HOME: lessons.");
-    return [];
-  }
-
-  const watchPath = join(lessonsDir, "watch.jsonl");
-  const watchStat = lstatOrNull(watchPath, "lessons/watch.jsonl", warnings);
-  if (watchStat === null) {
-    return [];
-  }
-  if (watchStat.isSymbolicLink()) {
-    warnings.push("Skipping symlinked global watch file: lessons/watch.jsonl.");
-    return [];
-  }
-  if (!watchStat.isFile()) {
-    warnings.push("Skipping global watch file: lessons/watch.jsonl is not a regular file.");
-    return [];
-  }
-  let watchReal: string;
-  try {
-    watchReal = realpathSync(watchPath);
-  } catch {
-    warnings.push("Skipping global watch file: could not resolve lessons/watch.jsonl.");
-    return [];
-  }
-  if (!isStrictlyInside(watchReal, lessonsReal)) {
-    warnings.push("Skipping global watch file outside lessons directory: lessons/watch.jsonl.");
-    return [];
-  }
-
-  let content: string;
-  try {
-    content = readFileSync(watchPath, "utf8");
-  } catch {
-    warnings.push("Skipping global watch file: could not read lessons/watch.jsonl.");
-    return [];
-  }
-
-  const repoLower = repoName.toLowerCase();
-  const entries: GlobalWatchEntry[] = [];
-  const lines = content.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i]!.trim();
-    if (trimmed.length === 0) {
-      continue;
+  const result = readWatchEntries({ repo: repoName, areas });
+  warnings.push(...result.warnings);
+  return result.entries.map((entry) => {
+    const mapped: GlobalWatchEntry = { lesson: entry.lesson };
+    if (entry.repo !== undefined) {
+      mapped.repo = entry.repo;
     }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      warnings.push(`Skipping malformed JSON line in watch.jsonl:${i + 1}.`);
-      continue;
+    if (entry.area !== undefined) {
+      mapped.area = entry.area;
     }
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      warnings.push(`Skipping invalid entry in watch.jsonl:${i + 1}: expected JSON object.`);
-      continue;
+    if (entry.count > 1 || entry.addedAt.length > 0) {
+      mapped.count = entry.count;
     }
-    const obj = parsed as Record<string, unknown>;
-    if (typeof obj.lesson !== "string" || obj.lesson.trim().length === 0) {
-      warnings.push(
-        `Skipping invalid entry in watch.jsonl:${i + 1}: missing non-empty "lesson" string.`,
-      );
-      continue;
+    if (entry.addedAt.length > 0) {
+      mapped.addedAt = entry.addedAt;
     }
-    const entry: GlobalWatchEntry = { lesson: obj.lesson.trim() };
-    if (typeof obj.repo === "string" && obj.repo.trim().length > 0) {
-      entry.repo = obj.repo.trim();
-    }
-    if (typeof obj.area === "string" && obj.area.trim().length > 0) {
-      entry.area = obj.area.trim();
-    }
-    if (typeof obj.count === "number" && Number.isFinite(obj.count)) {
-      entry.count = obj.count;
-    }
-    if (typeof obj.addedAt === "string" && obj.addedAt.trim().length > 0) {
-      entry.addedAt = obj.addedAt.trim();
-    }
-
-    if (entry.repo !== undefined && entry.repo.toLowerCase() !== repoLower) {
-      continue;
-    }
-    if (!matchesAnyArea([entry.area ?? "", entry.lesson], areas)) {
-      continue;
-    }
-    entries.push(entry);
-  }
-  return entries;
+    return mapped;
+  });
 }
 
 function parseWatchSections(relPath: string, markdown: string): RepoWatchSection[] {

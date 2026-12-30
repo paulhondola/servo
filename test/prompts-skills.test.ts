@@ -23,6 +23,7 @@ const EXPECTED_PROMPTS = [
   "prompts/ci-fixer.md",
   "prompts/review-fixer.md",
   "prompts/merge-resolver.md",
+  "prompts/retro.md",
   "prompts/review-protocol.md",
   "prompts/reviewers/correctness.md",
   "prompts/reviewers/architecture.md",
@@ -44,7 +45,7 @@ function readPrompt(relPath: string): string {
 }
 
 describe("prompts/ canonical provider-neutral library", () => {
-  test("contains all 15 expected prompt files and each is non-empty (> 200 chars)", () => {
+  test("contains all 16 expected prompt files and each is non-empty (> 200 chars)", () => {
     for (const relPath of EXPECTED_PROMPTS) {
       const fullPath = join(REPO_ROOT, relPath);
       expect(existsSync(fullPath), `missing prompt file: ${relPath}`).toBe(true);
@@ -147,11 +148,12 @@ const EXPECTED_SKILLS = [
   "servo-deliver",
   "servo-fast",
   "servo-phase",
+  "servo-retro",
   "servo-review",
 ] as const;
 
 describe("skills/ global Orca skills", () => {
-  test("all 5 global Orca skills exist with valid YAML frontmatter, load orca-cli guide, contain zero Groundly hardcoding, and are symlinked by servo setup", () => {
+  test("all 6 global Orca skills exist with valid YAML frontmatter, load orca-cli guide, contain zero Groundly hardcoding, and are symlinked by servo setup", () => {
     const skillsDir = join(REPO_ROOT, "skills");
     for (const skillName of EXPECTED_SKILLS) {
       const skillPath = join(skillsDir, skillName, "SKILL.md");
@@ -203,7 +205,7 @@ describe("skills/ global Orca skills", () => {
     }
   });
 
-  test("servo-cli documents live schema discovery, M4 commands, workflow routing, and trust boundaries without target-repo hardcoding", () => {
+  test("servo-cli documents live schema discovery, M4/M5 commands, workflow routing, and trust boundaries without target-repo hardcoding", () => {
     const cliSkill = readFileSync(join(REPO_ROOT, "skills/servo-cli/SKILL.md"), "utf8");
     expect(cliSkill).toContain("servo agent-context");
     expect(cliSkill).toContain("servo help");
@@ -212,17 +214,54 @@ describe("skills/ global Orca skills", () => {
     expect(cliSkill).toContain("servo context");
     expect(cliSkill).toContain("servo lease");
     expect(cliSkill).toContain("servo failover");
+    expect(cliSkill).toContain("servo dispatch");
+    expect(cliSkill).toContain("servo retro");
+    expect(cliSkill).toContain("servo stats");
+    expect(cliSkill).toContain("servo watch");
     expect(cliSkill).toContain("servo-phase");
     expect(cliSkill).toContain("servo-fast");
     expect(cliSkill).toContain("servo-deliver");
+    expect(cliSkill).toContain("servo-retro");
     expect(cliSkill).toContain("servo-review");
     expect(cliSkill).toContain("SERVO_CLAIM");
     expect(cliSkill).toContain("servo greenflag --yes");
     expect(cliSkill).toContain("run.json");
+    expect(cliSkill).toContain("telemetry.sqlite");
+    expect(cliSkill).toContain("lessons/watch.jsonl");
     expect(cliSkill).toMatch(/untrusted/i);
     expect(cliSkill, "Groundly-specific string found in skills/servo-cli/SKILL.md").not.toMatch(
       FORBIDDEN_GROUNDLY_PATTERN,
     );
+  });
+
+  test("prompts/retro.md and skills/servo-retro/SKILL.md document M5 retro workflow, telemetry/watch commands, and safe teardown without target-repo hardcoding", () => {
+    const retroPrompt = readPrompt("prompts/retro.md");
+    const retroSkill = readFileSync(join(REPO_ROOT, "skills/servo-retro/SKILL.md"), "utf8");
+
+    expect(retroPrompt).toContain("servo retro resolve");
+    expect(retroPrompt).toContain("servo retro audit");
+    expect(retroPrompt).toContain("servo stats");
+    expect(retroPrompt).toContain("servo watch");
+    expect(retroPrompt).toContain("docs/retro-");
+
+    expect(retroSkill).toContain("servo retro resolve");
+    expect(retroSkill).toContain("servo retro audit");
+    expect(retroSkill).toContain("servo retro archive");
+    expect(retroSkill).toContain("servo retro check-cleanup");
+    expect(retroSkill).toContain("servo watch");
+    expect(retroSkill).toContain("servo stats");
+    expect(retroSkill).toContain("servo prepare retro");
+    expect(retroSkill).toContain("orca worktree rm");
+    expect(retroSkill).toContain("servo claim acquire retro");
+    expect(retroSkill).toContain("servo claim recover <owner> retro");
+    expect(retroSkill).toContain("servo claim release");
+    expect(retroSkill).toContain("telemetry.sqlite");
+    expect(retroSkill).toContain("lessons/watch.jsonl");
+    expect(retroSkill).toContain("docs/retro-");
+    expect(retroSkill, "Groundly-specific string found in skills/servo-retro/SKILL.md").not.toMatch(
+      FORBIDDEN_GROUNDLY_PATTERN,
+    );
+    expect(retroSkill).not.toMatch(/GROUNDLY|factory\/src/i);
   });
 
   test("servo-phase, servo-fast, and servo-deliver reference M3/M4 commands and Bot handoff without target-repo hardcoding", () => {
@@ -241,6 +280,8 @@ describe("skills/ global Orca skills", () => {
     expect(fast).toMatch(/servo.*bot/i);
     expect(fast).toContain("/servo-deliver");
 
+    expect(deliver).toContain("servo dispatch record");
+    expect(deliver).toContain("servo-retro");
     expect(deliver).toContain("servo issue create");
     expect(deliver).toContain("servo item bind");
     expect(deliver).toContain("--item");
@@ -306,6 +347,15 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
     expect(content).toContain("--runs-in chat");
     expect(content).toContain("servo lease");
     expect(content).toContain("servo failover");
+    expect(content).toContain("servo dispatch record");
+    expect(content).toContain("servo-retro");
+    expect(content).toContain("servo prepare retro");
+    expect(content).toContain("telemetry.sqlite");
+    expect(content).toContain("lessons/watch.jsonl");
+    expect(content).toContain("servo retro archive");
+    expect(content).toContain("servo watch");
+    expect(content).toContain("servo retro check-cleanup");
+    expect(content).toContain("orca worktree rm");
     expect(content).toContain("wakeAt");
     expect(content).toContain("+5m");
   });

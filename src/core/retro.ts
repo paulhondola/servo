@@ -1,0 +1,1846 @@
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  type Stats,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+
+import { branch, gh, git, head, requireCondition } from "../adapters/git.ts";
+import {
+  getOrcaSearchStatus,
+  listOrcaWorkers,
+  readOrcaWorkerTranscript,
+  searchOrcaSessions,
+  type OrcaRunner,
+  type OrcaSearchHit,
+  type OrcaTranscriptEntry,
+  type OrcaWorkerSummary,
+} from "../adapters/orca.ts";
+import { loadConfig, stateHome, type ServoConfig } from "./config.ts";
+import { parsePlan } from "./plan.ts";
+import {
+  collectRunHistoryPaths,
+  load,
+  readMergedRunHistory,
+  type HistoryEvent,
+  type PullRequestLike,
+  type RecordedDispatch,
+  type Run,
+} from "./run.ts";
+import { parseSkillTrailers } from "./skills.ts";
+import {
+  recordRunTelemetry,
+  type ReviewerScoreInput,
+  type SkillAuditRecordInput,
+  type SkillAuditVerdict,
+} from "./telemetry.ts";
+import {
+  archiveDirectory,
+  phaseWorkspace,
+  stateDirectory,
+  validateWorkspaceRemoval,
+  workspaceRoots,
+  type CleanupCheckResult,
+} from "./workspace.ts";
+
+export interface RetroArchive {
+  repository: string;
+  phase: string | null;
+  pr: { url: string; number: number };
+  run: Run;
+  dispatches: RecordedDispatch[];
+  history: string;
+  report: { path: string; commit: string };
+  mergedBeforeReady?: boolean;
+}
+
+export interface RetroSessionSearchResult {
+  available: boolean;
+  enabled: boolean;
+  phase: string | null;
+  query: string | null;
+  hits: OrcaSearchHit[];
+  truncated: boolean;
+  warning?: string;
+}
+
+export type RetroResolution =
+  | {
+      kind: "live";
+      root: string;
+      repository: string;
+      phase: string | null;
+      pr: PullRequestLike;
+      run: Run;
+      mergedBeforeReady: boolean;
+      retrosDir: string;
+      previousRetros: string[];
+      historyPaths: string[];
+      eventCount: number;
+      recordedDispatches: RecordedDispatch[];
+      discoveredWorkers: OrcaWorkerSummary[];
+      sessionSearch: RetroSessionSearchResult | null;
+      warnings: string[];
+    }
+  | {
+      kind: "archive";
+      archivePath: string;
+      repository: string;
+      phase: string | null;
+      pr: { url: string; number: number };
+      run: Run;
+      report: { path: string; commit: string };
+      mergedBeforeReady: boolean;
+      retrosDir: string;
+      previousRetros: string[];
+      historyPaths: string[];
+      eventCount: number;
+      recordedDispatches: RecordedDispatch[];
+      discoveredWorkers: OrcaWorkerSummary[];
+      sessionSearch: RetroSessionSearchResult | null;
+      warnings: string[];
+    }
+  | {
+      kind: "pr";
+      repository: string;
+      pr: PullRequestLike;
+      retrosDir: string;
+      previousRetros: string[];
+      historyPaths: string[];
+      eventCount: number;
+      recordedDispatches: RecordedDispatch[];
+      discoveredWorkers: OrcaWorkerSummary[];
+      sessionSearch: RetroSessionSearchResult | null;
+      warnings: string[];
+    };
+
+export interface RetroAuditSkill {
+  name: string;
+  path: string;
+  required: boolean;
+  claimedStatus: string | null;
+  evidenceFound: boolean;
+  verdict: SkillAuditVerdict;
+}
+
+export interface RetroAuditResult {
+  selector: string | null;
+  pr: { number: number; url: string };
+  summary: {
+    dispatchesAudited: number;
+    verified: number;
+    unverifiedClaim: number;
+    missedRequired: number;
+    notApplicableClaimed: number;
+    transcriptUnavailable: number;
+  };
+  dispatches: Array<{
+    dispatchId: string | null;
+    step: string;
+    role: string;
+    agent: string | null;
+    specFile: string;
+    transcriptAvailable: boolean;
+    truncated: boolean;
+    reason?: string;
+    skills: RetroAuditSkill[];
+  }>;
+  warnings: string[];
+}
+
+const PR_FIELDS = "number,url,state,baseRefName,headRefOid";
+const PR_URL_RE = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/(\d+)(?:[/?#].*)?$/;
+const PR_NUMBER_RE = /^#?(\d+)$/;
+const PR_NOT_FOUND_RE = /no pull requests? found|not found|could not resolve to a pullrequest/i;
+const DATED_RETRO_RE = /^\d{4}-\d{2}-\d{2}-/;
+const INJECTED_LINE_RE =
+  /\bMandatory Step 1\b|\bRequired skill:|Read every active `required` skill|^\s*[-*]\s*`[^`]+`.*—\s*`[^\s`]*SKILL\.md`/i;
+const VALID_VERDICTS = new Set<SkillAuditVerdict>([
+  "verified",
+  "unverified_claim",
+  "missed_required",
+  "not_applicable_claimed",
+  "transcript_unavailable",
+  "missed_recommended",
+]);
+const TRAILER_ROLES = new Set(["implementer", "ci-fixer", "review-fixer"]);
+
+interface LoadedArchive {
+  path: string;
+  archive: RetroArchive;
+}
+
+interface ParsedPrSelector {
+  number: number;
+  ref: string;
+}
+
+interface PreparedDispatchEvent {
+  step: string;
+  head: string;
+  role: string;
+  agent: string | null;
+  model: string | null;
+  specFile: string;
+  requiredSkills: Array<{ name: string; path: string }>;
+  recommendedSkills: Array<{ name: string; path: string }>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function safeLstat(filePath: string): Stats | null {
+  try {
+    return lstatSync(filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+}
+
+function realpathSafe(filePath: string): string {
+  try {
+    return realpathSync(filePath);
+  } catch {
+    return filePath;
+  }
+}
+
+function normalizeDir(dir: string): string {
+  return posix.normalize(dir.replaceAll("\\", "/")).replace(/\/+$/, "");
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function parsePrSelector(selector: string): ParsedPrSelector | null {
+  const trimmed = selector.trim();
+  const numMatch = PR_NUMBER_RE.exec(trimmed);
+  if (numMatch?.[1]) {
+    const num = Number.parseInt(numMatch[1], 10);
+    if (Number.isInteger(num) && num >= 1) {
+      return { number: num, ref: String(num) };
+    }
+  }
+  const urlMatch = PR_URL_RE.exec(trimmed);
+  if (urlMatch?.[1]) {
+    const num = Number.parseInt(urlMatch[1], 10);
+    if (Number.isInteger(num) && num >= 1) {
+      return { number: num, ref: trimmed };
+    }
+  }
+  return null;
+}
+
+function parsePullRequest(raw: unknown): PullRequestLike {
+  requireCondition(isRecord(raw), "GitHub returned an invalid pull request payload.");
+  const number = raw.number;
+  const url = raw.url;
+  const state = raw.state;
+  const baseRefName = raw.baseRefName;
+  const headRefOid = raw.headRefOid;
+  requireCondition(
+    typeof number === "number" && Number.isInteger(number) && number >= 1,
+    "GitHub pull request payload has an invalid number.",
+  );
+  requireCondition(
+    typeof url === "string" && url.length > 0,
+    "GitHub pull request payload has an invalid url.",
+  );
+  requireCondition(
+    state === "OPEN" || state === "CLOSED" || state === "MERGED",
+    "GitHub pull request payload has an invalid state.",
+  );
+  requireCondition(
+    typeof baseRefName === "string" && baseRefName.length > 0,
+    "GitHub pull request payload has an invalid baseRefName.",
+  );
+  requireCondition(
+    typeof headRefOid === "string" && headRefOid.length > 0,
+    "GitHub pull request payload has an invalid headRefOid.",
+  );
+  return { number, url, state, baseRefName, headRefOid };
+}
+
+function viewPr(root: string, ref: string): PullRequestLike | null {
+  let raw: string;
+  try {
+    raw = gh(root, "pr", "view", ref, "--json", PR_FIELDS);
+  } catch (error) {
+    if (error instanceof Error && PR_NOT_FOUND_RE.test(error.message)) {
+      return null;
+    }
+    throw error;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("GitHub returned invalid JSON for pull request details.");
+  }
+  return parsePullRequest(parsed);
+}
+
+function listPreviousRetros(root: string, retrosDir: string): string[] {
+  const normalized = normalizeDir(retrosDir);
+  if (normalized.length === 0 || normalized === "." || normalized.startsWith("..")) {
+    return [];
+  }
+  let current = root;
+  for (const segment of normalized.split("/")) {
+    if (!segment || segment === ".") {
+      continue;
+    }
+    if (segment === "..") {
+      return [];
+    }
+    current = join(current, segment);
+    const stat = safeLstat(current);
+    if (stat === null || stat.isSymbolicLink() || !stat.isDirectory()) {
+      return [];
+    }
+  }
+  const files: Array<{ name: string; mtimeMs: number }> = [];
+  for (const name of readdirSync(current)) {
+    if (!name.endsWith(".md")) {
+      continue;
+    }
+    const stat = safeLstat(join(current, name));
+    if (stat === null || stat.isSymbolicLink() || !stat.isFile()) {
+      continue;
+    }
+    files.push({ name, mtimeMs: stat.mtimeMs });
+  }
+  files.sort((a, b) => {
+    const aDated = DATED_RETRO_RE.test(a.name);
+    const bDated = DATED_RETRO_RE.test(b.name);
+    if (aDated !== bDated) {
+      return aDated ? -1 : 1;
+    }
+    if (aDated && bDated) {
+      return b.name.localeCompare(a.name);
+    }
+    if (b.mtimeMs !== a.mtimeMs) {
+      return b.mtimeMs - a.mtimeMs;
+    }
+    return b.name.localeCompare(a.name);
+  });
+  return files.slice(0, 3).map((entry) => `${normalized}/${entry.name}`);
+}
+
+function loadArchiveEntries(root: string): LoadedArchive[] {
+  const directory = archiveDirectory(root);
+  const dirStat = safeLstat(directory);
+  if (dirStat === null || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    return [];
+  }
+  const entries: LoadedArchive[] = [];
+  for (const name of readdirSync(directory).filter((item) => item.endsWith(".json"))) {
+    const filePath = join(directory, name);
+    const stat = safeLstat(filePath);
+    if (stat === null || stat.isSymbolicLink() || !stat.isFile()) {
+      continue;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(filePath, "utf8"));
+    } catch {
+      continue;
+    }
+    if (
+      isRecord(parsed) &&
+      typeof parsed.repository === "string" &&
+      isRecord(parsed.pr) &&
+      typeof parsed.pr.number === "number" &&
+      typeof parsed.pr.url === "string" &&
+      isRecord(parsed.run) &&
+      isRecord(parsed.report) &&
+      typeof parsed.report.path === "string" &&
+      typeof parsed.report.commit === "string"
+    ) {
+      const archive = parsed as unknown as RetroArchive;
+      entries.push({
+        path: filePath,
+        archive: {
+          ...archive,
+          dispatches: Array.isArray(archive.dispatches) ? archive.dispatches : [],
+          history: typeof archive.history === "string" ? archive.history : "",
+        },
+      });
+    }
+  }
+  return entries;
+}
+
+function branchSlug(branchName: string): string {
+  const slash = branchName.indexOf("/");
+  return slash >= 0 ? branchName.slice(slash + 1) : branchName;
+}
+
+function matchesTextSelector(
+  selector: string,
+  fields: {
+    phase?: string | null;
+    plan?: string;
+    spec?: string;
+    branch?: string;
+  },
+): boolean {
+  const candidates = new Set<string>();
+  if (fields.phase) {
+    candidates.add(fields.phase);
+  }
+  if (fields.plan) {
+    candidates.add(fields.plan);
+    candidates.add(basename(fields.plan));
+    candidates.add(basename(fields.plan, ".md"));
+  }
+  if (fields.spec) {
+    candidates.add(fields.spec);
+    candidates.add(basename(fields.spec));
+    candidates.add(basename(fields.spec, ".md"));
+  }
+  if (fields.branch) {
+    candidates.add(fields.branch);
+    candidates.add(branchSlug(fields.branch));
+  }
+  return candidates.has(selector);
+}
+
+function matchesArchiveSelector(
+  item: LoadedArchive,
+  selector: string,
+  prSelector: ParsedPrSelector | null,
+): boolean {
+  if (prSelector !== null) {
+    return item.archive.pr.number === prSelector.number || item.archive.pr.url === prSelector.ref;
+  }
+  return matchesTextSelector(selector, {
+    phase: item.archive.phase,
+    plan: item.archive.run.plan,
+    spec: item.archive.run.spec,
+    branch: item.archive.run.branch,
+  });
+}
+
+function matchesLiveSelector(
+  wtRoot: string,
+  run: Run,
+  selector: string,
+  prSelector: ParsedPrSelector | null,
+): boolean {
+  if (prSelector !== null) {
+    return run.pr?.number === prSelector.number || run.pr?.url === prSelector.ref;
+  }
+  return matchesTextSelector(selector, {
+    phase: phaseWorkspace(wtRoot)?.phase ?? null,
+    plan: run.plan,
+    spec: run.spec,
+    branch: run.branch,
+  });
+}
+
+function parseArchiveHistory(history: string): { entries: HistoryEvent[]; warnings: string[] } {
+  const entries: HistoryEvent[] = [];
+  const warnings: string[] = [];
+  const lines = history.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!.trim();
+    if (line.length === 0) {
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(line) as unknown;
+      if (
+        isRecord(parsed) &&
+        typeof parsed.at === "string" &&
+        typeof parsed.head === "string" &&
+        Array.isArray(parsed.command)
+      ) {
+        entries.push(parsed as unknown as HistoryEvent);
+      } else {
+        warnings.push(`Invalid history event in archive line ${i + 1}.`);
+      }
+    } catch {
+      warnings.push(`Malformed JSONL line in archive line ${i + 1}.`);
+    }
+  }
+  return { entries, warnings };
+}
+
+function earliestTimestampIso(entries: readonly HistoryEvent[]): string | null {
+  let minMs = Number.POSITIVE_INFINITY;
+  for (const entry of entries) {
+    const ms = Date.parse(entry.at);
+    if (Number.isFinite(ms) && ms < minMs) {
+      minMs = ms;
+    }
+  }
+  return Number.isFinite(minMs) ? new Date(minMs).toISOString() : null;
+}
+
+function commitTimestampIso(root: string, commit: string): string | null {
+  try {
+    const raw = git(root, "show", "-s", "--format=%cI", commit).trim();
+    const ms = Date.parse(raw);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function discoverOrcaContext(options: {
+  checkoutPath: string | null;
+  query: string | null;
+  since: string | null;
+  recordedDispatches: readonly RecordedDispatch[];
+  noOrca?: boolean;
+  orcaRunner?: OrcaRunner;
+  warnings: string[];
+}): {
+  discoveredWorkers: OrcaWorkerSummary[];
+  sessionSearch: RetroSessionSearchResult | null;
+} {
+  if (options.noOrca) {
+    return { discoveredWorkers: [], sessionSearch: null };
+  }
+
+  const recordedIds = new Set(options.recordedDispatches.map((entry) => entry.dispatchId));
+  const targetRealPath = options.checkoutPath ? realpathSafe(options.checkoutPath) : null;
+
+  const workersRes = listOrcaWorkers({ runner: options.orcaRunner });
+  if (workersRes.warning) {
+    options.warnings.push(workersRes.warning);
+  }
+  const discoveredWorkers =
+    workersRes.available && targetRealPath !== null
+      ? workersRes.workers.filter(
+          (worker) =>
+            worker.workspacePath !== null &&
+            realpathSafe(worker.workspacePath) === targetRealPath &&
+            !recordedIds.has(worker.dispatchId),
+        )
+      : [];
+
+  const statusRes = getOrcaSearchStatus({ runner: options.orcaRunner });
+  if (statusRes.warning) {
+    options.warnings.push(statusRes.warning);
+  }
+  if (!statusRes.available) {
+    return {
+      discoveredWorkers,
+      sessionSearch: {
+        available: false,
+        enabled: false,
+        phase: null,
+        query: null,
+        hits: [],
+        truncated: false,
+        ...(statusRes.warning ? { warning: statusRes.warning } : {}),
+      },
+    };
+  }
+  if (!statusRes.enabled) {
+    const warning = "Orca session search is disabled.";
+    return {
+      discoveredWorkers,
+      sessionSearch: {
+        available: true,
+        enabled: false,
+        phase: statusRes.phase,
+        query: null,
+        hits: [],
+        truncated: false,
+        warning,
+      },
+    };
+  }
+  if (statusRes.phase === "indexing") {
+    options.warnings.push(
+      "Orca session search index is still indexing; results may be incomplete.",
+    );
+  }
+  if (!options.query) {
+    return {
+      discoveredWorkers,
+      sessionSearch: {
+        available: true,
+        enabled: true,
+        phase: statusRes.phase,
+        query: null,
+        hits: [],
+        truncated: false,
+      },
+    };
+  }
+
+  const searchRes = searchOrcaSessions(options.query, {
+    ...(targetRealPath !== null ? { path: targetRealPath } : {}),
+    ...(options.since !== null ? { since: options.since } : {}),
+    limit: 20,
+    sort: "newest",
+    runner: options.orcaRunner,
+  });
+  if (searchRes.warning) {
+    options.warnings.push(searchRes.warning);
+  }
+  return {
+    discoveredWorkers,
+    sessionSearch: {
+      available: searchRes.available,
+      enabled: true,
+      phase: statusRes.phase,
+      query: options.query,
+      hits: searchRes.hits,
+      truncated: searchRes.truncated,
+      ...(searchRes.warning ? { warning: searchRes.warning } : {}),
+    },
+  };
+}
+
+function findMatchingWorktreeForArchive(root: string, archive: RetroArchive): string | null {
+  for (const wtRoot of workspaceRoots(root)) {
+    const ws = phaseWorkspace(wtRoot);
+    if (
+      (archive.phase && ws?.phase === archive.phase) ||
+      (archive.run.branch && ws?.branch === archive.run.branch)
+    ) {
+      return wtRoot;
+    }
+  }
+  return null;
+}
+
+function computeMergedBeforeReady(run: Run, pr: PullRequestLike): boolean {
+  return !(
+    run.done ||
+    Boolean(run.landing) ||
+    (run.readyPending && run.pr?.url === pr.url && pr.headRefOid === run.head)
+  );
+}
+
+/** Resolve a finished delivery run (live, archived, or PR-only) for retrospective analysis. */
+export function resolveRetro(
+  root: string,
+  selector?: string,
+  options?: { noOrca?: boolean; orcaRunner?: OrcaRunner; includeArchive?: boolean },
+): RetroResolution {
+  const config = loadConfig(root);
+  const includeArchive = options?.includeArchive ?? true;
+  const trimmedSelector = selector?.trim();
+  const hasSelector = trimmedSelector !== undefined && trimmedSelector.length > 0;
+  const prSelector = hasSelector ? parsePrSelector(trimmedSelector) : null;
+  const retrosDir = config.paths.retrosDir;
+  const previousRetros = listPreviousRetros(root, retrosDir);
+  const warnings: string[] = [];
+
+  const archives = includeArchive ? loadArchiveEntries(root) : [];
+  const allWorktrees = workspaceRoots(root);
+  const liveCandidates: Array<{ root: string; run: Run }> = [];
+  for (const wtRoot of allWorktrees) {
+    const wtRun = load(wtRoot);
+    if (wtRun !== null) {
+      liveCandidates.push({ root: wtRoot, run: wtRun });
+    }
+  }
+
+  let matchedArchives: LoadedArchive[] = [];
+  let matchedLives: Array<{ root: string; run: Run }> = [];
+
+  if (!hasSelector) {
+    const localRun = load(root);
+    if (localRun !== null) {
+      matchedLives = [{ root, run: localRun }];
+      if (includeArchive) {
+        matchedArchives = archives.filter(
+          (item) =>
+            item.archive.run.start === localRun.start ||
+            (localRun.pr !== undefined && item.archive.pr.number === localRun.pr.number),
+        );
+      }
+    }
+  } else {
+    matchedArchives = archives.filter((item) =>
+      matchesArchiveSelector(item, trimmedSelector, prSelector),
+    );
+    matchedLives = liveCandidates.filter((item) =>
+      matchesLiveSelector(item.root, item.run, trimmedSelector, prSelector),
+    );
+  }
+
+  // Deduplicate live runs that correspond to an already-matched archive.
+  if (matchedArchives.length === 1 && matchedLives.length > 0) {
+    const single = matchedArchives[0]!.archive;
+    matchedLives = matchedLives.filter(
+      (live) => live.run.start !== single.run.start && live.run.pr?.number !== single.pr.number,
+    );
+  }
+
+  if (matchedArchives.length + matchedLives.length > 1) {
+    const labels = [
+      ...matchedArchives.map((item) => `archive PR #${item.archive.pr.number}`),
+      ...matchedLives.map((item) => `live ${item.run.branch} (${item.root})`),
+    ];
+    throw new Error(`Several deliveries match: ${labels.join(", ")}.`);
+  }
+
+  if (matchedArchives.length === 1) {
+    const loaded = matchedArchives[0]!;
+    const archive = loaded.archive;
+    const historyParsed = parseArchiveHistory(archive.history);
+    warnings.push(...historyParsed.warnings);
+    const matchingWt = findMatchingWorktreeForArchive(root, archive);
+    const historyPaths = matchingWt !== null ? collectRunHistoryPaths(matchingWt, archive.run) : [];
+    const since =
+      earliestTimestampIso(historyParsed.entries) ?? commitTimestampIso(root, archive.run.start);
+    const query = archive.phase ?? archive.run.branch;
+    const orca = discoverOrcaContext({
+      checkoutPath: matchingWt,
+      query,
+      since,
+      recordedDispatches: archive.dispatches,
+      noOrca: options?.noOrca,
+      orcaRunner: options?.orcaRunner,
+      warnings,
+    });
+    return {
+      kind: "archive",
+      archivePath: loaded.path,
+      repository: archive.repository,
+      phase: archive.phase,
+      pr: archive.pr,
+      run: archive.run,
+      report: archive.report,
+      mergedBeforeReady: archive.mergedBeforeReady === true,
+      retrosDir,
+      previousRetros,
+      historyPaths,
+      eventCount: historyParsed.entries.length,
+      recordedDispatches: archive.dispatches,
+      discoveredWorkers: orca.discoveredWorkers,
+      sessionSearch: orca.sessionSearch,
+      warnings,
+    };
+  }
+
+  if (matchedLives.length === 1) {
+    const live = matchedLives[0]!;
+    const prRef = live.run.pr?.url ?? (live.run.pr ? String(live.run.pr.number) : live.run.branch);
+    const pr = viewPr(live.root, prRef);
+    requireCondition(
+      pr !== null && pr.state === "MERGED",
+      `Delivery on "${live.run.branch}" does not have a merged pull request.`,
+    );
+    requireCondition(
+      pr.baseRefName === config.defaultBranch,
+      `Pull request #${pr.number} targets base branch "${pr.baseRefName}", expected "${config.defaultBranch}".`,
+    );
+    const historyPaths = collectRunHistoryPaths(live.root, live.run);
+    const mergedHistory = readMergedRunHistory(historyPaths);
+    warnings.push(...mergedHistory.warnings);
+    const phase = phaseWorkspace(live.root)?.phase ?? null;
+    const recordedDispatches = live.run.dispatches ?? [];
+    const since =
+      earliestTimestampIso(mergedHistory.entries) ?? commitTimestampIso(live.root, live.run.start);
+    const query = phase ?? live.run.branch;
+    const orca = discoverOrcaContext({
+      checkoutPath: live.root,
+      query,
+      since,
+      recordedDispatches,
+      noOrca: options?.noOrca,
+      orcaRunner: options?.orcaRunner,
+      warnings,
+    });
+    return {
+      kind: "live",
+      root: live.root,
+      repository: config.name,
+      phase,
+      pr,
+      run: live.run,
+      mergedBeforeReady: computeMergedBeforeReady(live.run, pr),
+      retrosDir,
+      previousRetros,
+      historyPaths,
+      eventCount: mergedHistory.entries.length,
+      recordedDispatches,
+      discoveredWorkers: orca.discoveredWorkers,
+      sessionSearch: orca.sessionSearch,
+      warnings,
+    };
+  }
+
+  if (prSelector !== null) {
+    const pr = viewPr(root, prSelector.ref);
+    requireCondition(pr !== null, `Pull request "${trimmedSelector}" was not found.`);
+    requireCondition(
+      pr.state === "MERGED",
+      `Pull request #${pr.number} is ${pr.state}, not MERGED.`,
+    );
+    requireCondition(
+      pr.baseRefName === config.defaultBranch,
+      `Pull request #${pr.number} targets base branch "${pr.baseRefName}", expected "${config.defaultBranch}".`,
+    );
+    return {
+      kind: "pr",
+      repository: config.name,
+      pr,
+      retrosDir,
+      previousRetros,
+      historyPaths: [],
+      eventCount: 0,
+      recordedDispatches: [],
+      discoveredWorkers: [],
+      sessionSearch: null,
+      warnings,
+    };
+  }
+
+  throw new Error(
+    hasSelector
+      ? `No matching finished delivery found for "${trimmedSelector}".`
+      : "No finished delivery run found in this checkout.",
+  );
+}
+
+function parseSkillList(raw: unknown): Array<{ name: string; path: string }> {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const skills: Array<{ name: string; path: string }> = [];
+  for (const item of raw) {
+    if (isRecord(item) && typeof item.name === "string" && typeof item.path === "string") {
+      skills.push({ name: item.name, path: item.path });
+    }
+  }
+  return skills;
+}
+
+function extractPreparedDispatches(entries: readonly HistoryEvent[]): PreparedDispatchEvent[] {
+  const prepared: PreparedDispatchEvent[] = [];
+  for (const entry of entries) {
+    if (entry.command[0] !== "prepare" || !isRecord(entry.outcome)) {
+      continue;
+    }
+    const step = typeof entry.outcome.step === "string" ? entry.outcome.step : "";
+    const eventHead = typeof entry.outcome.head === "string" ? entry.outcome.head : entry.head;
+    const rawDispatches = entry.outcome.dispatches;
+    if (!Array.isArray(rawDispatches)) {
+      continue;
+    }
+    for (const raw of rawDispatches) {
+      if (!isRecord(raw) || typeof raw.role !== "string") {
+        continue;
+      }
+      prepared.push({
+        step,
+        head: eventHead,
+        role: raw.role,
+        agent: typeof raw.agent === "string" ? raw.agent : null,
+        model: typeof raw.model === "string" ? raw.model : null,
+        specFile: typeof raw.specFile === "string" ? raw.specFile : "",
+        requiredSkills: parseSkillList(raw.requiredSkills),
+        recommendedSkills: parseSkillList(raw.recommendedSkills),
+      });
+    }
+  }
+  return prepared;
+}
+
+function collectAllRecordedDispatches(
+  initial: readonly RecordedDispatch[],
+  entries: readonly HistoryEvent[],
+): RecordedDispatch[] {
+  const byId = new Map<string, RecordedDispatch>();
+  for (const entry of entries) {
+    if (
+      entry.command[0] === "dispatch" &&
+      entry.command[1] === "record" &&
+      isRecord(entry.outcome)
+    ) {
+      const outcome = entry.outcome;
+      if (
+        typeof outcome.dispatchId === "string" &&
+        typeof outcome.step === "string" &&
+        typeof outcome.role === "string"
+      ) {
+        byId.set(outcome.dispatchId, outcome as unknown as RecordedDispatch);
+      }
+    }
+  }
+  for (const item of initial) {
+    byId.set(item.dispatchId, item);
+  }
+  return [...byId.values()];
+}
+
+function collectClaimedStatuses(
+  root: string,
+  run: Run,
+  entries: readonly HistoryEvent[],
+): {
+  reviewClaims: Map<string, Map<string, string>>;
+  trailerClaims: Map<string, string>;
+} {
+  const reviewClaims = new Map<string, Map<string, string>>();
+  const trailerClaims = new Map<string, string>();
+
+  for (const entry of entries) {
+    if (entry.command[0] === "review" && isRecord(entry.review)) {
+      const coverage = entry.review.coverage;
+      if (!Array.isArray(coverage)) {
+        continue;
+      }
+      for (const item of coverage) {
+        if (!isRecord(item) || typeof item.role !== "string" || typeof item.head !== "string") {
+          continue;
+        }
+        const key = `${item.role}\0${item.head}`;
+        const skillsMap = reviewClaims.get(key) ?? new Map<string, string>();
+        if (Array.isArray(item.skills_applied)) {
+          for (const applied of item.skills_applied) {
+            if (
+              isRecord(applied) &&
+              typeof applied.name === "string" &&
+              typeof applied.status === "string"
+            ) {
+              skillsMap.set(applied.name, applied.status.toLowerCase());
+            }
+          }
+        }
+        reviewClaims.set(key, skillsMap);
+      }
+    }
+    if (
+      (entry.command[0] === "task" || entry.command[0] === "fix") &&
+      isRecord(entry.outcome) &&
+      Array.isArray(entry.outcome.skillsApplied)
+    ) {
+      for (const applied of entry.outcome.skillsApplied) {
+        if (
+          isRecord(applied) &&
+          typeof applied.name === "string" &&
+          typeof applied.status === "string"
+        ) {
+          trailerClaims.set(applied.name, applied.status.toLowerCase());
+        }
+      }
+    }
+  }
+
+  // Fallback to git commit trailers on the branch range when task outcomes lack skillsApplied.
+  if (run.start && run.head && run.start !== run.head) {
+    try {
+      const messages = git(root, "log", "--reverse", "--format=%B", `${run.start}..${run.head}`);
+      for (const parsed of parseSkillTrailers(messages)) {
+        if (!trailerClaims.has(parsed.name)) {
+          trailerClaims.set(parsed.name, parsed.status.toLowerCase());
+        }
+      }
+    } catch {
+      // Ignore git trailer lookup failures on archived runs without local commits.
+    }
+  }
+
+  return { reviewClaims, trailerClaims };
+}
+
+const NON_EVIDENCE_ROLES = new Set(["user", "human", "system", "developer"]);
+
+function normalizeTranscriptRole(role: string | null): string | null {
+  const trimmed = role?.trim().toLowerCase() ?? "";
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function extractVerifiableTranscriptText(entries: readonly OrcaTranscriptEntry[]): string[] {
+  const texts: string[] = [];
+  for (const entry of entries) {
+    const role = normalizeTranscriptRole(entry.role);
+    if (role !== null && NON_EVIDENCE_ROLES.has(role)) {
+      continue;
+    }
+    if (role === null) {
+      const filtered = entry.text
+        .split(/\r?\n/)
+        .filter((line) => !INJECTED_LINE_RE.test(line))
+        .join("\n")
+        .trim();
+      if (filtered.length > 0) {
+        texts.push(filtered);
+      }
+      continue;
+    }
+    if (entry.text.trim().length > 0) {
+      texts.push(entry.text);
+    }
+  }
+  return texts;
+}
+
+function hasSkillEvidence(
+  skill: { name: string; path: string },
+  verifiableTexts: readonly string[],
+): boolean {
+  if (verifiableTexts.length === 0) {
+    return false;
+  }
+  const normalizedPath = skill.path.replaceAll("\\", "/");
+  const segments = normalizedPath.split("/").filter(Boolean);
+  const parentSuffix =
+    segments.length >= 2
+      ? `${segments[segments.length - 2]}/${segments[segments.length - 1]}`
+      : null;
+  const suffixRe = parentSuffix
+    ? new RegExp(`(?:^|[^A-Za-z0-9._-])${escapeRegExp(parentSuffix)}(?:$|[^A-Za-z0-9._-])`)
+    : null;
+  const escapedName = escapeRegExp(skill.name);
+  const skillFieldRe = new RegExp(
+    `["']?skill["']?\\s*[:=]\\s*["']?${escapedName}(?:$|[^A-Za-z0-9._:-])`,
+    "i",
+  );
+  const slashInvokeRe = new RegExp(
+    `(?:^|[\\s"'\`(\\[])/${escapedName}(?:$|[\\s"'\`),.;!\\]])`,
+    "i",
+  );
+
+  for (const chunk of verifiableTexts) {
+    const normalizedChunk = chunk.replaceAll("\\", "/");
+    if (normalizedPath.length > 0 && normalizedChunk.includes(normalizedPath)) {
+      return true;
+    }
+    if (suffixRe !== null && suffixRe.test(normalizedChunk)) {
+      return true;
+    }
+    if (skillFieldRe.test(chunk) || slashInvokeRe.test(chunk)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function determineSkillVerdict(input: {
+  required: boolean;
+  claimedStatus: string | null;
+  transcriptAvailable: boolean;
+  evidenceFound: boolean;
+}): SkillAuditVerdict {
+  if (!input.transcriptAvailable) {
+    return "transcript_unavailable";
+  }
+  if (input.claimedStatus === "not_applicable") {
+    return "not_applicable_claimed";
+  }
+  if (input.evidenceFound) {
+    return "verified";
+  }
+  if (input.claimedStatus === "applied") {
+    return "unverified_claim";
+  }
+  return input.required ? "missed_required" : "missed_recommended";
+}
+
+function matchRecordedDispatch(
+  prepared: PreparedDispatchEvent,
+  recorded: readonly RecordedDispatch[],
+  usedIds: Set<string>,
+): RecordedDispatch | null {
+  if (prepared.specFile.length > 0) {
+    const preparedReal = realpathSafe(prepared.specFile);
+    const bySpec = recorded.find(
+      (item) =>
+        item.specFile !== undefined &&
+        (item.specFile === prepared.specFile || realpathSafe(item.specFile) === preparedReal),
+    );
+    if (bySpec) {
+      usedIds.add(bySpec.dispatchId);
+      return bySpec;
+    }
+  }
+  for (let i = recorded.length - 1; i >= 0; i -= 1) {
+    const item = recorded[i]!;
+    if (
+      !usedIds.has(item.dispatchId) &&
+      item.step === prepared.step &&
+      item.role === prepared.role &&
+      item.specFile === undefined
+    ) {
+      usedIds.add(item.dispatchId);
+      return item;
+    }
+  }
+  return null;
+}
+
+/** Perform deterministic Layer 3 skill-attestation verification across worker transcripts. */
+export function auditRetro(
+  root: string,
+  selector?: string,
+  options?: { maxPages?: number; orcaRunner?: OrcaRunner; resolved?: RetroResolution },
+): RetroAuditResult {
+  const resolved = options?.resolved ?? resolveRetro(root, selector, { noOrca: true });
+  const warnings: string[] = [...resolved.warnings];
+  const emptySummary: RetroAuditResult["summary"] = {
+    dispatchesAudited: 0,
+    verified: 0,
+    unverifiedClaim: 0,
+    missedRequired: 0,
+    notApplicableClaimed: 0,
+    transcriptUnavailable: 0,
+  };
+
+  if (resolved.kind === "pr") {
+    warnings.push("PR-only retrospective has no local run history or dispatch records to audit.");
+    return {
+      selector: selector ?? null,
+      pr: { number: resolved.pr.number, url: resolved.pr.url },
+      summary: emptySummary,
+      dispatches: [],
+      warnings,
+    };
+  }
+
+  let historyEntries: HistoryEvent[];
+  if (resolved.kind === "live") {
+    const merged = readMergedRunHistory(resolved.historyPaths);
+    historyEntries = merged.entries;
+  } else {
+    const rawArchive = readFileSync(resolved.archivePath, "utf8");
+    const parsed = parseArchiveHistory(
+      rawArchive.length > 0 ? ((JSON.parse(rawArchive) as RetroArchive).history ?? "") : "",
+    );
+    historyEntries = parsed.entries;
+    if (historyEntries.length === 0 && resolved.historyPaths.length > 0) {
+      historyEntries = readMergedRunHistory(resolved.historyPaths).entries;
+    }
+  }
+
+  const preparedDispatches = extractPreparedDispatches(historyEntries);
+  const allRecorded = collectAllRecordedDispatches(resolved.recordedDispatches, historyEntries);
+  const claimsRoot = resolved.kind === "live" ? resolved.root : root;
+  const { reviewClaims, trailerClaims } = collectClaimedStatuses(
+    claimsRoot,
+    resolved.run,
+    historyEntries,
+  );
+
+  const summary: RetroAuditResult["summary"] = { ...emptySummary };
+  const dispatches: RetroAuditResult["dispatches"] = [];
+  const usedIds = new Set<string>();
+
+  for (const prepared of preparedDispatches) {
+    const allSkills = [
+      ...prepared.requiredSkills.map((s) => ({ ...s, required: true })),
+      ...prepared.recommendedSkills.map((s) => ({ ...s, required: false })),
+    ];
+    if (allSkills.length === 0) {
+      continue;
+    }
+
+    summary.dispatchesAudited += 1;
+    const matched = matchRecordedDispatch(prepared, allRecorded, usedIds);
+    const dispatchId = matched?.dispatchId ?? null;
+    let transcriptAvailable = false;
+    let truncated = false;
+    let reason: string | undefined;
+    let verifiableTexts: string[] = [];
+
+    if (dispatchId === null) {
+      reason = "no recorded dispatchId";
+    } else {
+      const transcript = readOrcaWorkerTranscript(dispatchId, {
+        source: "transcript",
+        ...(options?.maxPages !== undefined ? { maxPages: options.maxPages } : {}),
+        runner: options?.orcaRunner,
+      });
+      if (transcript.warning) {
+        warnings.push(transcript.warning);
+      }
+      if (transcript.available) {
+        transcriptAvailable = true;
+        truncated = transcript.truncated;
+        verifiableTexts = extractVerifiableTranscriptText(transcript.entries);
+      } else {
+        reason = transcript.reason ?? transcript.warning ?? "transcript unavailable";
+      }
+    }
+
+    const roleClaimMap = reviewClaims.get(`${prepared.role}\0${prepared.head}`);
+    const skills: RetroAuditSkill[] = [];
+    for (const skill of allSkills) {
+      const claimedStatus =
+        prepared.step === "review"
+          ? (roleClaimMap?.get(skill.name) ?? null)
+          : TRAILER_ROLES.has(prepared.role)
+            ? (trailerClaims.get(skill.name) ?? null)
+            : null;
+      const evidenceFound = transcriptAvailable && hasSkillEvidence(skill, verifiableTexts);
+      const verdict = determineSkillVerdict({
+        required: skill.required,
+        claimedStatus,
+        transcriptAvailable,
+        evidenceFound,
+      });
+
+      switch (verdict) {
+        case "verified":
+          summary.verified += 1;
+          break;
+        case "unverified_claim":
+          summary.unverifiedClaim += 1;
+          break;
+        case "missed_required":
+          summary.missedRequired += 1;
+          break;
+        case "not_applicable_claimed":
+          summary.notApplicableClaimed += 1;
+          break;
+        case "transcript_unavailable":
+          summary.transcriptUnavailable += 1;
+          break;
+        case "missed_recommended":
+          // Excluded from failure counts per spec §4.2.
+          break;
+      }
+
+      skills.push({
+        name: skill.name,
+        path: skill.path,
+        required: skill.required,
+        claimedStatus,
+        evidenceFound,
+        verdict,
+      });
+    }
+
+    dispatches.push({
+      dispatchId,
+      step: prepared.step,
+      role: prepared.role,
+      agent: matched?.agent ?? prepared.agent,
+      specFile: prepared.specFile,
+      transcriptAvailable,
+      truncated,
+      ...(reason !== undefined ? { reason } : {}),
+      skills,
+    });
+  }
+
+  return {
+    selector: selector ?? null,
+    pr: { number: resolved.pr.number, url: resolved.pr.url },
+    summary,
+    dispatches,
+    warnings,
+  };
+}
+
+function validateReportPath(reportPath: string, config: ServoConfig): string {
+  const retrosDir = normalizeDir(config.paths.retrosDir);
+  requireCondition(
+    typeof reportPath === "string" &&
+      reportPath.length > 0 &&
+      !reportPath.includes("\0") &&
+      !reportPath.includes("\\"),
+    `Invalid report path: ${reportPath}.`,
+  );
+  requireCondition(
+    !isAbsolute(reportPath) && !reportPath.startsWith("/"),
+    `Invalid report path: ${reportPath} must be relative.`,
+  );
+  const segments = reportPath.split("/");
+  requireCondition(
+    !segments.includes("..") &&
+      !segments.includes(".") &&
+      segments.every((segment) => segment.length > 0),
+    `Invalid report path: ${reportPath} contains invalid path segments.`,
+  );
+  requireCondition(
+    reportPath.startsWith(`${retrosDir}/`) &&
+      reportPath.endsWith(".md") &&
+      basename(reportPath).length > 3,
+    `Invalid report path: ${reportPath} must be a .md file under ${retrosDir}.`,
+  );
+  return reportPath;
+}
+
+function assertNoWorkingTreeSymlink(root: string, relPath: string): void {
+  const segments = relPath.split("/");
+  let current = root;
+  for (let i = 0; i < segments.length; i += 1) {
+    current = join(current, segments[i]!);
+    const stat = safeLstat(current);
+    if (stat === null) {
+      return;
+    }
+    const label = segments.slice(0, i + 1).join("/");
+    requireCondition(!stat.isSymbolicLink(), `Invalid report path: ${label} is a symlink.`);
+    if (i === segments.length - 1) {
+      requireCondition(stat.isFile(), `Invalid report path: ${relPath} is not a regular file.`);
+    } else {
+      requireCondition(stat.isDirectory(), `Invalid report path: ${label} is not a directory.`);
+    }
+  }
+}
+
+function assertCommittedRegularFile(root: string, relPath: string): void {
+  const segments = relPath.split("/");
+  for (let i = 0; i < segments.length; i += 1) {
+    const prefix = segments.slice(0, i + 1).join("/");
+    const isLeaf = i === segments.length - 1;
+    let entry: string;
+    try {
+      entry = git(root, "ls-tree", "HEAD", "--", prefix).trim();
+    } catch {
+      throw new Error(`Retro report is not committed on HEAD: ${relPath}.`);
+    }
+    requireCondition(entry.length > 0, `Retro report is not committed on HEAD: ${relPath}.`);
+    const mode = entry.split(/\s+/, 1)[0];
+    requireCondition(mode !== "120000", `Invalid report path: ${prefix} is a symlink.`);
+    if (isLeaf) {
+      requireCondition(
+        mode === "100644" || mode === "100755",
+        `Invalid report path: ${relPath} is not a regular file.`,
+      );
+    } else {
+      requireCondition(mode === "040000", `Invalid report path: ${prefix} is not a directory.`);
+    }
+  }
+}
+
+function assertNoSymlinkBelowBases(rawPath: string, root: string, label: string): string {
+  requireCondition(
+    typeof rawPath === "string" && rawPath.trim().length > 0 && !rawPath.includes("\0"),
+    `Invalid ${label} path: ${rawPath}.`,
+  );
+  const resolved = isAbsolute(rawPath) ? resolve(rawPath) : resolve(root, rawPath);
+  const leafStat = safeLstat(resolved);
+  requireCondition(leafStat !== null, `${label} file does not exist: ${rawPath}.`);
+  requireCondition(!leafStat.isSymbolicLink(), `Refusing symlink ${label} file: ${rawPath}.`);
+  requireCondition(leafStat.isFile(), `${label} path is not a regular file: ${rawPath}.`);
+
+  const baseCandidates = [
+    root,
+    stateDirectory(root),
+    stateHome(),
+    tmpdir(),
+    ...(existsSync("/tmp") ? ["/tmp"] : []),
+  ];
+  let matchedBase: string | null = null;
+  let matchedRel: string | null = null;
+  for (const base of baseCandidates) {
+    const rel = relative(base, resolved);
+    if (rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel)) {
+      if (matchedRel === null || rel.length < matchedRel.length) {
+        matchedBase = base;
+        matchedRel = rel;
+      }
+      continue;
+    }
+    const realBase = realpathSafe(base);
+    const realRel = relative(realBase, resolved);
+    if (realRel.length > 0 && !realRel.startsWith("..") && !isAbsolute(realRel)) {
+      if (matchedRel === null || realRel.length < matchedRel.length) {
+        matchedBase = realBase;
+        matchedRel = realRel;
+      }
+    }
+  }
+
+  if (matchedBase !== null && matchedRel !== null) {
+    let cursor = matchedBase;
+    const segments = matchedRel.split(/[/\\]/);
+    for (let i = 0; i < segments.length; i += 1) {
+      cursor = join(cursor, segments[i]!);
+      const stat = safeLstat(cursor);
+      requireCondition(stat !== null, `${label} file does not exist: ${rawPath}.`);
+      requireCondition(
+        !stat.isSymbolicLink(),
+        `Refusing symlink component "${cursor}" in ${label} path.`,
+      );
+    }
+  } else {
+    // Fallback for paths outside repo/stateHome/tmpdir: reject any intermediate symlink below parent dirs.
+    let cursor = dirname(resolved);
+    while (cursor !== dirname(cursor)) {
+      const stat = safeLstat(cursor);
+      if (stat?.isSymbolicLink()) {
+        throw new Error(`Refusing symlink component "${cursor}" in ${label} path.`);
+      }
+      cursor = dirname(cursor);
+    }
+  }
+
+  return resolved;
+}
+
+function readRegularJsonFile(root: string, rawPath: string, label: string): unknown {
+  const safePath = assertNoSymlinkBelowBases(rawPath, root, label);
+  try {
+    return JSON.parse(readFileSync(safePath, "utf8"));
+  } catch {
+    throw new Error(`Invalid JSON in ${label} file: ${rawPath}.`);
+  }
+}
+
+function requireNonNegativeIntField(value: unknown, label: string): number {
+  requireCondition(
+    typeof value === "number" && Number.isInteger(value) && value >= 0,
+    `${label} must be a non-negative integer.`,
+  );
+  return value;
+}
+
+function parseScoresFile(
+  root: string,
+  scoresPath: string,
+): {
+  reviewers: ReviewerScoreInput[];
+  postMergeFixes: number;
+  laterFallout: number;
+} {
+  const raw = readRegularJsonFile(root, scoresPath, "--scores");
+  requireCondition(isRecord(raw), "--scores file must contain a JSON object.");
+
+  const postMergeFixes =
+    raw.postMergeFixes === undefined
+      ? 0
+      : requireNonNegativeIntField(raw.postMergeFixes, "--scores.postMergeFixes");
+  const laterFallout =
+    raw.laterFallout === undefined
+      ? 0
+      : requireNonNegativeIntField(raw.laterFallout, "--scores.laterFallout");
+
+  const reviewers: ReviewerScoreInput[] = [];
+  if (raw.reviewers !== undefined) {
+    requireCondition(Array.isArray(raw.reviewers), "--scores.reviewers must be an array.");
+    for (let i = 0; i < raw.reviewers.length; i += 1) {
+      const entry = raw.reviewers[i];
+      requireCondition(isRecord(entry), `--scores.reviewers[${i}] must be an object.`);
+      requireCondition(
+        typeof entry.role === "string" && entry.role.trim().length > 0,
+        `--scores.reviewers[${i}].role must be a non-empty string.`,
+      );
+      const role = entry.role.trim();
+      const confirmed = requireNonNegativeIntField(
+        entry.confirmed,
+        `--scores.reviewers[${i}].confirmed`,
+      );
+      const rawFalseAlarm = entry.falseAlarm !== undefined ? entry.falseAlarm : entry.false_alarm;
+      const falseAlarm = requireNonNegativeIntField(
+        rawFalseAlarm,
+        `--scores.reviewers[${i}].falseAlarm`,
+      );
+      const missed = requireNonNegativeIntField(entry.missed, `--scores.reviewers[${i}].missed`);
+      const unchecked =
+        entry.unchecked === undefined
+          ? 0
+          : requireNonNegativeIntField(entry.unchecked, `--scores.reviewers[${i}].unchecked`);
+      reviewers.push({ role, confirmed, falseAlarm, missed, unchecked });
+    }
+  }
+
+  return { reviewers, postMergeFixes, laterFallout };
+}
+
+function parseAuditFile(root: string, auditPath: string): SkillAuditRecordInput[] {
+  const raw = readRegularJsonFile(root, auditPath, "--audit");
+  requireCondition(
+    isRecord(raw) && Array.isArray(raw.dispatches),
+    "--audit file must contain a JSON object with a dispatches array.",
+  );
+  const records: SkillAuditRecordInput[] = [];
+  for (let i = 0; i < raw.dispatches.length; i += 1) {
+    const dispatch = raw.dispatches[i];
+    requireCondition(isRecord(dispatch), `--audit.dispatches[${i}] must be an object.`);
+    requireCondition(
+      typeof dispatch.role === "string" && dispatch.role.trim().length > 0,
+      `--audit.dispatches[${i}].role must be a non-empty string.`,
+    );
+    const dispatchId =
+      typeof dispatch.dispatchId === "string" && dispatch.dispatchId.trim().length > 0
+        ? dispatch.dispatchId.trim()
+        : null;
+    requireCondition(
+      Array.isArray(dispatch.skills),
+      `--audit.dispatches[${i}].skills must be an array.`,
+    );
+    for (let j = 0; j < dispatch.skills.length; j += 1) {
+      const skill = dispatch.skills[j];
+      requireCondition(isRecord(skill), `--audit.dispatches[${i}].skills[${j}] must be an object.`);
+      requireCondition(
+        typeof skill.name === "string" && skill.name.trim().length > 0,
+        `--audit.dispatches[${i}].skills[${j}].name must be a non-empty string.`,
+      );
+      requireCondition(
+        typeof skill.required === "boolean",
+        `--audit.dispatches[${i}].skills[${j}].required must be a boolean.`,
+      );
+      requireCondition(
+        typeof skill.verdict === "string" && VALID_VERDICTS.has(skill.verdict as SkillAuditVerdict),
+        `--audit.dispatches[${i}].skills[${j}].verdict is invalid.`,
+      );
+      records.push({
+        dispatchId,
+        role: dispatch.role.trim(),
+        skillName: skill.name.trim(),
+        required: skill.required,
+        verdict: skill.verdict as SkillAuditVerdict,
+      });
+    }
+  }
+  return records;
+}
+
+function extractMechanicalMetrics(
+  root: string,
+  archive: RetroArchive,
+  historyEntries: readonly HistoryEvent[],
+  archivedAt: string,
+): {
+  outcome: "auto_merged" | "held_merged" | "merged_before_ready";
+  startedAt: string;
+  cycleSeconds: number | null;
+  taskCount: number;
+  planRounds: number;
+  ciRounds: number;
+  reviewRounds: number;
+  landingLaps: number;
+  blockersTotal: number;
+  blockersWaived: number;
+  blockersDeferred: number;
+  failoverCount: number;
+} {
+  const { run } = archive;
+  const outcome =
+    archive.mergedBeforeReady === true
+      ? "merged_before_ready"
+      : run.landing?.hold !== undefined || !run.autoMerge || (run.landing?.fixed.length ?? 0) > 0
+        ? "held_merged"
+        : "auto_merged";
+
+  const validTimes = historyEntries
+    .map((entry) => Date.parse(entry.at))
+    .filter((ms) => Number.isFinite(ms))
+    .sort((a, b) => a - b);
+  const cycleSeconds =
+    validTimes.length >= 2
+      ? Math.max(0, Math.round((validTimes[validTimes.length - 1]! - validTimes[0]!) / 1000))
+      : null;
+  const earliestHistory = earliestTimestampIso(historyEntries);
+  const startedAt = earliestHistory ?? commitTimestampIso(root, run.start) ?? archivedAt;
+
+  let taskCount = 0;
+  if (run.planBlob) {
+    try {
+      const parsed = parsePlan(git(root, "cat-file", "blob", run.planBlob));
+      taskCount = new Set(parsed.tasks.map((t) => t.number)).size;
+    } catch {
+      taskCount = 0;
+    }
+  }
+  if (taskCount === 0) {
+    const taskNumbers = new Set<string>();
+    for (const entry of historyEntries) {
+      if (entry.command[0] === "task" && entry.command[1] !== undefined) {
+        taskNumbers.add(entry.command[1]);
+      }
+    }
+    taskCount = taskNumbers.size;
+  }
+
+  // Deduplicate findings across review history entries and archive snapshot by (role, where, problem).
+  const blockerMap = new Map<string, { waived: boolean; deferred: boolean }>();
+  const recordFindings = (findings: unknown): void => {
+    if (!Array.isArray(findings)) {
+      return;
+    }
+    for (const f of findings) {
+      if (!isRecord(f) || f.severity !== "blocker") {
+        continue;
+      }
+      const key = `${String(f.role ?? "")}\0${String(f.where ?? "")}\0${String(f.problem ?? "")}`;
+      const existing = blockerMap.get(key) ?? { waived: false, deferred: false };
+      if (typeof f.waived === "string" && f.waived.length > 0) {
+        existing.waived = true;
+      }
+      if (typeof f.deferred === "string" && f.deferred.length > 0) {
+        existing.deferred = true;
+      }
+      blockerMap.set(key, existing);
+    }
+  };
+  for (const entry of historyEntries) {
+    if (entry.command[0] !== "review" || !isRecord(entry.review)) {
+      continue;
+    }
+    recordFindings(entry.review.findings);
+  }
+  recordFindings(run.review?.findings);
+  let blockersWaived = 0;
+  let blockersDeferred = 0;
+  for (const state of blockerMap.values()) {
+    if (state.waived) {
+      blockersWaived += 1;
+    }
+    if (state.deferred) {
+      blockersDeferred += 1;
+    }
+  }
+
+  // Distinct (provider, until) tuples across failover set events and prepared dispatch failover metadata.
+  const failoverWindows = new Set<string>();
+  for (const entry of historyEntries) {
+    if (
+      entry.command[0] === "failover" &&
+      entry.command[1] === "set" &&
+      isRecord(entry.outcome) &&
+      typeof entry.outcome.provider === "string" &&
+      typeof entry.outcome.until === "string"
+    ) {
+      failoverWindows.add(`${entry.outcome.provider}\0${entry.outcome.until}`);
+    }
+    if (
+      entry.command[0] === "prepare" &&
+      isRecord(entry.outcome) &&
+      Array.isArray(entry.outcome.dispatches)
+    ) {
+      for (const d of entry.outcome.dispatches) {
+        if (
+          isRecord(d) &&
+          isRecord(d.failover) &&
+          typeof d.failover.from === "string" &&
+          typeof d.failover.until === "string"
+        ) {
+          failoverWindows.add(`${d.failover.from}\0${d.failover.until}`);
+        }
+      }
+    }
+  }
+
+  return {
+    outcome,
+    startedAt,
+    cycleSeconds,
+    taskCount,
+    planRounds: run.rounds.plan.heads.length,
+    ciRounds: run.rounds.ci.heads.length,
+    reviewRounds: run.rounds.review.heads.length,
+    landingLaps: run.landing?.laps ?? 0,
+    blockersTotal: blockerMap.size,
+    blockersWaived,
+    blockersDeferred,
+    failoverCount: failoverWindows.size,
+  };
+}
+
+function writeTelemetryForArchive(
+  root: string,
+  archive: RetroArchive,
+  historyEntries: readonly HistoryEvent[],
+  options: {
+    scores: ReturnType<typeof parseScoresFile> | null;
+    skillAudits: SkillAuditRecordInput[] | undefined;
+    archivedAt: string;
+  },
+): void {
+  const metrics = extractMechanicalMetrics(root, archive, historyEntries, options.archivedAt);
+  recordRunTelemetry({
+    runKey: `${archive.repository}#${archive.pr.number}@${archive.run.start}`,
+    repo: archive.repository,
+    phase: archive.phase,
+    branch: archive.run.branch,
+    prNumber: archive.pr.number,
+    prUrl: archive.pr.url,
+    mode: archive.run.mode,
+    outcome: metrics.outcome,
+    startedAt: metrics.startedAt,
+    archivedAt: options.archivedAt,
+    cycleSeconds: metrics.cycleSeconds,
+    taskCount: metrics.taskCount,
+    planRounds: metrics.planRounds,
+    ciRounds: metrics.ciRounds,
+    reviewRounds: metrics.reviewRounds,
+    landingLaps: metrics.landingLaps,
+    blockersTotal: metrics.blockersTotal,
+    blockersWaived: metrics.blockersWaived,
+    blockersDeferred: metrics.blockersDeferred,
+    failoverCount: metrics.failoverCount,
+    ...(options.scores !== null
+      ? {
+          postMergeFixes: options.scores.postMergeFixes,
+          laterFallout: options.scores.laterFallout,
+          reviewerScores: options.scores.reviewers,
+        }
+      : {}),
+    ...(options.skillAudits !== undefined ? { skillAudits: options.skillAudits } : {}),
+    reportPath: archive.report.path,
+    reportCommit: archive.report.commit,
+  });
+}
+
+/** Archive a committed retro report on a separate branch and record run telemetry atomically. */
+export function archiveRetro(
+  root: string,
+  reportPath: string,
+  selector?: string,
+  options?: { scoresPath?: string; auditPath?: string; now?: Date },
+): RetroArchive {
+  const config = loadConfig(root);
+  const safeReportPath = validateReportPath(reportPath, config);
+  assertNoWorkingTreeSymlink(root, safeReportPath);
+
+  const source = resolveRetro(root, selector, { includeArchive: false, noOrca: true });
+  requireCondition(
+    source.kind === "live" && realpathSafe(source.root) === realpathSafe(root),
+    "Retro archive must be run from the original phase worktree of the live run.",
+  );
+
+  assertCommittedRegularFile(root, safeReportPath);
+
+  const reportBranch = branch(root);
+  requireCondition(
+    reportBranch.length > 0 && reportBranch !== "HEAD",
+    "Retro archive cannot run on a detached HEAD; switch to a separate docs/retro-<slug> branch.",
+  );
+  requireCondition(
+    reportBranch !== config.defaultBranch,
+    `Retro archive cannot run on "${config.defaultBranch}"; switch to a separate docs/retro-<slug> branch.`,
+  );
+  requireCondition(
+    reportBranch !== source.run.branch,
+    `Retro archive cannot run on the delivery branch "${source.run.branch}"; switch to a separate branch.`,
+  );
+
+  let mergeBase: string;
+  try {
+    mergeBase = git(root, "merge-base", `origin/${config.defaultBranch}`, "HEAD").trim();
+  } catch {
+    mergeBase = source.run.base;
+  }
+  const addedFiles = git(
+    root,
+    "diff",
+    "--diff-filter=A",
+    "--name-only",
+    "--no-renames",
+    "-z",
+    mergeBase,
+    "HEAD",
+    "--",
+    safeReportPath,
+  )
+    .split("\0")
+    .filter(Boolean);
+  requireCondition(
+    addedFiles.includes(safeReportPath),
+    `Retro report "${safeReportPath}" must be a newly added file relative to ${config.defaultBranch}.`,
+  );
+
+  const scores =
+    options?.scoresPath !== undefined ? parseScoresFile(root, options.scoresPath) : null;
+  const skillAudits =
+    options?.auditPath !== undefined ? parseAuditFile(root, options.auditPath) : undefined;
+
+  const reportCommit = head(root);
+  const archivedAt = (options?.now ?? new Date()).toISOString();
+  const dir = archiveDirectory(root);
+  const servoDeliveryDir = dirname(dir);
+  for (const targetDir of [servoDeliveryDir, dir]) {
+    const stat = safeLstat(targetDir);
+    if (stat !== null) {
+      requireCondition(
+        !stat.isSymbolicLink() && stat.isDirectory(),
+        `Refusing symlink or non-directory archive path at "${targetDir}".`,
+      );
+    }
+  }
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  const archivePath = join(
+    dir,
+    `${encodeURIComponent(source.repository)}-${source.pr.number}.json`,
+  );
+
+  const existingStat = safeLstat(archivePath);
+  if (existingStat !== null) {
+    requireCondition(
+      !existingStat.isSymbolicLink() && existingStat.isFile(),
+      `Refusing non-regular archive file at "${archivePath}".`,
+    );
+    let saved: RetroArchive;
+    try {
+      saved = JSON.parse(readFileSync(archivePath, "utf8")) as RetroArchive;
+    } catch {
+      throw new Error(`Existing archive file is corrupted or malformed JSON: "${archivePath}".`);
+    }
+    requireCondition(
+      isRecord(saved) && isRecord(saved.run) && isRecord(saved.report),
+      `Existing archive file is malformed: "${archivePath}".`,
+    );
+    if (
+      saved.run.start === source.run.start &&
+      saved.report.path === safeReportPath &&
+      saved.report.commit === reportCommit
+    ) {
+      const historyParsed = parseArchiveHistory(saved.history ?? "");
+      writeTelemetryForArchive(root, saved, historyParsed.entries, {
+        scores,
+        skillAudits,
+        archivedAt,
+      });
+      return saved;
+    }
+    throw new Error("A different retrospective already uses this archive key.");
+  }
+
+  const mergedHistory = readMergedRunHistory(source.historyPaths);
+  const archive: RetroArchive = {
+    repository: source.repository,
+    phase: source.phase,
+    pr: { url: source.pr.url, number: source.pr.number },
+    run: source.run,
+    dispatches: source.recordedDispatches,
+    history: mergedHistory.rawJsonl,
+    report: { path: safeReportPath, commit: reportCommit },
+    ...(source.mergedBeforeReady ? { mergedBeforeReady: true } : {}),
+  };
+
+  const tempPath = `${archivePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  try {
+    writeFileSync(tempPath, `${JSON.stringify(archive, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+      flush: true,
+    });
+    renameSync(tempPath, archivePath);
+  } catch (err) {
+    rmSync(tempPath, { force: true });
+    throw err;
+  }
+
+  writeTelemetryForArchive(root, archive, mergedHistory.entries, {
+    scores,
+    skillAudits,
+    archivedAt,
+  });
+  return archive;
+}
+
+/** Read-only 7-point teardown check delegating to `validateWorkspaceRemoval`. */
+export function checkCleanup(fromRoot: string, phase: string): CleanupCheckResult {
+  return validateWorkspaceRemoval(fromRoot, phase);
+}

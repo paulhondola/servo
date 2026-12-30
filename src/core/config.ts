@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, posix, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 
 import { git, requireCondition } from "../adapters/git.ts";
 
@@ -653,8 +653,29 @@ function refExists(root: string, ref: string): boolean {
   }
 }
 
+function deriveDefaultRepoName(resolvedRoot: string): string {
+  try {
+    const commonDir = git(
+      resolvedRoot,
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-common-dir",
+    ).trim();
+    if (commonDir.length > 0) {
+      const candidate =
+        basename(commonDir) === ".git" ? basename(dirname(commonDir)) : basename(commonDir, ".git");
+      if (candidate.length > 0) {
+        return candidate;
+      }
+    }
+  } catch {
+    // Fall back to the directory basename when outside a git repo or git fails.
+  }
+  return basename(resolvedRoot);
+}
+
 function initBaseWithDefaults(resolvedRoot: string): ServoConfig {
-  const derivedName = basename(resolvedRoot);
+  const derivedName = deriveDefaultRepoName(resolvedRoot);
   requireCondition(derivedName.length > 0, "Repository root must have a non-empty directory name.");
 
   let config: ServoConfig = {

@@ -5,7 +5,7 @@
   <p>Human-directed planning upfront. Deterministic Bun guardrails and Orca-supervised autonomous delivery downstream.</p>
 
   <p>
-    <img src="https://img.shields.io/badge/status-M1%E2%80%93M4%20implemented-2ea043?style=flat-square" alt="Status: M1–M4 implemented" />
+    <img src="https://img.shields.io/badge/status-M1%E2%80%93M5%20implemented-2ea043?style=flat-square" alt="Status: M1–M5 implemented" />
     <img src="https://img.shields.io/badge/bun-%3E%3D%201.5-f9f1e1?style=flat-square&logo=bun&logoColor=14151a" alt="Bun >= 1.5" />
     <img src="https://img.shields.io/badge/dependencies-zero-1f6feb?style=flat-square" alt="Zero runtime dependencies" />
     <a href="https://orca.dev"><img src="https://img.shields.io/badge/runtime-Orca--native-24272c?style=flat-square" alt="Orca-native" /></a>
@@ -22,7 +22,7 @@
 </div>
 
 > [!NOTE]
-> **Early Preview:** **Milestones 1–4** (the zero-dependency deterministic core CLI, `.servo/config.toml`, Spec-level Green Flag, `--fast` mode, canonical prompts & 4-layer skill enforcement, `servo prepare`, the `servo` Orca Bot, `watch-pr`, opt-in GitHub Projects v2 board sync, scrubbed `later` issues, 3-tier parallel delivery, `resources.sqlite` port/surface/`land` leases, shared provider failover, `servo fleet`, `agent-context`, and `skills/servo-cli/SKILL.md`) are implemented and usable today. **Milestone 5** (two-tier `/retro`, `telemetry.sqlite`, and transcript skill-attestation audit) is in active development—see [docs/spec.md](docs/spec.md) for the full architecture specification.
+> **Early Preview:** **Milestones 1–5** (the zero-dependency deterministic core CLI, `.servo/config.toml`, Spec-level Green Flag, `--fast` mode, canonical prompts & 4-layer skill enforcement, `servo prepare`, the `servo` Orca Bot, `watch-pr`, opt-in GitHub Projects v2 board sync, scrubbed `later` issues, 3-tier parallel delivery, `resources.sqlite` port/surface/`land` leases, shared provider failover, `servo fleet`, `agent-context`, `skills/servo-cli/SKILL.md`, two-tier `/servo-retro`, Layer 3 transcript skill-attestation audit, `telemetry.sqlite` + `servo stats`, and the global `lessons/watch.jsonl` ledger + `servo watch`) are implemented and usable today—see [docs/spec.md](docs/spec.md) for the full architecture specification.
 
 ---
 
@@ -231,7 +231,7 @@ Reference configs and Layer 4 deterministic example hooks live under `examples/`
 - [examples/ui-anti-slop.hook.ts](examples/ui-anti-slop.hook.ts) — `pre_ready` static UI and accessibility guard (`outline: none`, `transition: all`, raw `100vh`, clickable `<div>`/`<span>` without `role=`).
 
 <details>
-<summary><strong>CLI Surface (M1–M4)</strong> — JSON on stdout, single-sentence refusal on stderr (exit 1)</summary>
+<summary><strong>CLI Surface (M1–M5)</strong> — JSON on stdout, single-sentence refusal on stderr (exit 1)</summary>
 
 | Command                                                                                                                       | Purpose                                                                                                                                                                     |
 | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -251,12 +251,16 @@ Reference configs and Layer 4 deterministic example hooks live under `examples/`
 | `servo board link-spec <component> <spec-path>`                                                                               | Idempotently link a merged shared spec onto a Component issue and unblock eligible child cards                                                                              |
 | `servo issue create <later\|bug\|enhancement> [--title ...] [--item ...] [--component <n>]`                                   | Create or deduplicate scrubbed public-repo issues (appending missing items to `<slug>: later` and parenting to Component)                                                   |
 | `servo issue takeover`                                                                                                        | Tick matching `**Takes over:**` checklist items on referenced GitHub issues                                                                                                 |
-| `servo prepare [step] [--agent <spec>]`                                                                                       | Render deterministic provider-neutral `--spec-file` manifests for Orca workers                                                                                              |
+| `servo prepare [step\|retro] [--agent <spec>] [--selector <plan\|PR>] [--no-orca]`                                            | Render deterministic provider-neutral `--spec-file` manifests for Orca workers (including post-`done` `retro`)                                                              |
+| `servo dispatch record <dispatch-id> --step <step> --role <role> [--agent <a>] [--model <m>] [--spec-file <p>]`               | Record a launched Orca worker `dispatchId` on `run.json` and run history (`SERVO_CLAIM`) for Layer 3 retro audits                                                           |
 | `servo task <n> \| fix \| note <text> \| round <plan\|ci\|review> [--extra]`                                                  | Gate commits, track spec differences, and enforce bounded retry budgets                                                                                                     |
 | `servo ci [--wait \| --once] \| review <report.json> \| ready \| update \| land`                                              | Poll or snapshot CI (`--once` exits `0` on `pending` for `watch-pr`), validate review coverage, prove `ownMerge`, sync board/takeover, and merge or hold                    |
 | `servo lease acquire <resource> [--ttl <s>] [--no-probe] \| release <r\|all> \| list [--all] \| recover [<r\|all>] [--force]` | Manage disjoint `port_blocks`, exclusive surfaces (`ios-simulator`, `android-emulator`, `benchmark`, `heavy-test`, allowlisted `gui:<bundleId>`), and per-repo `land` locks |
 | `servo failover set <provider> --until <iso> [--reason <text>] \| clear [<p> \| --all] \| status`                             | Manage shared provider quota cooldowns in `resources.sqlite` used automatically by `servo prepare` (works outside a git repo)                                               |
 | `servo fleet [--no-github]`                                                                                                   | Read-only portfolio view across registered workspaces, slot headroom, leases, Orca worker liveness, and failover (redacts `claim.token`)                                    |
+| `servo retro resolve\|audit\|archive\|check-cleanup [...]`                                                                    | Resolve merged deliveries, audit Layer 3 worker transcripts for skill attestation, archive reports + telemetry (`SERVO_CLAIM`), and verify the 7-point teardown gate        |
+| `servo stats [--repo <name>] [--since <iso\|Nd>] [--limit <n>]`                                                               | Query cross-repo telemetry in `telemetry.sqlite` (cycle time, reviewer precision, skill compliance, failovers; works outside a git repo)                                    |
+| `servo watch list\|add\|bump\|remove [...]`                                                                                   | Manage the global `~/.local/state/servo/lessons/watch.jsonl` ledger atomically with symlink checks (works outside a git repo)                                               |
 
 </details>
 
@@ -272,4 +276,4 @@ Full design details live in [docs/spec.md](docs/spec.md).
 | **M2**    | Canonical `prompts/`, `src/core/skills.ts` (4-layer skill enforcement), `servo prepare`, global Orca skills ([design](docs/specs/2026-12-28-milestone-2-design.md) · [plan](docs/plans/2026-12-28-milestone-2-prompts-skills-prepare.md))                                                         | **Implemented** |
 | **M3**    | `servo` Orca Bot (`bot/SOUL.md`), `watch-pr`, opt-in GitHub Projects v2 board & scrubbed `later` issues                                                                                                                                                                                           | **Implemented** |
 | **M4**    | 3-tier parallel delivery (Project Head + per-phase Bot chats), `resources.sqlite` leases, Claude → Antigravity failover, `servo fleet` & `agent-context` ([design](docs/specs/2026-12-30-milestone-4-design.md) · [plan](docs/plans/2026-12-30-milestone-4-parallel-delivery-leases-failover.md)) | **Implemented** |
-| **M5**    | Two-tier `/retro`, `telemetry.sqlite` + `servo stats`, transcript skill-attestation audit                                                                                                                                                                                                         | Planned         |
+| **M5**    | Two-tier `/servo-retro`, `telemetry.sqlite` + `servo stats`, global `lessons/watch.jsonl` + `servo watch`, Layer 3 transcript skill-attestation audit ([design](docs/specs/2026-12-30-milestone-5-design.md))                                                                                     | **Implemented** |
