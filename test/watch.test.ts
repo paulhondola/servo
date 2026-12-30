@@ -281,4 +281,14 @@ describe("global watch ledger", () => {
     expect(() => bumpWatch("w-12345678")).toThrow(/symlink/i);
     expect(() => removeWatch("w-12345678")).toThrow(/symlink/i);
   });
+
+  test("bumpWatch and removeWatch refuse missing id without creating lessons/ on absent SERVO_STATE_HOME", () => {
+    const absentHome = join(makeTempDir("servo-watch-absent-"), "state-home");
+    process.env.SERVO_STATE_HOME = absentHome;
+
+    expect(() => bumpWatch("w-missing")).toThrow(/not found/i);
+    expect(() => removeWatch("w-missing")).toThrow(/not found/i);
+    expect(existsSync(absentHome)).toBe(false);
+    expect(existsSync(join(absentHome, "lessons"))).toBe(false);
+  });
 });

@@ -87,7 +87,7 @@ servo watch list [--repo <name>] [--area <area>] [--ready]
    ```text
    servo retro archive <report-path> [<selector>] --scores <scores.json> --audit <retro-audit.json>
    ```
-   (Do not pass `--scores` or `--audit` only if intentionally skipped; note why in the summary.)
+   (Omit `--scores` or `--audit` only if intentionally skipped; note why in the summary.)
 2. Apply agreed singleton lessons and counter updates via the CLI — never edit `lessons/watch.jsonl` or `telemetry.sqlite` directly:
    ```text
    servo watch add "<lesson>" [--repo <name>] [--area <area>] [--count <n>]

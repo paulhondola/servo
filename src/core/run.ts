@@ -755,7 +755,8 @@ export function readMergedRunHistory(paths: readonly string[]): {
         Array.isArray(parsed) ||
         typeof (parsed as Record<string, unknown>).at !== "string" ||
         typeof (parsed as Record<string, unknown>).head !== "string" ||
-        !Array.isArray((parsed as Record<string, unknown>).command)
+        !Array.isArray((parsed as Record<string, unknown>).command) ||
+        !(parsed as { command: unknown[] }).command.every((part) => typeof part === "string")
       ) {
         warnings.push(`Invalid history event in ${filePath}:${lineIndex + 1}.`);
         continue;

@@ -429,7 +429,10 @@ function parseFleetArgs(args: string[]): { noGithub: boolean } {
 function parsePositiveIntOption(value: string | undefined, label: string, usage: string): number {
   requireCondition(value !== undefined && /^\d+$/.test(value), usage);
   const parsed = Number.parseInt(value, 10);
-  requireCondition(parsed >= 1, `${label} must be a positive integer.`);
+  requireCondition(
+    Number.isSafeInteger(parsed) && parsed >= 1,
+    `${label} must be a positive integer.`,
+  );
   return parsed;
 }
 
@@ -629,7 +632,10 @@ function parseDispatchRecordArgs(args: string[]): {
     requireCondition(dispatchId === undefined, usage);
     dispatchId = arg;
   }
-  requireCondition(dispatchId !== undefined && step !== undefined && role !== undefined, usage);
+  requireCondition(
+    dispatchId !== undefined && dispatchId.length > 0 && step !== undefined && role !== undefined,
+    usage,
+  );
   return {
     dispatchId,
     step,
@@ -714,7 +720,7 @@ function parseRetroArchiveArgs(args: string[]): {
       throw new Error(usage);
     }
   }
-  requireCondition(reportPath !== undefined, usage);
+  requireCondition(reportPath !== undefined && reportPath.length > 0, usage);
   return {
     reportPath,
     ...(selector !== undefined ? { selector } : {}),
@@ -1436,7 +1442,12 @@ async function main(): Promise<void> {
       printJson(bumpWatch(id, by !== undefined ? { by } : undefined));
       return;
     }
-    if (sub === "remove" && args.length === 1 && !args[0]!.startsWith("--")) {
+    if (
+      sub === "remove" &&
+      args.length === 1 &&
+      args[0]!.length > 0 &&
+      !args[0]!.startsWith("--")
+    ) {
       printJson(removeWatch(args[0]!));
       return;
     }
@@ -1684,7 +1695,12 @@ async function main(): Promise<void> {
         printJson(archived);
         return;
       }
-      if (sub === "check-cleanup" && args.length === 1 && !args[0]!.startsWith("--")) {
+      if (
+        sub === "check-cleanup" &&
+        args.length === 1 &&
+        args[0]!.length > 0 &&
+        !args[0]!.startsWith("--")
+      ) {
         printJson(checkCleanup(root, args[0]!));
         return;
       }

@@ -402,7 +402,7 @@ function contentToText(value: unknown): string | null {
 function extractTranscriptText(item: Record<string, unknown>, raw: string): string {
   for (const field of [item.text, item.content, item.message, item.body, item.summary]) {
     const extracted = contentToText(field);
-    if (extracted !== null) {
+    if (extracted !== null && extracted.trim().length > 0) {
       return extracted;
     }
   }
@@ -619,12 +619,15 @@ export function searchOrcaSessions(
   const timeoutMs = options?.timeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
   const runner = options?.runner ?? defaultOrcaRunner;
 
+  const pathFilter = nonEmptyString(options?.path);
+  const sinceFilter = nonEmptyString(options?.since);
+  const agentFilter = nonEmptyString(options?.agent);
   const args = [
     "search",
     trimmedQuery,
-    ...(options?.path ? ["--path", options.path] : []),
-    ...(options?.since ? ["--since", options.since] : []),
-    ...(options?.agent ? ["--agent", options.agent] : []),
+    ...(pathFilter !== null ? ["--path", pathFilter] : []),
+    ...(sinceFilter !== null ? ["--since", sinceFilter] : []),
+    ...(agentFilter !== null ? ["--agent", agentFilter] : []),
     "--limit",
     String(limit),
     "--sort",
@@ -667,9 +670,12 @@ export function searchOrcaSessions(
         typeof entry.messageCount === "number" && Number.isFinite(entry.messageCount)
           ? entry.messageCount
           : null,
-      snippet: evidence !== null ? nonEmptyString(evidence.snippet) : nonEmptyString(entry.snippet),
+      snippet:
+        (evidence !== null ? nonEmptyString(evidence.snippet) : null) ??
+        nonEmptyString(entry.snippet),
       sourcePath:
-        source !== null ? nonEmptyString(source.filePath) : nonEmptyString(entry.sourcePath),
+        (source !== null ? nonEmptyString(source.filePath) : null) ??
+        nonEmptyString(entry.sourcePath),
     });
   }
 

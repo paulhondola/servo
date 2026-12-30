@@ -144,8 +144,17 @@ function readArchiveMatches(
   branchKinds: readonly string[],
 ): ArchiveEntryMatch[] {
   const directory = archiveDirectory(root);
-  if (!existsSync(directory)) {
-    return [];
+  const servoDeliveryDir = dirname(directory);
+  for (const targetDir of [servoDeliveryDir, directory]) {
+    let dirStat: ReturnType<typeof lstatSync>;
+    try {
+      dirStat = lstatSync(targetDir);
+    } catch {
+      return [];
+    }
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      return [];
+    }
   }
   const matches: ArchiveEntryMatch[] = [];
   for (const name of readdirSync(directory).filter((entry) => entry.endsWith(".json"))) {

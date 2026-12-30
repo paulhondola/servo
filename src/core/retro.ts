@@ -1,11 +1,13 @@
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   type Stats,
   writeFileSync,
 } from "node:fs";
@@ -44,6 +46,7 @@ import {
 import {
   archiveDirectory,
   phaseWorkspace,
+  stateDirectory,
   validateWorkspaceRemoval,
   workspaceRoots,
   type CleanupCheckResult,
@@ -322,7 +325,12 @@ function listPreviousRetros(root: string, retrosDir: string): string[] {
     files.push({ name, mtimeMs: stat.mtimeMs });
   }
   files.sort((a, b) => {
-    if (DATED_RETRO_RE.test(a.name) && DATED_RETRO_RE.test(b.name)) {
+    const aDated = DATED_RETRO_RE.test(a.name);
+    const bDated = DATED_RETRO_RE.test(b.name);
+    if (aDated !== bDated) {
+      return aDated ? -1 : 1;
+    }
+    if (aDated && bDated) {
       return b.name.localeCompare(a.name);
     }
     if (b.mtimeMs !== a.mtimeMs) {
@@ -1001,11 +1009,11 @@ function hasSkillEvidence(
     : null;
   const escapedName = escapeRegExp(skill.name);
   const skillFieldRe = new RegExp(
-    `["']?skill["']?\\s*[:=]\\s*["']?${escapedName}(?:$|[^A-Za-z0-9._-])`,
+    `["']?skill["']?\\s*[:=]\\s*["']?${escapedName}(?:$|[^A-Za-z0-9._:-])`,
     "i",
   );
   const slashInvokeRe = new RegExp(
-    `(?:^|[\\s"'\`(\\[])/${escapedName}(?:$|[\\s"'\`),.:;!\\]])`,
+    `(?:^|[\\s"'\`(\\[])/${escapedName}(?:$|[\\s"'\`),.;!\\]])`,
     "i",
   );
 
@@ -1081,9 +1089,9 @@ function matchRecordedDispatch(
 export function auditRetro(
   root: string,
   selector?: string,
-  options?: { maxPages?: number; orcaRunner?: OrcaRunner },
+  options?: { maxPages?: number; orcaRunner?: OrcaRunner; resolved?: RetroResolution },
 ): RetroAuditResult {
-  const resolved = resolveRetro(root, selector, { noOrca: true });
+  const resolved = options?.resolved ?? resolveRetro(root, selector, { noOrca: true });
   const warnings: string[] = [...resolved.warnings];
   const emptySummary: RetroAuditResult["summary"] = {
     dispatchesAudited: 0,
@@ -1324,7 +1332,13 @@ function assertNoSymlinkBelowBases(rawPath: string, root: string, label: string)
   requireCondition(!leafStat.isSymbolicLink(), `Refusing symlink ${label} file: ${rawPath}.`);
   requireCondition(leafStat.isFile(), `${label} path is not a regular file: ${rawPath}.`);
 
-  const baseCandidates = [root, stateHome(), tmpdir()];
+  const baseCandidates = [
+    root,
+    stateDirectory(root),
+    stateHome(),
+    tmpdir(),
+    ...(existsSync("/tmp") ? ["/tmp"] : []),
+  ];
   let matchedBase: string | null = null;
   let matchedRel: string | null = null;
   for (const base of baseCandidates) {
@@ -1548,15 +1562,11 @@ function extractMechanicalMetrics(
     taskCount = taskNumbers.size;
   }
 
-  // Deduplicate findings across review history entries by (role, where, problem).
+  // Deduplicate findings across review history entries and archive snapshot by (role, where, problem).
   const blockerMap = new Map<string, { waived: boolean; deferred: boolean }>();
-  for (const entry of historyEntries) {
-    if (entry.command[0] !== "review" || !isRecord(entry.review)) {
-      continue;
-    }
-    const findings = entry.review.findings;
+  const recordFindings = (findings: unknown): void => {
     if (!Array.isArray(findings)) {
-      continue;
+      return;
     }
     for (const f of findings) {
       if (!isRecord(f) || f.severity !== "blocker") {
@@ -1572,7 +1582,14 @@ function extractMechanicalMetrics(
       }
       blockerMap.set(key, existing);
     }
+  };
+  for (const entry of historyEntries) {
+    if (entry.command[0] !== "review" || !isRecord(entry.review)) {
+      continue;
+    }
+    recordFindings(entry.review.findings);
   }
+  recordFindings(run.review?.findings);
   let blockersWaived = 0;
   let blockersDeferred = 0;
   for (const state of blockerMap.values()) {
@@ -1741,6 +1758,16 @@ export function archiveRetro(
   const reportCommit = head(root);
   const archivedAt = (options?.now ?? new Date()).toISOString();
   const dir = archiveDirectory(root);
+  const servoDeliveryDir = dirname(dir);
+  for (const targetDir of [servoDeliveryDir, dir]) {
+    const stat = safeLstat(targetDir);
+    if (stat !== null) {
+      requireCondition(
+        !stat.isSymbolicLink() && stat.isDirectory(),
+        `Refusing symlink or non-directory archive path at "${targetDir}".`,
+      );
+    }
+  }
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
   const archivePath = join(
@@ -1754,7 +1781,16 @@ export function archiveRetro(
       !existingStat.isSymbolicLink() && existingStat.isFile(),
       `Refusing non-regular archive file at "${archivePath}".`,
     );
-    const saved = JSON.parse(readFileSync(archivePath, "utf8")) as RetroArchive;
+    let saved: RetroArchive;
+    try {
+      saved = JSON.parse(readFileSync(archivePath, "utf8")) as RetroArchive;
+    } catch {
+      throw new Error(`Existing archive file is corrupted or malformed JSON: "${archivePath}".`);
+    }
+    requireCondition(
+      isRecord(saved) && isRecord(saved.run) && isRecord(saved.report),
+      `Existing archive file is malformed: "${archivePath}".`,
+    );
     if (
       saved.run.start === source.run.start &&
       saved.report.path === safeReportPath &&
@@ -1784,12 +1820,17 @@ export function archiveRetro(
   };
 
   const tempPath = `${archivePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
-  writeFileSync(tempPath, `${JSON.stringify(archive, null, 2)}\n`, {
-    encoding: "utf8",
-    mode: 0o600,
-    flush: true,
-  });
-  renameSync(tempPath, archivePath);
+  try {
+    writeFileSync(tempPath, `${JSON.stringify(archive, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+      flush: true,
+    });
+    renameSync(tempPath, archivePath);
+  } catch (err) {
+    rmSync(tempPath, { force: true });
+    throw err;
+  }
 
   writeTelemetryForArchive(root, archive, mergedHistory.entries, {
     scores,

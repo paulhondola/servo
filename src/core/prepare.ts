@@ -1436,7 +1436,7 @@ export function prepareRetro(root: string, options?: PrepareRetroOptions): Retro
 
   const audit = noOrca
     ? null
-    : auditRetro(root, options?.selector, { orcaRunner: options?.orcaRunner });
+    : auditRetro(root, options?.selector, { orcaRunner: options?.orcaRunner, resolved });
   if (audit !== null) {
     appendUniqueWarnings(warnings, audit.warnings);
   }

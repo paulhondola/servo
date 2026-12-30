@@ -605,6 +605,7 @@ describe("telemetry.sqlite", () => {
     expect(() => queryStats({ since: "0d" })).toThrow(/since/i);
     expect(() => queryStats({ since: "-3d" })).toThrow(/since/i);
     expect(() => queryStats({ since: "2026-12-28" })).toThrow(/since/i);
+    expect(() => queryStats({ since: "200000000d" })).toThrow(/since|out of range/i);
     expect(() => queryStats({ limit: 0 })).toThrow(/limit/i);
     expect(() => queryStats({ limit: 101 })).toThrow(/limit/i);
     expect(() => queryStats({ limit: 1.5 })).toThrow(/limit/i);

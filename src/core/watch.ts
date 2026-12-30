@@ -203,7 +203,8 @@ function validateWatchPathsForRead(warnings: string[]): WatchPaths | null {
   return { baseState, lessonsDir, watchPath, exists: true };
 }
 
-function ensureWatchPathsForWrite(): WatchPaths {
+function ensureWatchPathsForWrite(options?: { requireExisting?: boolean }): WatchPaths {
+  const requireExisting = options?.requireExisting === true;
   const baseState = stateHome();
   const baseStat = lstatSafe(baseState);
   requireCondition(baseStat !== "error", "Refusing watch write: could not inspect state home.");
@@ -216,8 +217,15 @@ function ensureWatchPathsForWrite(): WatchPaths {
       baseStat.isDirectory(),
       "Refusing watch write: SERVO_STATE_HOME is not a regular directory.",
     );
-  } else {
+  } else if (!requireExisting) {
     mkdirSync(baseState, { recursive: true, mode: 0o700 });
+  } else {
+    return {
+      baseState,
+      lessonsDir: join(baseState, "lessons"),
+      watchPath: join(baseState, "lessons", "watch.jsonl"),
+      exists: false,
+    };
   }
   const baseReal = realpathSync(baseState);
 
@@ -236,10 +244,19 @@ function ensureWatchPathsForWrite(): WatchPaths {
       lessonsStat.isDirectory(),
       "Refusing watch write: lessons path is not a regular directory.",
     );
-  } else {
+  } else if (!requireExisting) {
     mkdirSync(lessonsDir, { recursive: true, mode: 0o700 });
+  } else {
+    return {
+      baseState,
+      lessonsDir,
+      watchPath: join(lessonsDir, "watch.jsonl"),
+      exists: false,
+    };
   }
-  chmodSync(lessonsDir, 0o700);
+  if (!requireExisting) {
+    chmodSync(lessonsDir, 0o700);
+  }
   const lessonsReal = realpathSync(lessonsDir);
   requireCondition(
     isStrictlyInside(lessonsReal, baseReal),
@@ -473,7 +490,8 @@ export function bumpWatch(
   const by = requirePositiveInteger(options?.by ?? 1, "Watch bump amount");
   const nowIso = (options?.now ?? new Date()).toISOString();
 
-  const paths = ensureWatchPathsForWrite();
+  const paths = ensureWatchPathsForWrite({ requireExisting: true });
+  requireCondition(paths.exists, `Watch entry "${trimmedId}" not found.`);
   const entries = loadEntriesForWrite(paths);
   const existing = entries.find((entry) => entry.id === trimmedId);
   requireCondition(existing !== undefined, `Watch entry "${trimmedId}" not found.`);
@@ -492,7 +510,8 @@ export function removeWatch(id: string): { removed: WatchEntry } {
   const trimmedId = typeof id === "string" ? id.trim() : "";
   requireCondition(trimmedId.length > 0, "Watch entry id must be a non-empty string.");
 
-  const paths = ensureWatchPathsForWrite();
+  const paths = ensureWatchPathsForWrite({ requireExisting: true });
+  requireCondition(paths.exists, `Watch entry "${trimmedId}" not found.`);
   const entries = loadEntriesForWrite(paths);
   const index = entries.findIndex((entry) => entry.id === trimmedId);
   requireCondition(index >= 0, `Watch entry "${trimmedId}" not found.`);

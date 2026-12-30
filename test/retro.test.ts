@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import { git, head } from "../src/adapters/git.ts";
 import type { OrcaCommandResult, OrcaRunner } from "../src/adapters/orca.ts";
@@ -1364,6 +1364,92 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
     expect(result.summary.verified).toBe(0);
     expect(result.summary.unverifiedClaim).toBe(4);
   });
+
+  test("rejects colon-namespace skill collisions (foo:bar does not match foo)", () => {
+    const { wt, pr, run } = setupMergedWorktreeRun({
+      phase: "audit-colon-ns",
+      prNumber: 406,
+      done: true,
+    });
+    installFakeGh({ "406": pr });
+
+    const specsDir = join(stateDirectory(wt), "specs");
+    mkdirSync(specsDir, { recursive: true, mode: 0o700 });
+    const specFile = join(specsDir, "review-correctness-colon.md");
+    writeFileSync(specFile, "# Spec\n", "utf8");
+
+    save(wt, {
+      ...run,
+      dispatches: [
+        {
+          dispatchId: "d-colon",
+          step: "review",
+          role: "correctness",
+          specFile,
+          agent: "claude",
+          recordedAt: "2026-12-30T10:01:00.000Z",
+        },
+      ],
+    });
+
+    writeHistoryLines(wt, "audit-colon-ns.jsonl", [
+      {
+        at: "2026-12-30T10:00:00.000Z",
+        head: run.head,
+        command: ["prepare"],
+        outcome: {
+          step: "review",
+          head: run.head,
+          dispatches: [
+            {
+              role: "correctness",
+              agent: "claude",
+              model: null,
+              specFile,
+              requiredSkills: [{ name: "foo", path: "/trusted/skills/foo/SKILL.md" }],
+              recommendedSkills: [],
+            },
+          ],
+        },
+      },
+      {
+        at: "2026-12-30T10:05:00.000Z",
+        head: run.head,
+        command: ["review"],
+        review: {
+          head: run.head,
+          mergeBase: run.base,
+          coverage: [
+            {
+              role: "correctness",
+              head: run.head,
+              status: "ok",
+              evidence: "checked",
+              skills_applied: [{ name: "foo", status: "applied", evidence: "Claimed foo." }],
+            },
+          ],
+          findings: [],
+        },
+      },
+    ]);
+
+    const orcaRunner: OrcaRunner = (args) => {
+      if (args[0] === "orchestration" && args[1] === "worker-read") {
+        return orcaOk({
+          rows: [
+            { role: "tool", text: '{"skill": "foo:bar"}' },
+            { role: "assistant", text: "Invoked /foo:bar during review." },
+          ],
+        });
+      }
+      return orcaFail("unexpected");
+    };
+
+    const result = auditRetro(wt, undefined, { orcaRunner });
+    expect(result.dispatches[0]?.skills[0]?.verdict).toBe("unverified_claim");
+    expect(result.summary.verified).toBe(0);
+    expect(result.summary.unverifiedClaim).toBe(1);
+  });
 });
 
 describe("archiveRetro", () => {
@@ -1566,9 +1652,14 @@ describe("archiveRetro", () => {
     commitFile(wt, reportPath, "# Retro\n", "add retro on run branch");
     expect(() => archiveRetro(wt, reportPath)).toThrow(/separate branch|run\.branch|branch/i);
 
-    // 3. Archiving on main refused.
+    // 3. Detached HEAD refused.
     git(wt, "checkout", "--detach", "HEAD");
     expect(() => archiveRetro(wt, reportPath)).toThrow(/detached|branch/i);
+
+    // 3b. Archiving on config.defaultBranch (main) refused explicitly.
+    git(main, "checkout", "--detach", "HEAD");
+    git(wt, "checkout", "main");
+    expect(() => archiveRetro(wt, "docs/retros/existing.md")).toThrow(/cannot run on "main"/i);
 
     // Switch to separate retro branch.
     git(wt, "checkout", "-b", "docs/retro-guards", "origin/main");
@@ -1618,6 +1709,51 @@ describe("archiveRetro", () => {
     expect(() => archiveRetro(main, "docs/retros/existing.md", "606")).toThrow(
       /original phase worktree/i,
     );
+
+    // 9. --scores / --audit inside stateDirectory(wt) succeed; symlink inside stateDirectory(wt) refused.
+    const wtState = stateDirectory(wt);
+    mkdirSync(wtState, { recursive: true, mode: 0o700 });
+    const stateScores = join(wtState, "retro-scores.json");
+    const stateAudit = join(wtState, "retro-audit.json");
+    writeFileSync(
+      stateScores,
+      JSON.stringify({ reviewers: [], postMergeFixes: 0, laterFallout: 0 }),
+      "utf8",
+    );
+    writeFileSync(stateAudit, JSON.stringify({ dispatches: [] }), "utf8");
+    const stateScoresLink = join(wtState, "retro-scores-link.json");
+    symlinkSync(realJson, stateScoresLink);
+    expect(() => archiveRetro(wt, validReport, undefined, { scoresPath: stateScoresLink })).toThrow(
+      /symlink/i,
+    );
+
+    // 10. Symlinked archive directory refused by archiveRetro() and ignored safely by checkCleanup().
+    const archDir = archiveDirectory(wt);
+    const deliveryDir = dirname(archDir);
+    const fakeArchiveTarget = join(outsideDir, "fake-archive");
+    mkdirSync(fakeArchiveTarget, { recursive: true });
+    mkdirSync(deliveryDir, { recursive: true, mode: 0o700 });
+    symlinkSync(fakeArchiveTarget, archDir);
+    expect(() =>
+      archiveRetro(wt, validReport, undefined, { scoresPath: stateScores, auditPath: stateAudit }),
+    ).toThrow(/symlink/i);
+    expect(() => checkCleanup(main, "archive-guards")).not.toThrow(/symlink/i);
+    rmSync(archDir, { force: true });
+
+    // Valid --scores / --audit inside stateDirectory(wt) succeed once archive dir is restored.
+    const okFromState = archiveRetro(wt, validReport, undefined, {
+      scoresPath: stateScores,
+      auditPath: stateAudit,
+    });
+    expect(okFromState.report.path).toBe(validReport);
+
+    // 11. Symlinked <commonGitDir>/servo-delivery refused.
+    rmSync(deliveryDir, { recursive: true, force: true });
+    symlinkSync(outsideDir, deliveryDir);
+    expect(() =>
+      archiveRetro(wt, validReport, undefined, { scoresPath: stateScores, auditPath: stateAudit }),
+    ).toThrow(/symlink/i);
+    rmSync(deliveryDir, { force: true });
   });
 });
 
@@ -1765,8 +1901,8 @@ describe("prepareRetro", () => {
     ]);
 
     // Seed telemetry baseline and watch entries (one singleton, one graduation-ready count=2).
-    // Without `.servo/config.toml` `name`, `config.name` defaults to the worktree basename.
-    const repoName = "prepare-retro-basic";
+    // Without `.servo/config.toml` `name`, `config.name` derives from the common git repo name.
+    const repoName = basename(main);
     recordRunTelemetry({
       runKey: `${repoName}#800@${run.start}`,
       repo: repoName,
@@ -2146,7 +2282,7 @@ describe("prepareRetro", () => {
       reportCommit: wtHead,
     });
     addWatch("Lesson matching config.name", {
-      repo: "prepare-retro-ordering",
+      repo: basename(main),
       area: "retro",
       count: 1,
       now,

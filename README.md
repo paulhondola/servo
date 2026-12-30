@@ -22,7 +22,7 @@
 </div>
 
 > [!NOTE]
-> **Early Preview:** **Milestones 1–5** (the zero-dependency deterministic core CLI, `.servo/config.toml`, Spec-level Green Flag, `--fast` mode, canonical prompts & 4-layer skill enforcement, `servo prepare`, the `servo` Orca Bot, `watch-pr`, opt-in GitHub Projects v2 board sync, scrubbed `later` issues, 3-tier parallel delivery, `resources.sqlite` port/surface/`land` leases, shared provider failover, `servo fleet`, `agent-context`, `skills/servo-cli/SKILL.md`, two-tier `/servo-retro`, Layer 3 transcript skill-attestation audit, `telemetry.sqlite` + `servo stats`, and the global `lessons/watch.jsonl` ledger + `servo watch`) are implemented on this branch—see [docs/spec.md](docs/spec.md) for the full architecture specification.
+> **Early Preview:** **Milestones 1–5** (the zero-dependency deterministic core CLI, `.servo/config.toml`, Spec-level Green Flag, `--fast` mode, canonical prompts & 4-layer skill enforcement, `servo prepare`, the `servo` Orca Bot, `watch-pr`, opt-in GitHub Projects v2 board sync, scrubbed `later` issues, 3-tier parallel delivery, `resources.sqlite` port/surface/`land` leases, shared provider failover, `servo fleet`, `agent-context`, `skills/servo-cli/SKILL.md`, two-tier `/servo-retro`, Layer 3 transcript skill-attestation audit, `telemetry.sqlite` + `servo stats`, and the global `lessons/watch.jsonl` ledger + `servo watch`) are implemented and usable today—see [docs/spec.md](docs/spec.md) for the full architecture specification.
 
 ---
 

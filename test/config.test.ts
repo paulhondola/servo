@@ -477,6 +477,25 @@ ports_per_worktree = 11
     writeRepoConfig(zeroConcurrencyRepo, "schema_version = 1\n[concurrency]\nmax_deliveries = 0\n");
     expect(() => loadConfig(zeroConcurrencyRepo)).toThrow(/max_deliveries/i);
   });
+
+  test("derives identical default name across main repo and linked worktrees for zero-config repos", () => {
+    const repo = makeTempDir("servo-main-repo-");
+    initGitRepo(repo, "main");
+    writeFileSync(join(repo, "README.md"), "hello\n", "utf8");
+    git(repo, "add", "README.md");
+    git(repo, "commit", "-m", "initial");
+
+    const wtRoot = makeTempDir("servo-linked-wt-");
+    const wt = join(wtRoot, "graysby");
+    git(repo, "worktree", "add", "-b", "feat/linked", wt, "main");
+
+    const mainCfg = loadConfig(repo);
+    const wtCfg = loadConfig(wt);
+
+    expect(mainCfg.name).toBe(basename(repo));
+    expect(wtCfg.name).toBe(mainCfg.name);
+    expect(wtCfg.name).not.toBe("graysby");
+  });
 });
 
 describe("git adapter", () => {

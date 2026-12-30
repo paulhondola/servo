@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, lstatSync, mkdirSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { requireCondition } from "../adapters/git.ts";
@@ -384,7 +384,10 @@ function parseSince(raw: string | undefined, now: Date): string | null {
       `Invalid --since filter "${raw}"; relative day count must be a positive integer (e.g. "7d").`,
     );
     const cutoffMs = now.getTime() - days * MS_PER_DAY;
-    requireCondition(Number.isFinite(cutoffMs), `Invalid --since filter "${raw}"; out of range.`);
+    requireCondition(
+      Number.isFinite(cutoffMs) && Math.abs(cutoffMs) <= 8_640_000_000_000_000,
+      `Invalid --since filter "${raw}"; out of range.`,
+    );
     return new Date(cutoffMs).toISOString();
   }
   if (ISO_WITH_TZ_PATTERN.test(trimmed)) {
@@ -435,10 +438,10 @@ function withWritableTelemetryDb<T>(operation: (db: Database) => T): T {
   const existed = assertSafeTelemetryPath(dbPath);
 
   const db = new Database(dbPath);
-  if (!existed) {
-    chmodSync(dbPath, 0o600);
-  }
   try {
+    if (!existed) {
+      chmodSync(dbPath, 0o600);
+    }
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; BEGIN IMMEDIATE;");
     db.exec(SCHEMA_SQL);
     const result = operation(db);
@@ -459,9 +462,6 @@ function withWritableTelemetryDb<T>(operation: (db: Database) => T): T {
 function withReadableTelemetryDb<T>(operation: (db: Database) => T, fallback: T): T {
   const dbPath = telemetryDbPath();
   if (!assertSafeTelemetryPath(dbPath)) {
-    return fallback;
-  }
-  if (!existsSync(dbPath)) {
     return fallback;
   }
 

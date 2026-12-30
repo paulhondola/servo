@@ -163,6 +163,24 @@ describe("readOrcaWorkerTranscript", () => {
     });
   });
 
+  test("falls back to raw JSON when text field is empty string on a tool-call row", () => {
+    const toolRow = { role: "tool", text: "", input: { path: "/skills/foo/SKILL.md" } };
+    const result = readOrcaWorkerTranscript("disp-empty-text", {
+      runner: () => ({
+        ok: true,
+        stdout: JSON.stringify({
+          ok: true,
+          result: { rows: [toolRow] },
+        }),
+        stderr: "",
+      }),
+    });
+
+    expect(result.available).toBe(true);
+    expect(result.entries).toHaveLength(1);
+    expect(result.entries[0]!.text).toBe(JSON.stringify(toolRow));
+  });
+
   test("guards against repeated cursors and respects maxPages cap", () => {
     let repeatedCalls = 0;
     const repeatedCursorRunner: OrcaRunner = () => {
@@ -546,6 +564,54 @@ describe("searchOrcaSessions", () => {
       hits: [],
       truncated: true,
     });
+  });
+
+  test("falls back to top-level snippet/sourcePath when nested objects lack fields and trims filter flags", () => {
+    let seenArgs: readonly string[] = [];
+    const result = searchOrcaSessions("retro", {
+      path: "  /repo  ",
+      since: "  7d  ",
+      agent: "   ",
+      runner: (args) => {
+        seenArgs = args;
+        return {
+          ok: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              hits: [
+                {
+                  agent: "claude",
+                  sessionId: "sess-fallback",
+                  evidence: {},
+                  snippet: "top-level snippet",
+                  source: {},
+                  sourcePath: "/tmp/fallback.jsonl",
+                },
+              ],
+            },
+          }),
+          stderr: "",
+        };
+      },
+    });
+
+    expect(seenArgs).toEqual([
+      "search",
+      "retro",
+      "--path",
+      "/repo",
+      "--since",
+      "7d",
+      "--limit",
+      "20",
+      "--sort",
+      "newest",
+      "--json",
+    ]);
+    expect(result.hits).toHaveLength(1);
+    expect(result.hits[0]!.snippet).toBe("top-level snippet");
+    expect(result.hits[0]!.sourcePath).toBe("/tmp/fallback.jsonl");
   });
 
   test("degrades cleanly when Orca fails or returns malformed JSON", () => {
