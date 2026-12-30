@@ -61,6 +61,12 @@ export interface ServoVerificationConfig {
   allowedAppBundleIds: readonly string[];
   emulators: readonly string[];
   portsPerWorktree: number;
+  portRangeStart: number;
+  portRangeEnd: number;
+}
+
+export interface ServoConcurrencyConfig {
+  maxDeliveries: number;
 }
 
 export interface ServoHooksConfig {
@@ -117,6 +123,7 @@ export interface ServoConfig {
   reviewers: ServoReviewersConfig;
   agents: ServoAgentsConfig;
   verification: ServoVerificationConfig;
+  concurrency: ServoConcurrencyConfig;
   hooks: ServoHooksConfig;
   skills: ServoSkillsConfig;
   github: ServoGithubConfig;
@@ -177,6 +184,11 @@ export const DEFAULT_CONFIG: Omit<ServoConfig, "name"> = deepFreeze({
     allowedAppBundleIds: [],
     emulators: [],
     portsPerWorktree: 10,
+    portRangeStart: 18000,
+    portRangeEnd: 29999,
+  },
+  concurrency: {
+    maxDeliveries: 3,
   },
   hooks: {
     prePlanCheck: [],
@@ -338,6 +350,23 @@ function readOptionalPositiveInt(
   requireCondition(
     typeof raw === "number" && Number.isInteger(raw) && raw >= 1,
     `Config field "${label}" must be a positive integer.`,
+  );
+  return raw;
+}
+
+function readPortInt(
+  obj: Record<string, unknown>,
+  key: string,
+  fallback: number,
+  label: string,
+): number {
+  const raw = obj[key];
+  if (raw === undefined) {
+    return fallback;
+  }
+  requireCondition(
+    typeof raw === "number" && Number.isInteger(raw) && raw >= 1024 && raw <= 65535,
+    `Config field "${label}" must be an integer between 1024 and 65535.`,
   );
   return raw;
 }
@@ -655,6 +684,7 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
   const rawReviewers = readOptionalTable(raw, "reviewers");
   const rawAgents = readOptionalTable(raw, "agents");
   const rawVerification = readOptionalTable(raw, "verification");
+  const rawConcurrency = readOptionalTable(raw, "concurrency");
   const rawHooks = readOptionalTable(raw, "hooks");
   const rawSkills = readOptionalTable(raw, "skills");
   const rawGithub = readOptionalTable(raw, "github");
@@ -748,30 +778,59 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
       ),
       roles: readStringMap(rawAgents, "roles", base.agents.roles, "agents.roles"),
     },
-    verification: {
-      surfaces: readStringArray(
-        rawVerification,
-        "surfaces",
-        base.verification.surfaces,
-        "verification.surfaces",
-      ),
-      allowedAppBundleIds: readStringArray(
-        rawVerification,
-        "allowed_app_bundle_ids",
-        base.verification.allowedAppBundleIds,
-        "verification.allowed_app_bundle_ids",
-      ),
-      emulators: readStringArray(
-        rawVerification,
-        "emulators",
-        base.verification.emulators,
-        "verification.emulators",
-      ),
-      portsPerWorktree: readPositiveInt(
+    verification: (() => {
+      const portsPerWorktree = readPositiveInt(
         rawVerification,
         "ports_per_worktree",
         base.verification.portsPerWorktree,
         "verification.ports_per_worktree",
+      );
+      const portRangeStart = readPortInt(
+        rawVerification,
+        "port_range_start",
+        base.verification.portRangeStart,
+        "verification.port_range_start",
+      );
+      const portRangeEnd = readPortInt(
+        rawVerification,
+        "port_range_end",
+        base.verification.portRangeEnd,
+        "verification.port_range_end",
+      );
+      requireCondition(
+        portRangeEnd - portRangeStart + 1 >= portsPerWorktree,
+        `Config field "verification.port_range_end" (${portRangeEnd}) minus "verification.port_range_start" (${portRangeStart}) plus 1 must be at least "verification.ports_per_worktree" (${portsPerWorktree}).`,
+      );
+      return {
+        surfaces: readStringArray(
+          rawVerification,
+          "surfaces",
+          base.verification.surfaces,
+          "verification.surfaces",
+        ),
+        allowedAppBundleIds: readStringArray(
+          rawVerification,
+          "allowed_app_bundle_ids",
+          base.verification.allowedAppBundleIds,
+          "verification.allowed_app_bundle_ids",
+        ),
+        emulators: readStringArray(
+          rawVerification,
+          "emulators",
+          base.verification.emulators,
+          "verification.emulators",
+        ),
+        portsPerWorktree,
+        portRangeStart,
+        portRangeEnd,
+      };
+    })(),
+    concurrency: {
+      maxDeliveries: readPositiveInt(
+        rawConcurrency,
+        "max_deliveries",
+        base.concurrency.maxDeliveries,
+        "concurrency.max_deliveries",
       ),
     },
     hooks: {
