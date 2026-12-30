@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -10,8 +11,9 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
-import { branch, fetchMain, git, isClean, requireCondition } from "../adapters/git.ts";
+import { branch, fetchMain, git, head, isClean, requireCondition } from "../adapters/git.ts";
 import { loadConfig, stateHome } from "./config.ts";
+import { listLeases } from "./resources.ts";
 
 export type DeliveryMode = "full" | "fast";
 
@@ -111,22 +113,64 @@ function withPhaseLock<T>(root: string, phase: string, operation: () => T): T {
   }
 }
 
-function findArchiveEntry(
+export interface CleanupCheckResult {
+  ok: true;
+  phase: string;
+  worktreePath: string;
+  branch: string;
+  archivePath: string | null;
+  nextAction: string;
+}
+
+interface ArchiveEntryMatch {
+  path: string;
+  detail: string;
+  runStart?: string;
+  runBranch?: string;
+  reportCommit?: string;
+}
+
+function realpathSafe(filePath: string): string {
+  try {
+    return realpathSync(filePath);
+  } catch {
+    return filePath;
+  }
+}
+
+function readArchiveMatches(
   root: string,
   phase: string,
   branchKinds: readonly string[],
-): { detail: string } | null {
+): ArchiveEntryMatch[] {
   const directory = archiveDirectory(root);
   if (!existsSync(directory)) {
-    return null;
+    return [];
   }
-  for (const entry of readdirSync(directory).filter((name) => name.endsWith(".json"))) {
-    const archived = JSON.parse(readFileSync(join(directory, entry), "utf8")) as {
+  const matches: ArchiveEntryMatch[] = [];
+  for (const name of readdirSync(directory).filter((entry) => entry.endsWith(".json"))) {
+    const filePath = join(directory, name);
+    let stat: ReturnType<typeof lstatSync>;
+    try {
+      stat = lstatSync(filePath);
+    } catch {
+      continue;
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      continue;
+    }
+    let archived: {
       phase?: unknown;
       branch?: unknown;
-      run?: { branch?: unknown };
+      run?: { branch?: unknown; start?: unknown };
       pr?: { url?: unknown };
+      report?: { commit?: unknown };
     };
+    try {
+      archived = JSON.parse(readFileSync(filePath, "utf8")) as typeof archived;
+    } catch {
+      continue;
+    }
     const archivedBranch =
       typeof archived.run?.branch === "string"
         ? archived.run.branch
@@ -137,10 +181,41 @@ function findArchiveEntry(
       archived.phase === phase ||
       (archivedBranch !== undefined && isPhaseBranch(archivedBranch, phase, branchKinds))
     ) {
-      return { detail: typeof archived.pr?.url === "string" ? ` (${archived.pr.url})` : "" };
+      matches.push({
+        path: filePath,
+        detail: typeof archived.pr?.url === "string" ? ` (${archived.pr.url})` : "",
+        ...(typeof archived.run?.start === "string" && archived.run.start.length > 0
+          ? { runStart: archived.run.start }
+          : {}),
+        ...(archivedBranch !== undefined && archivedBranch.length > 0
+          ? { runBranch: archivedBranch }
+          : {}),
+        ...(typeof archived.report?.commit === "string" && archived.report.commit.length > 0
+          ? { reportCommit: archived.report.commit }
+          : {}),
+      });
     }
   }
-  return null;
+  return matches;
+}
+
+function findArchiveEntry(
+  root: string,
+  phase: string,
+  branchKinds: readonly string[],
+): { detail: string } | null {
+  const match = readArchiveMatches(root, phase, branchKinds)[0];
+  return match ? { detail: match.detail } : null;
+}
+
+function hasSurvivingRef(root: string, sha: string): boolean {
+  try {
+    return (
+      git(root, "for-each-ref", "--contains", sha, "refs/heads", "refs/tags").trim().length > 0
+    );
+  } catch {
+    return false;
+  }
 }
 
 function refuseArchivedPhase(root: string, phase: string, branchKinds: readonly string[]): void {
@@ -603,36 +678,141 @@ export function listWorkspaces(root: string): PhaseWorkspace[] {
   return workspaceRoots(root).flatMap((wtRoot) => phaseWorkspace(wtRoot) ?? []);
 }
 
-/** Remove a clean, unclaimed phase worktree unless it holds an unarchived delivery run. */
-export function removeWorkspace(root: string, phase: string): void {
+/** Read-only 7-point teardown gate verifying a phase worktree is safe to remove. */
+export function validateWorkspaceRemoval(fromRoot: string, phase: string): CleanupCheckResult {
+  // 1. Valid phase slug with a registered workspace.
   validatePhaseSlug(phase);
-  const config = loadConfig(root);
-  withPhaseLock(root, phase, () => {
-    const workspace = findWorkspace(root, phase, config.branchKinds);
-    requireCondition(workspace !== null, `Phase "${phase}" does not have a registered workspace.`);
+  const config = loadConfig(fromRoot);
+  const workspace = findWorkspace(fromRoot, phase, config.branchKinds);
+  requireCondition(workspace !== null, `Phase "${phase}" does not have a registered workspace.`);
+
+  // 2. Not the primary checkout and invoked from outside the target worktree.
+  requireCondition(
+    workspace.gitDir !== commonGitDir(fromRoot),
+    "Cannot remove the main repository worktree.",
+  );
+  requireCondition(
+    gitDir(fromRoot) !== workspace.gitDir,
+    "Run cleanup check or removal from outside the worktree being removed.",
+  );
+
+  const resolvedTarget = realpathSync(workspace.root);
+
+  // 3. Clean working tree.
+  requireCondition(
+    isClean(resolvedTarget),
+    `Phase "${phase}" has uncommitted changes and cannot be removed.`,
+  );
+
+  // 4. Zero ignored untracked files.
+  const ignored = git(
+    resolvedTarget,
+    "ls-files",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "--directory",
+  )
+    .split("\n")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  requireCondition(
+    ignored.length === 0,
+    `Phase "${phase}" has ignored untracked files (${ignored.slice(0, 5).join(", ")}) and cannot be removed.`,
+  );
+
+  // 5. Zero active writer claims or resources.sqlite leases.
+  const activeClaim = readActiveClaim(resolvedTarget);
+  requireCondition(
+    activeClaim === undefined,
+    `Phase "${phase}" has an active writer claim by "${activeClaim?.owner ?? ""}" (${activeClaim?.activity ?? ""}, session "${activeClaim?.session ?? ""}").`,
+  );
+  const leases = listLeases(null, { all: true });
+  const activePortBlock = leases.portBlocks.find(
+    (row) => !row.expired && realpathSafe(row.worktreePath) === resolvedTarget,
+  );
+  requireCondition(
+    activePortBlock === undefined,
+    `Phase "${phase}" has an active port block lease (${activePortBlock?.basePort ?? 0}..${(activePortBlock?.basePort ?? 0) + (activePortBlock?.portCount ?? 0) - 1}) and cannot be removed.`,
+  );
+  const activeResource = leases.exclusive.find(
+    (row) => !row.expired && realpathSafe(row.worktreePath) === resolvedTarget,
+  );
+  requireCondition(
+    activeResource === undefined,
+    `Phase "${phase}" has an active resource lease ("${activeResource?.resourceKey ?? ""}") and cannot be removed.`,
+  );
+
+  // 6. Matching archive when run.json exists (matching run.start and run.branch when present).
+  let matchedArchive: ArchiveEntryMatch | null = null;
+  const runPath = join(stateDirectory(resolvedTarget), "run.json");
+  if (existsSync(runPath)) {
+    const rawRun = JSON.parse(readFileSync(runPath, "utf8")) as {
+      start?: unknown;
+      branch?: unknown;
+    };
     requireCondition(
-      workspace.gitDir !== commonGitDir(root),
-      "Cannot remove the main repository worktree.",
+      typeof rawRun === "object" && rawRun !== null && !Array.isArray(rawRun),
+      `Phase "${phase}" has an invalid run.json and cannot be removed.`,
     );
-    requireCondition(
-      gitDir(root) !== workspace.gitDir,
-      "Run removeWorkspace from outside the worktree being removed.",
-    );
-    requireCondition(
-      isClean(workspace.root),
-      `Phase "${phase}" has uncommitted changes and cannot be removed.`,
-    );
-    const activeClaim = readActiveClaim(workspace.root);
-    requireCondition(
-      activeClaim === undefined,
-      `Phase "${phase}" has an active writer claim by "${activeClaim?.owner ?? ""}" (${activeClaim?.activity ?? ""}, session "${activeClaim?.session ?? ""}").`,
-    );
-    if (
-      existsSync(join(stateDirectory(workspace.root), "run.json")) &&
-      findArchiveEntry(root, phase, config.branchKinds) === null
-    ) {
+    const runStart =
+      typeof rawRun.start === "string" && rawRun.start.length > 0 ? rawRun.start : undefined;
+    const runBranch =
+      typeof rawRun.branch === "string" && rawRun.branch.length > 0 ? rawRun.branch : undefined;
+    const candidates = readArchiveMatches(fromRoot, phase, config.branchKinds);
+    matchedArchive =
+      candidates.find((candidate) => {
+        if (runStart !== undefined && candidate.runStart !== runStart) {
+          return false;
+        }
+        if (runBranch !== undefined && candidate.runBranch !== runBranch) {
+          return false;
+        }
+        return true;
+      }) ?? null;
+    if (matchedArchive === null) {
+      if (candidates.length > 0 && runStart !== undefined) {
+        throw new Error(
+          `Phase "${phase}" has an unarchived delivery run (existing archive does not match run.start "${runStart}") and cannot be removed.`,
+        );
+      }
       throw new Error(`Phase "${phase}" has an unarchived delivery run and cannot be removed.`);
     }
-    git(root, "worktree", "remove", workspace.root);
+  }
+
+  // 7. Surviving refs for both worktree HEAD (non-detached) and archive.report.commit.
+  const currentBranch = branch(resolvedTarget);
+  requireCondition(
+    currentBranch.length > 0 && currentBranch !== "HEAD",
+    `Phase "${phase}" is on a detached HEAD and cannot be removed safely.`,
+  );
+  const currentHead = head(resolvedTarget);
+  requireCondition(
+    hasSurvivingRef(resolvedTarget, currentHead),
+    `Phase "${phase}" HEAD commit "${currentHead}" has no surviving branch or tag.`,
+  );
+  if (matchedArchive?.reportCommit !== undefined) {
+    requireCondition(
+      hasSurvivingRef(resolvedTarget, matchedArchive.reportCommit),
+      `Phase "${phase}" retro report commit "${matchedArchive.reportCommit}" has no surviving branch or tag.`,
+    );
+  }
+
+  return {
+    ok: true,
+    phase,
+    worktreePath: resolvedTarget,
+    branch: workspace.branch,
+    archivePath: matchedArchive?.path ?? null,
+    nextAction: `orca worktree rm ${phase}`,
+  };
+}
+
+/** Remove a clean, unclaimed phase worktree passing all 7 safety gates. */
+export function removeWorkspace(root: string, phase: string): void {
+  validatePhaseSlug(phase);
+  withPhaseLock(root, phase, () => {
+    const checked = validateWorkspaceRemoval(root, phase);
+    git(root, "worktree", "remove", checked.worktreePath);
   });
 }

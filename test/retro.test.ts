@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -13,7 +15,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { git, head } from "../src/adapters/git.ts";
+import type { OrcaCommandResult, OrcaRunner } from "../src/adapters/orca.ts";
 import { recordApproval } from "../src/core/approvals.ts";
+import { acquireClaim, releaseClaim } from "../src/core/claim.ts";
+import { acquireLease, acquirePorts, releaseLease } from "../src/core/resources.ts";
+import { archiveRetro, auditRetro, checkCleanup, resolveRetro } from "../src/core/retro.ts";
 import {
   collectRunHistoryPaths,
   load,
@@ -25,7 +31,13 @@ import {
   start,
   type Run,
 } from "../src/core/run.ts";
-import { stateDirectory } from "../src/core/workspace.ts";
+import { queryStats } from "../src/core/telemetry.ts";
+import {
+  archiveDirectory,
+  ensureWorkspace,
+  removeWorkspace,
+  stateDirectory,
+} from "../src/core/workspace.ts";
 
 let tempRoots: string[] = [];
 let savedStateHome: string | undefined;
@@ -422,5 +434,1094 @@ describe("dispatch recording and stable historyFile pinning", () => {
     expect(() =>
       recordDispatch(root, { dispatchId: "disp-3", step: "task", role: "implementer" }),
     ).toThrow(/no delivery run/i);
+  });
+});
+
+let savedPathEnv: string | undefined;
+let savedGhStateEnv: string | undefined;
+
+function installFakeGh(prs: Record<string, Record<string, unknown>>): {
+  binDir: string;
+  setPrs: (next: Record<string, Record<string, unknown>>) => void;
+} {
+  const binDir = makeTempDir("servo-fake-gh-");
+  const statePath = join(binDir, "prs.json");
+  writeFileSync(statePath, JSON.stringify(prs, null, 2), "utf8");
+  const scriptPath = join(binDir, "gh");
+  writeFileSync(
+    scriptPath,
+    `#!/usr/bin/env bun
+import { readFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const prs = JSON.parse(readFileSync(process.env.SERVO_TEST_GH_PRS!, "utf8"));
+if (args[0] === "pr" && args[1] === "view") {
+  const ref = args[2] ?? "";
+  const match = prs[ref] ?? Object.values(prs).find((pr: any) =>
+    String(pr.number) === ref ||
+    pr.url === ref ||
+    pr.headRefName === ref ||
+    (ref.startsWith("#") && String(pr.number) === ref.slice(1))
+  );
+  if (!match) {
+    process.stderr.write("no pull requests found for " + ref + "\\n");
+    process.exit(1);
+  }
+  process.stdout.write(JSON.stringify(match) + "\\n");
+  process.exit(0);
+}
+process.stderr.write("unexpected gh command: " + args.join(" ") + "\\n");
+process.exit(1);
+`,
+    "utf8",
+  );
+  chmodSync(scriptPath, 0o755);
+  savedPathEnv = process.env.PATH;
+  savedGhStateEnv = process.env.SERVO_TEST_GH_PRS;
+  process.env.PATH = `${binDir}:${savedPathEnv ?? ""}`;
+  process.env.SERVO_TEST_GH_PRS = statePath;
+  return {
+    binDir,
+    setPrs(next) {
+      writeFileSync(statePath, JSON.stringify(next, null, 2), "utf8");
+    },
+  };
+}
+
+function restoreFakeGh(): void {
+  if (savedPathEnv !== undefined) {
+    process.env.PATH = savedPathEnv;
+    savedPathEnv = undefined;
+  }
+  if (savedGhStateEnv !== undefined) {
+    process.env.SERVO_TEST_GH_PRS = savedGhStateEnv;
+    savedGhStateEnv = undefined;
+  }
+}
+
+function orcaOk(result: Record<string, unknown>): OrcaCommandResult {
+  return { ok: true, stdout: JSON.stringify({ ok: true, result }), stderr: "" };
+}
+
+function orcaFail(error: string): OrcaCommandResult {
+  return { ok: false, stdout: "", stderr: error, error };
+}
+
+function setupMergedWorktreeRun(options: {
+  phase: string;
+  planPath?: string;
+  autoMerge?: boolean;
+  done?: boolean;
+  readyPending?: boolean;
+  landing?: Run["landing"];
+  prNumber?: number;
+  baseRefName?: string;
+  state?: "MERGED" | "OPEN";
+}): {
+  main: string;
+  wt: string;
+  planPath: string;
+  pr: {
+    number: number;
+    url: string;
+    state: "MERGED" | "OPEN";
+    baseRefName: string;
+    headRefOid: string;
+    headRefName: string;
+  };
+  run: Run;
+} {
+  const { root: main } = createRepoWithOrigin();
+  const wsHome = makeTempDir("servo-ws-home-");
+  const ws = ensureWorkspace(main, `feat/${options.phase}`, wsHome, "fast");
+  const planPath = options.planPath ?? `docs/plans/${options.phase}.md`;
+  commitFile(ws.root, planPath, planMarkdown(), "add plan");
+  const autoMerge = options.autoMerge ?? false;
+  recordApproval({
+    root: ws.root,
+    artifactPath: planPath,
+    mode: "fast",
+    autoMerge,
+    allowedRuleFiles: [],
+    source: autoMerge ? "tty" : "chat",
+    ...(autoMerge ? { isTty: true } : {}),
+  });
+  const started = start(ws.root, planPath);
+  const taskCommit = commitFile(
+    ws.root,
+    "src/feature.ts",
+    "export const feature = 1;\n",
+    "feat: implement task 1\n\nSkill-Applied: impl-skill | applied | Applied TDD red-green cycle for feature.ts",
+  );
+  const prNumber = options.prNumber ?? 42;
+  const pr = {
+    number: prNumber,
+    url: `https://github.com/acme/repo/pull/${prNumber}`,
+    state: options.state ?? ("MERGED" as const),
+    baseRefName: options.baseRefName ?? "main",
+    headRefOid: taskCommit,
+    headRefName: ws.branch,
+  };
+  const updated: Run = {
+    ...started,
+    head: taskCommit,
+    done: options.done ?? true,
+    pr: { number: pr.number, url: pr.url },
+    ...(options.readyPending !== undefined ? { readyPending: options.readyPending } : {}),
+    ...(options.landing !== undefined ? { landing: options.landing } : {}),
+  };
+  save(ws.root, updated);
+  return { main, wt: ws.root, planPath, pr, run: updated };
+}
+
+function writeHistoryLines(
+  root: string,
+  fileName: string,
+  events: Record<string, unknown>[],
+): void {
+  const logPath = join(stateDirectory(root), fileName);
+  mkdirSync(dirname(logPath), { recursive: true });
+  writeFileSync(logPath, `${events.map((event) => JSON.stringify(event)).join("\n")}\n`, "utf8");
+}
+
+describe("resolveRetro", () => {
+  afterEach(() => {
+    restoreFakeGh();
+  });
+
+  test("resolves live finished run in worktree and by PR/URL/plan stem from main, including previousRetros and Orca discovery", () => {
+    const { main, wt, planPath, pr, run } = setupMergedWorktreeRun({
+      phase: "alpha-phase",
+      prNumber: 101,
+    });
+    // Add 4 dated retros on main to confirm newest 3 are returned.
+    for (const name of [
+      "2026-01-01-first.md",
+      "2026-01-02-second.md",
+      "2026-01-03-third.md",
+      "2026-01-04-fourth.md",
+    ]) {
+      writeRel(wt, `docs/retros/${name}`, `# ${name}\n`);
+      writeRel(main, `docs/retros/${name}`, `# ${name}\n`);
+    }
+    // Add a symlink inside retrosDir that must be skipped.
+    const outsideRetro = join(makeTempDir("servo-outside-retro-"), "9999-link.md");
+    writeFileSync(outsideRetro, "# Evil\n", "utf8");
+    symlinkSync(outsideRetro, join(wt, "docs/retros/2026-12-31-symlink.md"));
+    symlinkSync(outsideRetro, join(main, "docs/retros/2026-12-31-symlink.md"));
+
+    // Record a dispatch while active, then mark run done.
+    const activeBefore = load(wt)!;
+    save(wt, { ...activeBefore, done: false });
+    const recorded = recordDispatch(wt, {
+      dispatchId: "disp-recorded",
+      step: "review",
+      role: "correctness",
+      now: new Date("2026-12-30T10:01:00.000Z"),
+    });
+    expect(recorded.dispatchId).toBe("disp-recorded");
+    save(wt, { ...load(wt)!, done: true });
+
+    // Better: write history with explicit timestamps & recorded dispatches.
+    writeHistoryLines(wt, "alpha-phase.jsonl", [
+      { at: "2026-12-30T10:00:00.000Z", head: run.start, command: ["start"] },
+      { at: "2026-12-30T10:05:00.000Z", head: run.head, command: ["done"] },
+    ]);
+
+    installFakeGh({ [String(pr.number)]: pr });
+
+    const orcaRunner: OrcaRunner = (args) => {
+      if (args[0] === "orchestration" && args[1] === "worker-list") {
+        return orcaOk({
+          workers: [
+            {
+              dispatchId: "disp-recorded",
+              state: "succeeded",
+              liveness: "exited",
+              workspace: `local::${wt}`,
+            },
+            {
+              dispatchId: "disp-extra",
+              state: "succeeded",
+              liveness: "exited",
+              workspace: `local::${wt}`,
+            },
+            {
+              dispatchId: "disp-other-wt",
+              state: "succeeded",
+              liveness: "exited",
+              workspace: `local::${main}`,
+            },
+          ],
+        });
+      }
+      if (args[0] === "search" && args[1] === "--index-status") {
+        return orcaOk({
+          enabled: true,
+          phase: "indexing",
+          filesIndexed: 12,
+          sessionsByAgent: { claude: 4 },
+        });
+      }
+      if (args[0] === "search") {
+        return orcaOk({
+          hits: [
+            {
+              agent: "claude",
+              sessionId: "sess-1",
+              title: "Alpha run",
+              cwd: wt,
+              branch: run.branch,
+              updatedAt: "2026-12-30T10:04:00.000Z",
+              messageCount: 10,
+              evidence: { snippet: "found alpha issue" },
+              source: { filePath: "/tmp/sess.jsonl" },
+            },
+          ],
+          truncated: { candidates: false },
+        });
+      }
+      return orcaFail(`unexpected: ${args.join(" ")}`);
+    };
+
+    const fromWt = resolveRetro(wt, undefined, { orcaRunner });
+    expect(fromWt.kind).toBe("live");
+    if (fromWt.kind === "live") {
+      expect(fromWt.mergedBeforeReady).toBe(false);
+      expect(fromWt.previousRetros).toEqual([
+        "docs/retros/2026-01-04-fourth.md",
+        "docs/retros/2026-01-03-third.md",
+        "docs/retros/2026-01-02-second.md",
+      ]);
+      expect(fromWt.eventCount).toBe(2);
+      expect(fromWt.recordedDispatches.map((d) => d.dispatchId)).toEqual(["disp-recorded"]);
+      expect(fromWt.discoveredWorkers.map((w) => w.dispatchId)).toEqual(["disp-extra"]);
+      expect(fromWt.sessionSearch?.hits).toHaveLength(1);
+      expect(fromWt.sessionSearch?.hits[0]?.untrusted).toBe(true);
+      expect(fromWt.warnings.some((w) => /indexing/i.test(w))).toBe(true);
+    }
+
+    // By PR number, PR URL, and plan stem from main checkout.
+    for (const selector of [String(pr.number), pr.url, "alpha-phase", planPath]) {
+      const resolved = resolveRetro(main, selector, { noOrca: true });
+      expect(resolved.kind).toBe("live");
+      expect(resolved.pr.number).toBe(101);
+      expect(resolved.discoveredWorkers).toEqual([]);
+      expect(resolved.sessionSearch).toBeNull();
+    }
+
+    // Offline Orca degrades gracefully.
+    const offline = resolveRetro(wt, undefined, {
+      orcaRunner: () => orcaFail("orca not running"),
+    });
+    expect(offline.kind).toBe("live");
+    expect(offline.discoveredWorkers).toEqual([]);
+    expect(offline.sessionSearch?.available).toBe(false);
+    expect(offline.warnings.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("handles archive, PR-only fallback, mergedBeforeReady, and refuses unmerged/wrong-base/ambiguous selectors", () => {
+    const { main, wt, pr } = setupMergedWorktreeRun({
+      phase: "beta-phase",
+      prNumber: 202,
+      done: false,
+      readyPending: false,
+    });
+    const gh = installFakeGh({
+      "202": pr,
+      "203": {
+        number: 203,
+        url: "https://github.com/acme/repo/pull/203",
+        state: "MERGED",
+        baseRefName: "main",
+        headRefOid: "abc123",
+        headRefName: "feat/pr-only",
+      },
+      "204": {
+        number: 204,
+        url: "https://github.com/acme/repo/pull/204",
+        state: "OPEN",
+        baseRefName: "main",
+        headRefOid: "def456",
+        headRefName: "feat/open-pr",
+      },
+      "205": {
+        number: 205,
+        url: "https://github.com/acme/repo/pull/205",
+        state: "MERGED",
+        baseRefName: "develop",
+        headRefOid: "ghi789",
+        headRefName: "feat/wrong-base",
+      },
+    });
+
+    // Merged before ready/done/landing flags mergedBeforeReady: true.
+    const earlyMerge = resolveRetro(wt, undefined, { noOrca: true });
+    expect(earlyMerge.kind).toBe("live");
+    if (earlyMerge.kind === "live") {
+      expect(earlyMerge.mergedBeforeReady).toBe(true);
+    }
+
+    // PR-only merged PR.
+    const prOnly = resolveRetro(main, "203", { noOrca: true });
+    expect(prOnly.kind).toBe("pr");
+    expect(prOnly.pr.number).toBe(203);
+
+    // Unmerged PR refused.
+    expect(() => resolveRetro(main, "#204", { noOrca: true })).toThrow(/merged/i);
+
+    // Wrong base branch refused.
+    expect(() => resolveRetro(main, "205", { noOrca: true })).toThrow(/base/i);
+
+    // Ambiguous selector matching two archives refused.
+    const archDir = archiveDirectory(main);
+    mkdirSync(archDir, { recursive: true });
+    const baseArchive = {
+      repository: "repo",
+      phase: "shared-slug",
+      pr: { url: "https://github.com/acme/repo/pull/301", number: 301 },
+      run: {
+        ...load(wt)!,
+        branch: "feat/shared-slug",
+        start: "1111111111111111111111111111111111111111",
+        pr: { url: "https://github.com/acme/repo/pull/301", number: 301 },
+      },
+      dispatches: [],
+      history: "",
+      report: { path: "docs/retros/2026-12-30-a.md", commit: "aaa" },
+    };
+    writeFileSync(join(archDir, "repo-301.json"), JSON.stringify(baseArchive), "utf8");
+    writeFileSync(
+      join(archDir, "repo-302.json"),
+      JSON.stringify({
+        ...baseArchive,
+        pr: { url: "https://github.com/acme/repo/pull/302", number: 302 },
+        run: {
+          ...baseArchive.run,
+          start: "2222222222222222222222222222222222222222",
+          pr: { url: "https://github.com/acme/repo/pull/302", number: 302 },
+        },
+        report: { path: "docs/retros/2026-12-30-b.md", commit: "bbb" },
+      }),
+      "utf8",
+    );
+    expect(() => resolveRetro(main, "shared-slug", { noOrca: true })).toThrow(
+      /Several deliveries/i,
+    );
+
+    // Resolving an archived PR returns kind: "archive".
+    const archived = resolveRetro(main, "301", { noOrca: true });
+    expect(archived.kind).toBe("archive");
+    expect(archived.pr.number).toBe(301);
+
+    // Unmerged live run PR refused.
+    gh.setPrs({ "202": { ...pr, state: "OPEN" } });
+    expect(() => resolveRetro(wt, undefined, { noOrca: true })).toThrow(/merged/i);
+  });
+});
+
+describe("auditRetro (Layer 3 skill-attestation audit)", () => {
+  afterEach(() => {
+    restoreFakeGh();
+  });
+
+  test("classifies verified, unverified_claim (ignoring user prompt echo & null-role injected headers), missed_required, not_applicable_claimed, and transcript_unavailable", () => {
+    const { wt, pr, run } = setupMergedWorktreeRun({
+      phase: "audit-phase",
+      prNumber: 404,
+      done: true,
+    });
+    installFakeGh({ "404": pr });
+
+    const specsDir = join(stateDirectory(wt), "specs");
+    mkdirSync(specsDir, { recursive: true, mode: 0o700 });
+    const specVerified = join(specsDir, "review-correctness-1.md");
+    const specEchoUser = join(specsDir, "review-security-2.md");
+    const specEchoNullRole = join(specsDir, "review-testing-3.md");
+    const specMissed = join(specsDir, "review-requirements-4.md");
+    const specNa = join(specsDir, "review-simplicity-5.md");
+    const specMissingDispatch = join(specsDir, "review-architecture-6.md");
+    const specOffline = join(specsDir, "review-reliability-7.md");
+    const specImpl = join(specsDir, "task-implementer-8.md");
+    for (const p of [
+      specVerified,
+      specEchoUser,
+      specEchoNullRole,
+      specMissed,
+      specNa,
+      specMissingDispatch,
+      specOffline,
+      specImpl,
+    ]) {
+      writeFileSync(p, "# Spec\n", "utf8");
+    }
+
+    const updatedRun: Run = {
+      ...run,
+      dispatches: [
+        {
+          dispatchId: "d-verified",
+          step: "review",
+          role: "correctness",
+          specFile: specVerified,
+          agent: "claude",
+          recordedAt: "2026-12-30T10:01:00.000Z",
+        },
+        {
+          dispatchId: "d-user-echo",
+          step: "review",
+          role: "security",
+          specFile: specEchoUser,
+          agent: "claude",
+          recordedAt: "2026-12-30T10:01:00.000Z",
+        },
+        {
+          dispatchId: "d-null-echo",
+          step: "review",
+          role: "testing",
+          specFile: specEchoNullRole,
+          agent: "claude",
+          recordedAt: "2026-12-30T10:01:00.000Z",
+        },
+        {
+          dispatchId: "d-missed",
+          step: "review",
+          role: "requirements",
+          specFile: specMissed,
+          agent: "claude",
+          recordedAt: "2026-12-30T10:01:00.000Z",
+        },
+        {
+          dispatchId: "d-na",
+          step: "review",
+          role: "simplicity",
+          specFile: specNa,
+          agent: "claude",
+          recordedAt: "2026-12-30T10:01:00.000Z",
+        },
+        {
+          dispatchId: "d-offline",
+          step: "review",
+          role: "reliability",
+          specFile: specOffline,
+          agent: "claude",
+          recordedAt: "2026-12-30T10:01:00.000Z",
+        },
+        {
+          dispatchId: "d-impl",
+          step: "task",
+          role: "implementer",
+          specFile: specImpl,
+          agent: "claude",
+          recordedAt: "2026-12-30T10:00:30.000Z",
+        },
+      ],
+    };
+    save(wt, updatedRun);
+
+    writeHistoryLines(wt, "audit-phase.jsonl", [
+      {
+        at: "2026-12-30T10:00:00.000Z",
+        head: run.head,
+        command: ["prepare"],
+        outcome: {
+          step: "task",
+          head: run.head,
+          dispatches: [
+            {
+              role: "implementer",
+              agent: "claude",
+              model: null,
+              specFile: specImpl,
+              requiredSkills: [{ name: "impl-skill", path: "/trusted/skills/impl-skill/SKILL.md" }],
+              recommendedSkills: [],
+            },
+          ],
+        },
+      },
+      {
+        at: "2026-12-30T10:00:40.000Z",
+        head: run.head,
+        command: ["prepare"],
+        outcome: {
+          step: "review",
+          head: run.head,
+          dispatches: [
+            {
+              role: "correctness",
+              agent: "claude",
+              model: null,
+              specFile: specVerified,
+              requiredSkills: [
+                { name: "ponytail-review", path: "/trusted/skills/ponytail-review/SKILL.md" },
+              ],
+              recommendedSkills: [{ name: "opt-rec", path: "/trusted/skills/opt-rec/SKILL.md" }],
+            },
+            {
+              role: "security",
+              agent: "claude",
+              model: null,
+              specFile: specEchoUser,
+              requiredSkills: [{ name: "sec-skill", path: "/trusted/skills/sec-skill/SKILL.md" }],
+              recommendedSkills: [],
+            },
+            {
+              role: "testing",
+              agent: "claude",
+              model: null,
+              specFile: specEchoNullRole,
+              requiredSkills: [{ name: "test-skill", path: "/trusted/skills/test-skill/SKILL.md" }],
+              recommendedSkills: [],
+            },
+            {
+              role: "requirements",
+              agent: "claude",
+              model: null,
+              specFile: specMissed,
+              requiredSkills: [{ name: "req-skill", path: "/trusted/skills/req-skill/SKILL.md" }],
+              recommendedSkills: [],
+            },
+            {
+              role: "simplicity",
+              agent: "claude",
+              model: null,
+              specFile: specNa,
+              requiredSkills: [{ name: "ui-skill", path: "/trusted/skills/ui-skill/SKILL.md" }],
+              recommendedSkills: [],
+            },
+            {
+              role: "architecture",
+              agent: "claude",
+              model: null,
+              specFile: specMissingDispatch,
+              requiredSkills: [{ name: "arch-skill", path: "/trusted/skills/arch-skill/SKILL.md" }],
+              recommendedSkills: [],
+            },
+            {
+              role: "reliability",
+              agent: "claude",
+              model: null,
+              specFile: specOffline,
+              requiredSkills: [{ name: "rel-skill", path: "/trusted/skills/rel-skill/SKILL.md" }],
+              recommendedSkills: [],
+            },
+          ],
+        },
+      },
+      {
+        at: "2026-12-30T10:02:00.000Z",
+        head: run.head,
+        command: ["review"],
+        review: {
+          head: run.head,
+          mergeBase: run.base,
+          coverage: [
+            {
+              role: "correctness",
+              head: run.head,
+              status: "ok",
+              evidence: "checked all paths",
+              skills_applied: [
+                {
+                  name: "ponytail-review",
+                  status: "applied",
+                  evidence: "Read full skill guide before reviewing.",
+                },
+              ],
+            },
+            {
+              role: "security",
+              head: run.head,
+              status: "ok",
+              evidence: "checked auth",
+              skills_applied: [
+                {
+                  name: "sec-skill",
+                  status: "applied",
+                  evidence: "Claimed security skill applied.",
+                },
+              ],
+            },
+            {
+              role: "testing",
+              head: run.head,
+              status: "ok",
+              evidence: "checked tests",
+              skills_applied: [
+                {
+                  name: "test-skill",
+                  status: "applied",
+                  evidence: "Claimed testing skill applied.",
+                },
+              ],
+            },
+            {
+              role: "simplicity",
+              head: run.head,
+              status: "ok",
+              evidence: "backend only",
+              skills_applied: [
+                {
+                  name: "ui-skill",
+                  status: "not_applicable",
+                  evidence: "No frontend UI files were modified in this PR.",
+                },
+              ],
+            },
+          ],
+          findings: [],
+        },
+      },
+    ]);
+
+    const transcripts: Record<string, OrcaCommandResult> = {
+      "d-impl": orcaOk({
+        rows: [
+          { role: "assistant", text: "Reading /trusted/skills/impl-skill/SKILL.md before coding." },
+        ],
+      }),
+      "d-verified": orcaOk({
+        rows: [{ role: "tool", text: "read_file /trusted/skills/ponytail-review/SKILL.md" }],
+      }),
+      "d-user-echo": orcaOk({
+        rows: [
+          {
+            role: "user",
+            text: "## 1. Mandatory Step 1 — External & Repo Skills\n- `sec-skill` — `/trusted/skills/sec-skill/SKILL.md`",
+          },
+          { role: "assistant", text: "Everything looks good to me." },
+        ],
+      }),
+      "d-null-echo": orcaOk({
+        rows: [
+          {
+            text: "Mandatory Step 1\nRequired skill: test-skill (/trusted/skills/test-skill/SKILL.md)\n- `test-skill` — `/trusted/skills/test-skill/SKILL.md`",
+          },
+          { role: "assistant", text: "Tests appear fine." },
+        ],
+      }),
+      "d-missed": orcaOk({
+        rows: [{ role: "assistant", text: "Checked requirements." }],
+      }),
+      "d-na": orcaOk({
+        rows: [{ role: "assistant", text: "No UI changes in diff." }],
+      }),
+      "d-offline": {
+        ok: true,
+        stdout: JSON.stringify({
+          ok: false,
+          error: { code: "transcript_required", message: "Transcript unavailable" },
+        }),
+        stderr: "",
+      },
+    };
+
+    const orcaRunner: OrcaRunner = (args) => {
+      if (args[0] === "orchestration" && args[1] === "worker-read") {
+        const idx = args.indexOf("--dispatch");
+        const id = idx >= 0 ? (args[idx + 1] ?? "") : "";
+        return transcripts[id] ?? orcaFail("not_found");
+      }
+      return orcaFail("unexpected");
+    };
+
+    const result = auditRetro(wt, undefined, { orcaRunner });
+    const byRoleSkill = new Map<string, string>();
+    for (const d of result.dispatches) {
+      for (const s of d.skills) {
+        byRoleSkill.set(`${d.role}:${s.name}`, s.verdict);
+      }
+    }
+
+    // Implementer trailer claim parsed from git commit + verified via transcript!
+    expect(byRoleSkill.get("implementer:impl-skill")).toBe("verified");
+    expect(byRoleSkill.get("correctness:ponytail-review")).toBe("verified");
+    // Recommended skill not claimed & not in transcript -> missed_recommended (excluded from failure counts).
+    expect(byRoleSkill.get("correctness:opt-rec")).toBe("missed_recommended");
+    // Review Focus #1: user prompt echo & null-role injected headers MUST NOT verify!
+    expect(byRoleSkill.get("security:sec-skill")).toBe("unverified_claim");
+    expect(byRoleSkill.get("testing:test-skill")).toBe("unverified_claim");
+    expect(byRoleSkill.get("requirements:req-skill")).toBe("missed_required");
+    expect(byRoleSkill.get("simplicity:ui-skill")).toBe("not_applicable_claimed");
+    expect(byRoleSkill.get("architecture:arch-skill")).toBe("transcript_unavailable");
+    expect(byRoleSkill.get("reliability:rel-skill")).toBe("transcript_unavailable");
+
+    expect(result.summary).toEqual({
+      dispatchesAudited: 8,
+      verified: 2,
+      unverifiedClaim: 2,
+      missedRequired: 1,
+      notApplicableClaimed: 1,
+      transcriptUnavailable: 2,
+    });
+  });
+});
+
+describe("archiveRetro", () => {
+  afterEach(() => {
+    restoreFakeGh();
+  });
+
+  test("archives on a separate branch, writes 0o600 JSON, records telemetry (distinct failover windows, false_alarm alias, audit), and handles idempotency/conflict", () => {
+    const { wt, pr, run } = setupMergedWorktreeRun({
+      phase: "archive-phase",
+      prNumber: 505,
+      autoMerge: true,
+      done: true,
+    });
+    installFakeGh({ "505": pr });
+
+    const runWithRounds: Run = {
+      ...run,
+      rounds: {
+        plan: { heads: ["p1"], limit: 3 },
+        ci: { heads: ["c1", "c2"], limit: 3 },
+        review: { heads: ["r1"], limit: 2 },
+      },
+      landing: { reviewed: run.head, laps: 1, fixed: [] },
+    };
+    save(wt, runWithRounds);
+
+    // Distinct (provider, until) tuples: two dispatches share ("claude", t1) -> counts as 1; ("claude", t2) -> 2; ("antigravity", t3) -> 3.
+    writeHistoryLines(wt, "archive-phase.jsonl", [
+      { at: "2026-12-30T10:00:00.000Z", head: run.start, command: ["start"] },
+      {
+        at: "2026-12-30T10:01:00.000Z",
+        head: run.head,
+        command: ["failover", "set", "claude"],
+        outcome: { provider: "claude", until: "2026-12-30T12:00:00.000Z", reason: "quota" },
+      },
+      {
+        at: "2026-12-30T10:02:00.000Z",
+        head: run.head,
+        command: ["prepare"],
+        outcome: {
+          step: "review",
+          head: run.head,
+          dispatches: [
+            {
+              role: "correctness",
+              failover: {
+                from: "claude",
+                to: "antigravity",
+                until: "2026-12-30T12:00:00.000Z",
+                reason: "quota",
+              },
+            },
+            {
+              role: "security",
+              failover: {
+                from: "claude",
+                to: "antigravity",
+                until: "2026-12-30T13:00:00.000Z",
+                reason: "quota2",
+              },
+            },
+          ],
+        },
+      },
+      {
+        at: "2026-12-30T10:05:00.000Z",
+        head: run.head,
+        command: ["review"],
+        review: {
+          head: run.head,
+          mergeBase: run.base,
+          coverage: [],
+          findings: [
+            { severity: "blocker", role: "correctness", where: "a.ts:1", problem: "bug" },
+            {
+              severity: "blocker",
+              role: "security",
+              where: "b.ts:2",
+              problem: "xss",
+              waived: "ok",
+            },
+            {
+              severity: "blocker",
+              role: "testing",
+              where: "c.ts:3",
+              problem: "flaky",
+              deferred: "#99",
+            },
+            // Duplicate finding should deduplicate.
+            { severity: "blocker", role: "correctness", where: "a.ts:1", problem: "bug" },
+          ],
+        },
+      },
+      {
+        at: "2026-12-30T10:10:00.000Z",
+        head: run.head,
+        command: ["failover", "set", "antigravity"],
+        outcome: { provider: "antigravity", until: "2026-12-30T14:00:00.000Z", reason: "limit" },
+      },
+    ]);
+
+    const scoresDir = makeTempDir("servo-scores-");
+    const scoresPath = join(scoresDir, "scores.json");
+    writeFileSync(
+      scoresPath,
+      JSON.stringify({
+        reviewers: [
+          { role: "correctness", confirmed: 1, false_alarm: 2, missed: 0 },
+          { role: "security", confirmed: 2, falseAlarm: 0, missed: 1, unchecked: 1 },
+        ],
+        postMergeFixes: 1,
+        laterFallout: 0,
+      }),
+      "utf8",
+    );
+    const auditPath = join(scoresDir, "audit.json");
+    writeFileSync(
+      auditPath,
+      JSON.stringify({
+        dispatches: [
+          {
+            dispatchId: "d1",
+            role: "correctness",
+            skills: [{ name: "ponytail-review", required: true, verdict: "verified" }],
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const reportPath = "docs/retros/2026-12-30-archive-phase.md";
+    git(wt, "checkout", "-b", "docs/retro-archive-phase");
+    const reportCommit = commitFile(wt, reportPath, "# Retro\n", "docs: add retro report");
+
+    const archive = archiveRetro(wt, reportPath, undefined, {
+      scoresPath,
+      auditPath,
+      now: new Date("2026-12-30T11:00:00.000Z"),
+    });
+    expect(archive.pr.number).toBe(505);
+    expect(archive.report).toEqual({ path: reportPath, commit: reportCommit });
+
+    const expectedFile = join(
+      archiveDirectory(wt),
+      `${encodeURIComponent(archive.repository)}-505.json`,
+    );
+    expect(existsSync(expectedFile)).toBe(true);
+    expect(statSync(expectedFile).mode & 0o777).toBe(0o600);
+
+    const stats = queryStats({ repo: archive.repository });
+    expect(stats.runs.total).toBe(1);
+    expect(stats.recentRuns[0]?.outcome).toBe("auto_merged");
+    expect(stats.recentRuns[0]?.failoverCount).toBe(3);
+    expect(stats.recentRuns[0]?.cycleSeconds).toBe(600);
+    expect(stats.recentRuns[0]?.blockersTotal).toBe(3);
+    expect(stats.runs.postMergeFixesTotal).toBe(1);
+    expect(stats.reviewers.find((r) => r.role === "correctness")?.falseAlarm).toBe(2);
+    expect(stats.reviewers.find((r) => r.role === "security")?.unchecked).toBe(1);
+    expect(stats.skills.find((s) => s.skillName === "ponytail-review")?.verified).toBe(1);
+
+    // Idempotent re-archive succeeds.
+    const again = archiveRetro(wt, reportPath, undefined, {
+      scoresPath,
+      auditPath,
+      now: new Date("2026-12-30T11:05:00.000Z"),
+    });
+    expect(again.report.commit).toBe(reportCommit);
+
+    // Different retro commit on same archive key is refused.
+    commitFile(wt, reportPath, "# Retro v2\n", "docs: update retro");
+    expect(() => archiveRetro(wt, reportPath)).toThrow(/different retrospective/i);
+  });
+
+  test("fails closed on traversal, symlinks, detached HEAD, main, run.branch, and modifying an existing retro", () => {
+    const { main, wt, pr } = setupMergedWorktreeRun({
+      phase: "archive-guards",
+      prNumber: 606,
+      done: true,
+    });
+    installFakeGh({ "606": pr });
+
+    // Pre-existing retro on main for --diff-filter=A test.
+    commitFile(main, "docs/retros/existing.md", "# Existing\n", "add existing retro");
+    git(main, "push", "origin", "main");
+    git(wt, "fetch", "origin", "main");
+
+    // 1. Path traversal refused.
+    expect(() => archiveRetro(wt, "docs/retros/../evil.md")).toThrow(/invalid|traversal|\.\./i);
+
+    // 2. Archiving on run.branch refused.
+    const reportPath = "docs/retros/2026-12-30-guards.md";
+    commitFile(wt, reportPath, "# Retro\n", "add retro on run branch");
+    expect(() => archiveRetro(wt, reportPath)).toThrow(/separate branch|run\.branch|branch/i);
+
+    // 3. Archiving on main refused.
+    git(wt, "checkout", "--detach", "HEAD");
+    expect(() => archiveRetro(wt, reportPath)).toThrow(/detached|branch/i);
+
+    // Switch to separate retro branch.
+    git(wt, "checkout", "-b", "docs/retro-guards", "origin/main");
+
+    // 4. Modifying an existing retro instead of adding a new file refused (--diff-filter=A).
+    commitFile(wt, "docs/retros/existing.md", "# Modified\n", "modify existing retro");
+    expect(() => archiveRetro(wt, "docs/retros/existing.md")).toThrow(/newly added|added/i);
+
+    // 5. Symlinked report file refused.
+    const outsideDir = makeTempDir("servo-evil-retro-");
+    const outsideMd = join(outsideDir, "secret.md");
+    writeFileSync(outsideMd, "# Secret\n", "utf8");
+    const linkRel = "docs/retros/2026-12-30-link.md";
+    mkdirSync(join(wt, "docs/retros"), { recursive: true });
+    symlinkSync(outsideMd, join(wt, linkRel));
+    git(wt, "add", linkRel);
+    git(wt, "commit", "-m", "add symlink retro");
+    expect(() => archiveRetro(wt, linkRel)).toThrow(/symlink/i);
+
+    // 6. Symlinked --scores and --audit refused.
+    const validReport = "docs/retros/2026-12-30-ok.md";
+    commitFile(wt, validReport, "# OK\n", "add regular retro");
+    const realJson = join(outsideDir, "real.json");
+    writeFileSync(realJson, JSON.stringify({}), "utf8");
+    const scoresLink = join(outsideDir, "scores-link.json");
+    symlinkSync(realJson, scoresLink);
+    expect(() => archiveRetro(wt, validReport, undefined, { scoresPath: scoresLink })).toThrow(
+      /symlink/i,
+    );
+    const auditLink = join(outsideDir, "audit-link.json");
+    symlinkSync(realJson, auditLink);
+    expect(() => archiveRetro(wt, validReport, undefined, { auditPath: auditLink })).toThrow(
+      /symlink/i,
+    );
+
+    // 7. Intermediate symlinked directory for --scores refused.
+    const linkDir = join(outsideDir, "dir-link");
+    const targetSub = join(outsideDir, "real-sub");
+    mkdirSync(targetSub, { recursive: true });
+    writeFileSync(join(targetSub, "scores.json"), "{}", "utf8");
+    symlinkSync(targetSub, linkDir);
+    expect(() =>
+      archiveRetro(wt, validReport, undefined, { scoresPath: join(linkDir, "scores.json") }),
+    ).toThrow(/symlink/i);
+
+    // 8. Archiving from main checkout (not the original phase worktree) refused.
+    expect(() => archiveRetro(main, "docs/retros/existing.md", "606")).toThrow(
+      /original phase worktree/i,
+    );
+  });
+});
+
+describe("checkCleanup & hardened removeWorkspace (7-point teardown gate)", () => {
+  test("enforces all 7 teardown invariants and passes when every gate holds", () => {
+    const { root: main } = createRepoWithOrigin();
+    const wsHome = makeTempDir("servo-cleanup-ws-");
+    const ws = ensureWorkspace(main, "feat/cleanup-phase", wsHome, "fast");
+    commitFile(ws.root, ".gitignore", ".env\n", "add gitignore");
+    const planPath = "docs/plans/cleanup-phase.md";
+    commitFile(ws.root, planPath, planMarkdown(), "add plan");
+    recordApproval({
+      root: ws.root,
+      artifactPath: planPath,
+      mode: "fast",
+      autoMerge: false,
+      allowedRuleFiles: [],
+      source: "chat",
+    });
+    const run = start(ws.root, planPath);
+
+    // Gate 1: primary checkout / invalid phase refused.
+    expect(() => checkCleanup(main, "missing-phase")).toThrow(
+      /does not have a registered workspace/i,
+    );
+
+    // Gate 2: invoked from inside target worktree refused.
+    expect(() => checkCleanup(ws.root, "cleanup-phase")).toThrow(/outside the worktree/i);
+
+    // Gate 3: dirty tracked file refused.
+    writeRel(ws.root, "dirty.txt", "uncommitted\n");
+    expect(() => checkCleanup(main, "cleanup-phase")).toThrow(/uncommitted changes/i);
+    rmSync(join(ws.root, "dirty.txt"));
+
+    // Gate 4: ignored untracked file (.env) refused.
+    writeRel(ws.root, ".env", "SECRET=1\n");
+    expect(() => checkCleanup(main, "cleanup-phase")).toThrow(/ignored/i);
+    expect(() => removeWorkspace(main, "cleanup-phase")).toThrow(/ignored/i);
+    rmSync(join(ws.root, ".env"));
+
+    // Gate 5a: active writer claim refused.
+    const claim = acquireClaim(ws.root, "retro", "sess-1");
+    expect(() => checkCleanup(main, "cleanup-phase")).toThrow(/active writer claim/i);
+    releaseClaim(ws.root, claim.token);
+
+    // Gate 5b: active resources.sqlite port block refused.
+    acquirePorts(ws.root, { probe: false });
+    expect(() => checkCleanup(main, "cleanup-phase")).toThrow(/port/i);
+    releaseLease(ws.root, "ports");
+
+    // Gate 5c: active resources.sqlite surface lease refused.
+    acquireLease(ws.root, "ios-simulator");
+    expect(() => checkCleanup(main, "cleanup-phase")).toThrow(/ios-simulator/i);
+    releaseLease(ws.root, "ios-simulator");
+
+    // Gate 6a: unarchived run refused.
+    expect(() => checkCleanup(main, "cleanup-phase")).toThrow(/unarchived/i);
+
+    // Gate 6b: archive with different run.start refused.
+    const archDir = archiveDirectory(main);
+    mkdirSync(archDir, { recursive: true });
+    const archFile = join(archDir, "repo-707.json");
+    writeFileSync(
+      archFile,
+      JSON.stringify({
+        repository: "repo",
+        phase: "cleanup-phase",
+        pr: { url: "https://github.com/acme/repo/pull/707", number: 707 },
+        run: { ...run, start: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" },
+        dispatches: [],
+        history: "",
+        report: { path: "docs/retros/2026-12-30-cleanup.md", commit: run.head },
+      }),
+      "utf8",
+    );
+    expect(() => checkCleanup(main, "cleanup-phase")).toThrow(/unarchived|run\.start/i);
+
+    // Gate 7a: retro commit with no surviving branch/tag refused.
+    git(ws.root, "checkout", "-b", "docs/tmp-retro");
+    const danglingRetro = commitFile(
+      ws.root,
+      "docs/retros/2026-12-30-cleanup.md",
+      "# R\n",
+      "retro",
+    );
+    git(ws.root, "checkout", "feat/cleanup-phase");
+    git(ws.root, "branch", "-D", "docs/tmp-retro");
+    writeFileSync(
+      archFile,
+      JSON.stringify({
+        repository: "repo",
+        phase: "cleanup-phase",
+        pr: { url: "https://github.com/acme/repo/pull/707", number: 707 },
+        run,
+        dispatches: [],
+        history: "",
+        report: { path: "docs/retros/2026-12-30-cleanup.md", commit: danglingRetro },
+      }),
+      "utf8",
+    );
+    expect(() => checkCleanup(main, "cleanup-phase")).toThrow(/surviving|branch or tag/i);
+
+    // Tag the retro commit so it survives.
+    git(ws.root, "tag", "retro-saved", danglingRetro);
+
+    // Gate 7b: detached HEAD refused.
+    git(ws.root, "checkout", "--detach", "HEAD");
+    expect(() => checkCleanup(main, "cleanup-phase")).toThrow(/detached|branch or tag/i);
+    git(ws.root, "checkout", "feat/cleanup-phase");
+
+    // All 7 gates hold: checkCleanup returns ok read-only and removeWorkspace succeeds.
+    const checked = checkCleanup(main, "cleanup-phase");
+    expect(checked.ok).toBe(true);
+    expect(checked.phase).toBe("cleanup-phase");
+    expect(checked.worktreePath).toBe(realpathSync(ws.root));
+    expect(checked.branch).toBe("feat/cleanup-phase");
+    expect(checked.archivePath).toBe(archFile);
+    expect(checked.nextAction).toContain("orca worktree rm");
+    expect(existsSync(ws.root)).toBe(true);
+
+    removeWorkspace(main, "cleanup-phase");
+    expect(existsSync(ws.root)).toBe(false);
   });
 });
