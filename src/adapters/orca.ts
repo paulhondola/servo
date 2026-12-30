@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 
 const DEFAULT_TIMEOUT_MS = 5_000;
 const DEFAULT_QUERY_TIMEOUT_MS = 10_000;
-const DEFAULT_TRANSCRIPT_LIMIT = 100;
+const DEFAULT_TRANSCRIPT_LIMIT = 1_000;
 const DEFAULT_TRANSCRIPT_MAX_PAGES = 10;
 const DEFAULT_SEARCH_LIMIT = 20;
 const KNOWN_UNAVAILABLE_REASONS = ["transcript_required", "source_changed", "not_found"] as const;
@@ -377,6 +377,8 @@ function contentToText(value: unknown): string | null {
       } else if (isRecord(part)) {
         if (typeof part.text === "string") {
           parts.push(part.text);
+        } else if (typeof part.output === "string") {
+          parts.push(part.output);
         } else {
           const nested = contentToText(part.content);
           parts.push(nested ?? JSON.stringify(part));
@@ -400,7 +402,14 @@ function contentToText(value: unknown): string | null {
 }
 
 function extractTranscriptText(item: Record<string, unknown>, raw: string): string {
-  for (const field of [item.text, item.content, item.message, item.body, item.summary]) {
+  for (const field of [
+    item.blocks,
+    item.text,
+    item.content,
+    item.message,
+    item.body,
+    item.summary,
+  ]) {
     const extracted = contentToText(field);
     if (extracted !== null && extracted.trim().length > 0) {
       return extracted;
@@ -409,16 +418,27 @@ function extractTranscriptText(item: Record<string, unknown>, raw: string): stri
   return raw;
 }
 
+function selectRawTranscriptItems(container: Record<string, unknown>): unknown[] | null {
+  if (Array.isArray(container.rows)) {
+    return container.rows;
+  }
+  if (Array.isArray(container.messages)) {
+    return container.messages;
+  }
+  if (Array.isArray(container.entries)) {
+    return container.entries;
+  }
+  if (Array.isArray(container.items)) {
+    return container.items;
+  }
+  return null;
+}
+
 function extractTranscriptEntries(result: Record<string, unknown>): OrcaTranscriptEntry[] {
-  const rawItems = Array.isArray(result.rows)
-    ? result.rows
-    : Array.isArray(result.messages)
-      ? result.messages
-      : Array.isArray(result.entries)
-        ? result.entries
-        : Array.isArray(result.items)
-          ? result.items
-          : [];
+  const topLevel = selectRawTranscriptItems(result);
+  const rawItems =
+    topLevel ??
+    (isRecord(result.transcript) ? (selectRawTranscriptItems(result.transcript) ?? []) : []);
 
   const entries: OrcaTranscriptEntry[] = [];
   for (const item of rawItems) {
@@ -439,6 +459,13 @@ function extractTranscriptEntries(result: Record<string, unknown>): OrcaTranscri
     });
   }
   return entries;
+}
+
+function extractTranscriptNextCursor(result: Record<string, unknown>): string | null {
+  return (
+    nonEmptyString(result.nextCursor) ??
+    (isRecord(result.transcript) ? nonEmptyString(result.transcript.nextCursor) : null)
+  );
 }
 
 /** Query a worker's read-only transcript pages (`orca orchestration worker-read`). */
@@ -474,6 +501,7 @@ export function readOrcaWorkerTranscript(
   const entries: OrcaTranscriptEntry[] = [];
   const seenCursors = new Set<string>();
   let cursor: string | null = null;
+  let tailWindowTruncated = false;
 
   for (let page = 0; page < maxPages; page += 1) {
     const args = [
@@ -503,16 +531,34 @@ export function readOrcaWorkerTranscript(
       };
     }
 
-    entries.push(...extractTranscriptEntries(envelope.result));
+    const pageEntries = extractTranscriptEntries(envelope.result);
+    entries.push(...pageEntries);
 
-    const nextCursor = nonEmptyString(envelope.result.nextCursor);
-    if (nextCursor === null) {
+    const transcriptObj = isRecord(envelope.result.transcript) ? envelope.result.transcript : null;
+    if (page === 0 && transcriptObj !== null) {
+      const returnedCount =
+        typeof transcriptObj.returnedMessageCount === "number" &&
+        Number.isFinite(transcriptObj.returnedMessageCount)
+          ? transcriptObj.returnedMessageCount
+          : pageEntries.length;
+      if (returnedCount >= limit) {
+        tailWindowTruncated = true;
+      }
+    }
+
+    const nextCursor = extractTranscriptNextCursor(envelope.result);
+    if (nextCursor === null || (page > 0 && pageEntries.length === 0)) {
       return {
         available: true,
         dispatchId: trimmedId,
         source,
         entries,
-        truncated: false,
+        truncated: tailWindowTruncated,
+        ...(tailWindowTruncated
+          ? {
+              warning: `Orca transcript hit limit=${limit}; earlier messages may have been truncated.`,
+            }
+          : {}),
       };
     }
     if (seenCursors.has(nextCursor)) {

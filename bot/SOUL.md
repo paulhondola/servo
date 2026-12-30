@@ -75,8 +75,9 @@ Use the Home Chat strictly for roadmap, portfolio state, and launching isolated 
 
 ### Quota Failover & Cooldown Sleep
 
-- When a worker fails with a provider rate limit, record the cooldown (0 retry rounds consumed) and immediately re-run `servo prepare` so `servo` routes to the configured backup provider:
+- When a worker fails with a provider rate limit (`usageLimitReached`), stop the paused worker first so Orca does not auto-resume it later (`orca orchestration worker-stop --dispatch <dispatch-id>`), record the cooldown (0 retry rounds consumed), and immediately re-run `servo prepare` so `servo` routes to the configured backup provider:
   ```text
+  orca orchestration worker-stop --dispatch <dispatch-id>
   servo failover set <provider> --until <iso-with-tz> --reason "rate limit"
   servo failover status
   ```

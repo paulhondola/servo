@@ -201,15 +201,14 @@ bun bin/servo.ts setup
 
 ### `servo` Orca Bot Setup
 
-Create a persistent `servo` Orca Bot pointing at the canonical playbook reported in `servo setup` (`botSoulPath`, i.e., `bot/SOUL.md`):
+Create a persistent `servo` Orca Bot and set its `SOUL.md` to the canonical playbook reported by `servo setup` (`botSoulPath`, i.e., `bot/SOUL.md`):
 
 ```sh
 # Confirm the canonical playbook path printed by setup
 servo setup
-
-# Propose/create the servo Bot in Orca (follow `orca skills get orca-cli` for exact flags)
-orca bot create --offer --name servo --soul-file "$(pwd)/bot/SOUL.md"
 ```
+
+Create the `servo` Bot in Orca's UI (or propose one from an existing bot chat with `orca bot create --offer --name servo --purpose "Autonomous servo delivery coordinator"`) and copy/sync `bot/SOUL.md` into the Bot's `SOUL.md`.
 
 After running a local interactive TTY `servo greenflag <spec>` (or `servo greenflag <plan> --fast`), hand the worktree off to the `servo` Bot. It binds a Bot Item (`servo item bind <id>`), dispatches live watchable workers with `--item <id>`, waits at zero tokens with `servo ci --once` + `watch-pr` / `github.workflow_finished`, and batches `Human-Only` checks and escalations into `Needs you` quick-reply cards.
 
