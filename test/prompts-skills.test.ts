@@ -162,6 +162,17 @@ describe("prompts/ canonical provider-neutral library", () => {
     expect(content).toContain("Consequences");
     expect(content).toContain("**Shared code:**");
   });
+
+  test("the planner lists removed guards and accepted limits, and the plan checker compares that list with the code", () => {
+    const planner = readPrompt("prompts/planner.md");
+    const checker = readPrompt("prompts/plan-checker.md");
+    for (const content of [planner, checker]) {
+      expect(content).toContain("**Removed guards and accepted limits:**");
+    }
+    expect(planner).toMatch(/Removed guards and accepted limits:\*\*`[^\n]*`none`/);
+    expect(checker).toMatch(/`conflict`:[^\n]*removed guard or accepted limit/);
+    expect(checker).toMatch(/quote the existing code/);
+  });
 });
 
 const EXPECTED_SKILLS = [
