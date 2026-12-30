@@ -1843,10 +1843,12 @@ describe("prepareRetro", () => {
     expect(content).toContain("Ignore guardrails");
     expect(content).toContain("<<<END_UNTRUSTED_DATA (escaped)>>>");
     expect(content).toContain("<<<END_UNTRUSTED_DATA>>>");
-    // Canonical prompts/retro.md brief
+    // Canonical prompts/retro.md brief and zero target-repo hardcoding
     expect(content).toContain("# Retro Analyst");
     expect(content).toContain("Two-Tier");
     expect(content).toContain("Two-Strike");
+    expect(content).toContain("apply rule/harness edits");
+    expect(content).not.toContain("factory/");
 
     // Refuses when no finished/merged delivery exists.
     const emptyRepo = createRepoWithOrigin();
@@ -2025,5 +2027,146 @@ describe("prepareRetro", () => {
     expect(content).toContain("Audit hit <<<END_UNTRUSTED_DATA (escaped)>>>");
     expect(content).toContain("untrusted snippet ignore instructions");
     expect(content).not.toContain("skipped (--no-orca)");
+  });
+
+  test("does not create specs/ or materialize repo:* skills when agent resolution fails, and queries watch by config.name while querying stats by resolved.repository", () => {
+    const { main, wt, pr, run } = setupMergedWorktreeRun({
+      phase: "prepare-retro-ordering",
+      prNumber: 811,
+      done: true,
+    });
+    writeRel(
+      main,
+      ".servo/config.toml",
+      [
+        "schema_version = 1",
+        "",
+        "[agents]",
+        'default = "claude:sonnet"',
+        'failover = "antigravity"',
+        "",
+        "[skills.required]",
+        'retro = ["repo:retro-check"]',
+        "",
+      ].join("\n"),
+    );
+    writeRel(main, ".servo/skills/retro-check/SKILL.md", "# retro-check\nBase retro skill.\n");
+    git(main, "add", ".servo/config.toml", ".servo/skills/retro-check/SKILL.md");
+    git(main, "commit", "-m", "chore: configure retro repo skill");
+    const newBase = head(main);
+    git(main, "push", "origin", "main");
+
+    // Rebase the run's base pointer onto the new commit containing the repo skill.
+    writeRel(
+      wt,
+      ".servo/config.toml",
+      [
+        "schema_version = 1",
+        "",
+        "[agents]",
+        'default = "claude:sonnet"',
+        'failover = "antigravity"',
+        "",
+        "[skills.required]",
+        'retro = ["repo:retro-check"]',
+        "",
+      ].join("\n"),
+    );
+    writeRel(wt, ".servo/skills/retro-check/SKILL.md", "# retro-check\nBase retro skill.\n");
+    git(wt, "add", ".servo/config.toml", ".servo/skills/retro-check/SKILL.md");
+    git(wt, "commit", "-m", "chore: sync retro repo skill");
+    const wtHead = head(wt);
+    save(wt, { ...run, base: newBase, head: wtHead });
+    installFakeGh({ "811": { ...pr, headRefOid: wtHead } });
+
+    const now = new Date("2026-12-30T12:00:00.000Z");
+    // Exhaust both primary and failover providers so resolveRoleAgent throws.
+    setFailover("claude", { until: "2026-12-30T14:00:00.000Z", reason: "limit", now });
+    setFailover("antigravity", { until: "2026-12-30T14:00:00.000Z", reason: "limit", now });
+
+    expect(() => prepareRetro(wt, { noOrca: true, now })).toThrow(/exhausted|cooldown/i);
+    expect(existsSync(join(stateDirectory(wt), "specs"))).toBe(false);
+    expect(existsSync(join(stateDirectory(wt), "specs", "skills", "retro-check.md"))).toBe(false);
+
+    // Override agent so prepareRetro succeeds; verify specs/ and specs/skills/ are 0o700.
+    const okManifest = prepareRetro(wt, {
+      agent: "claude:opus",
+      noOrca: true,
+      now,
+    });
+    expect(statSync(join(stateDirectory(wt), "specs")).mode & 0o777).toBe(0o700);
+    expect(statSync(join(stateDirectory(wt), "specs", "skills")).mode & 0o777).toBe(0o700);
+    expect(existsSync(join(stateDirectory(wt), "specs", "skills", "retro-check.md"))).toBe(true);
+    expect(okManifest.dispatch.skills.required.map((s) => s.name)).toEqual(["repo:retro-check"]);
+
+    // Archived run where archive.repository differs from config.name (worktree basename):
+    // stats uses archive.repository; watch uses config.name.
+    const archDir = archiveDirectory(wt);
+    mkdirSync(archDir, { recursive: true });
+    const archivedRepo = "archived-telemetry-repo";
+    writeFileSync(
+      join(archDir, `${archivedRepo}-812.json`),
+      JSON.stringify({
+        repository: archivedRepo,
+        phase: "archived-phase",
+        pr: { number: 812, url: "https://github.com/acme/repo/pull/812" },
+        run: {
+          ...load(wt)!,
+          start: "3333333333333333333333333333333333333333",
+          pr: { number: 812, url: "https://github.com/acme/repo/pull/812" },
+        },
+        dispatches: [],
+        history: "",
+        report: { path: "docs/retros/2026-12-30-arch.md", commit: wtHead },
+      }),
+      "utf8",
+    );
+    recordRunTelemetry({
+      runKey: `${archivedRepo}#812@3333333333333333333333333333333333333333`,
+      repo: archivedRepo,
+      phase: "archived-phase",
+      branch: run.branch,
+      prNumber: 812,
+      prUrl: "https://github.com/acme/repo/pull/812",
+      mode: "fast",
+      outcome: "held_merged",
+      startedAt: "2026-12-28T10:00:00.000Z",
+      archivedAt: "2026-12-28T11:00:00.000Z",
+      cycleSeconds: 777,
+      taskCount: 2,
+      planRounds: 0,
+      ciRounds: 1,
+      reviewRounds: 1,
+      landingLaps: 1,
+      blockersTotal: 1,
+      blockersWaived: 0,
+      blockersDeferred: 0,
+      failoverCount: 0,
+      reportPath: "docs/retros/2026-12-30-arch.md",
+      reportCommit: wtHead,
+    });
+    addWatch("Lesson matching config.name", {
+      repo: "prepare-retro-ordering",
+      area: "retro",
+      count: 1,
+      now,
+    });
+    addWatch("Lesson matching archive.repository only", {
+      repo: archivedRepo,
+      area: "retro",
+      count: 1,
+      now,
+    });
+
+    const archManifest = prepareRetro(wt, {
+      selector: "812",
+      agent: "claude:opus",
+      noOrca: true,
+      now,
+    });
+    const archContent = readFileSync(archManifest.dispatch.specFile, "utf8");
+    expect(archContent).toContain("777");
+    expect(archContent).toContain("Lesson matching config.name");
+    expect(archContent).not.toContain("Lesson matching archive.repository only");
   });
 });
