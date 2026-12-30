@@ -137,6 +137,13 @@ describe("declarative CLI schema", () => {
     expect(leaseHelp.usage).toContain("lease");
 
     expect(() => getHelpPayload("nonexistent")).toThrow(/nonexistent/i);
+
+    const register = CLI_COMMANDS.find((c) => c.name === "workspace")!.subcommands!.find(
+      (c) => c.name === "register",
+    )!;
+    expect(register.usage).toContain('--card "<key>, #<number>"');
+    expect(register.flags).toContain('--card "<key>, #<number>"');
+    expect(readFileSync(BIN_PATH, "utf8")).not.toContain("--card <key>");
   });
 
   test("no-arg servo exits 1 with usage on stderr", () => {

@@ -887,7 +887,7 @@ function parseWorkspaceRegisterArgs(rest: string[]): {
       const value = rest[i + 1];
       requireCondition(
         value !== undefined && value.length > 0 && !value.startsWith("--"),
-        "Usage: servo workspace register [<kind>/<phase>] [--fast] [--spec <path>] [--card <key>].",
+        'Usage: servo workspace register [<kind>/<phase>] [--fast] [--spec <path>] [--card "<key>, #<number>"].',
       );
       spec = value;
       i += 1;
@@ -897,7 +897,7 @@ function parseWorkspaceRegisterArgs(rest: string[]): {
       const value = rest[i + 1];
       requireCondition(
         value !== undefined && value.length > 0 && !value.startsWith("--"),
-        "Usage: servo workspace register [<kind>/<phase>] [--fast] [--spec <path>] [--card <key>].",
+        'Usage: servo workspace register [<kind>/<phase>] [--fast] [--spec <path>] [--card "<key>, #<number>"].',
       );
       card = value;
       i += 1;
@@ -906,7 +906,7 @@ function parseWorkspaceRegisterArgs(rest: string[]): {
     requireCondition(!arg.startsWith("--"), `Unknown option for workspace register: ${arg}.`);
     requireCondition(
       target === undefined,
-      "Usage: servo workspace register [<kind>/<phase>] [--fast] [--spec <path>] [--card <key>].",
+      'Usage: servo workspace register [<kind>/<phase>] [--fast] [--spec <path>] [--card "<key>, #<number>"].',
     );
     target = arg;
   }
@@ -1490,7 +1490,7 @@ async function main(): Promise<void> {
         return;
       }
       throw new Error(
-        "Usage: servo workspace <register [<kind>/<phase>] [--fast] [--spec <path>] [--card <key>]|current|list|rename <phase>|remove <phase>>.",
+        'Usage: servo workspace <register [<kind>/<phase>] [--fast] [--spec <path>] [--card "<key>, #<number>"]|current|list|rename <phase>|remove <phase>>.',
       );
     }
 

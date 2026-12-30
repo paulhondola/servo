@@ -991,6 +991,49 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
     expect(bindEntries[1]?.refused).toBeUndefined();
   });
 
+  test("two cards of one shared spec each get their own brief", () => {
+    const stateHome = makeTempDir("servo-e2e-state-");
+    const { root } = createRepoWithOrigin();
+    const spec = "docs/specs/shared.md";
+    commitFile(
+      root,
+      spec,
+      "# Shared\n\n## Acceptance: Must\n\n1. `card-a`: one.\n2. `card-b`: two.\n",
+      "add shared spec",
+    );
+    git(root, "push", "origin", "main");
+    const openWorktree = (slug: string): string => {
+      const wtRoot = join(makeTempDir("servo-e2e-card-"), slug);
+      git(root, "worktree", "add", "--no-track", "-b", `feat/${slug}`, wtRoot, "origin/main");
+      return wtRoot;
+    };
+
+    const briefs = ["card-a, #11", "card-b, #12"].map((card) => {
+      const wt = openWorktree(card.split(",")[0]!);
+      parseJsonStdout(
+        runCli(wt, ["workspace", "register", "--spec", spec, "--card", card], { stateHome }),
+      );
+      parseJsonStdout(runCli(wt, ["greenflag", spec, "--chat"], { stateHome }));
+      const { token } = parseJsonStdout<{ token: string }>(
+        runCli(wt, ["claim", "acquire", "deliver", "s1"], { stateHome }),
+      );
+      parseJsonStdout(runCli(wt, ["start", spec], { stateHome, claim: token }));
+      const { batches } = parseJsonStdout<{ batches: { specFile: string }[][] }>(
+        runCli(wt, ["prepare", "plan"], { stateHome, claim: token }),
+      );
+      return readFileSync(batches[0]![0]!.specFile, "utf8");
+    });
+    expect(briefs[0]).toContain("- **Card:** card-a, #11\n");
+    expect(briefs[1]).toContain("- **Card:** card-b, #12\n");
+    expect(briefs[1]).not.toContain("card-a, #11");
+
+    const third = openWorktree("card-c");
+    parseJsonStdout(runCli(third, ["workspace", "register"], { stateHome }));
+    const refused = runCli(third, ["greenflag", spec, "--chat"], { stateHome });
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("Open this spec in its phase workspace");
+  });
+
   test("servo skills check/resolve and servo prepare work end-to-end and audit prepared skill paths in <slug>.jsonl", () => {
     const stateHome = process.env.SERVO_STATE_HOME!;
     const { root } = createRepoWithOrigin();

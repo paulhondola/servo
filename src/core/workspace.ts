@@ -495,6 +495,10 @@ export function registerCurrentWorkspace(
     options?.spec !== undefined ? validateNonEmptyField("spec", options.spec) : undefined;
   const requestedCard =
     options?.card !== undefined ? validateNonEmptyField("card", options.card) : undefined;
+  requireCondition(
+    requestedCard === undefined || !/[\r\n]/.test(requestedCard),
+    "Workspace card must be a single line.",
+  );
 
   return withPhaseLock(resolvedRoot, phase, () => {
     refuseArchivedPhase(resolvedRoot, phase, config.branchKinds);

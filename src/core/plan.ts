@@ -51,6 +51,9 @@ const SECTION_HEADING_PATTERN = /^[ ]{0,3}#{1,2}[ \t]/;
 const ANY_HEADING_PATTERN = /^[ ]{0,3}#{1,6}[ \t]/;
 const MUST_SECTION_PATTERN = /^[ ]{0,3}#{2,3}[ \t]+Must\b/i;
 const LATER_SECTION_PATTERN = /^[ ]{0,3}#{2,3}[ \t]+Later\b/i;
+const ACCEPTANCE_HEADING_PATTERN =
+  /^[ ]{0,3}#{1,6}[ \t]+(?:\d+(?:\.\d+)*\.?[ \t]+)?(?:Acceptance|Must|Later|Human-only)\b/i;
+const CARD_LINE_PATTERN = /^\s*\d+\.\s+`([A-Za-z0-9][A-Za-z0-9._-]*)`:/;
 const CHECKBOX_PATTERN = /^([ \t]*(?:[-*+]|\d+[.)])[ \t]+\[)([ xX])(\](?:[ \t].*)?)$/;
 const BACKTICK_TOKEN_PATTERN = /`([^`\r\n]+)`/g;
 const FILE_EXT_PATTERN = /\.[a-zA-Z0-9]+$/;
@@ -251,6 +254,35 @@ export function parsePlan(text: string): Plan {
     stray,
     headers,
   };
+}
+
+/**
+ * List the distinct lowercase card keys that number a spec's acceptance items, in order of
+ * appearance. Numbered lists elsewhere in the spec are not cards.
+ */
+export function cardKeys(specText: string): string[] {
+  const keys = new Set<string>();
+  let fence: FenceState | null = null;
+  let acceptanceLevel: number | null = null;
+  for (const line of specText.split(/\r?\n/)) {
+    const fenceUpdate = updateFenceState(line, fence);
+    fence = fenceUpdate.next;
+    if (fenceUpdate.isFenceLine || fence !== null) {
+      continue;
+    }
+    if (ANY_HEADING_PATTERN.test(line)) {
+      const level = line.trimStart().search(/[^#]/);
+      if (acceptanceLevel === null || level <= acceptanceLevel) {
+        acceptanceLevel = ACCEPTANCE_HEADING_PATTERN.test(line) ? level : null;
+      }
+      continue;
+    }
+    const key = acceptanceLevel !== null ? CARD_LINE_PATTERN.exec(line)?.[1] : undefined;
+    if (key !== undefined) {
+      keys.add(key.toLowerCase());
+    }
+  }
+  return [...keys];
 }
 
 /**

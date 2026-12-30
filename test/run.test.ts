@@ -42,7 +42,7 @@ import {
   type PullRequestLike,
   type Review,
 } from "../src/core/run.ts";
-import { registerCurrentWorkspace, stateDirectory } from "../src/core/workspace.ts";
+import { phaseWorkspace, registerCurrentWorkspace, stateDirectory } from "../src/core/workspace.ts";
 
 let tempRoots: string[] = [];
 let savedStateHome: string | undefined;
@@ -821,5 +821,132 @@ describe("servo delivery state machine", () => {
     expect(() => start(wtRoot, "docs/plans/wrong-mode.md")).toThrow(
       /registered for "full" mode, not "fast" mode/i,
     );
+  });
+});
+
+describe("one card of a shared spec per run", () => {
+  const SHARED = "docs/specs/shared.md";
+  const SHARED_SPEC = [
+    "# Shared Spec",
+    "",
+    "## Acceptance: Must",
+    "",
+    "1. `card-a`: one.",
+    "2. `card-b`: two.",
+    "",
+  ].join("\n");
+
+  function createRepoWithSpec(content = SHARED_SPEC): string {
+    const { root } = createRepoWithOrigin();
+    commitFile(root, SHARED, content, "add spec");
+    git(root, "push", "origin", "main");
+    return root;
+  }
+
+  function cardWorktree(root: string, key: string, card?: string): string {
+    const wtRoot = join(makeTempDir("servo-card-"), key);
+    git(root, "worktree", "add", "--no-track", "-b", `feat/${key}`, wtRoot, "origin/main");
+    registerCurrentWorkspace(wtRoot, {
+      mode: "full",
+      spec: SHARED,
+      ...(card !== undefined ? { card } : {}),
+    });
+    recordApproval({
+      root: wtRoot,
+      artifactPath: SHARED,
+      mode: "full",
+      autoMerge: false,
+      source: "chat",
+    });
+    return wtRoot;
+  }
+
+  test("two cards of one shared spec run side by side", () => {
+    const root = createRepoWithSpec();
+    const a = cardWorktree(root, "card-a", "card-a, #11");
+    start(a, SHARED);
+    const b = cardWorktree(root, "card-b", "card-b, #12");
+    start(b, SHARED);
+    expect(load(a)?.card).toBe("card-a, #11");
+    expect(load(b)?.card).toBe("card-b, #12");
+  });
+
+  test("a shared spec refuses to start without one of its cards", () => {
+    const root = createRepoWithSpec();
+    for (const [index, card] of [undefined, "card-a", "card-z, #19"].entries()) {
+      const wt = cardWorktree(root, `try-${index}`, card);
+      expect(() => start(wt, SHARED), String(card)).toThrow(
+        /items for 2 cards \(card-a, card-b\).*--card "<key>, #<number>"/,
+      );
+      expect(load(wt)).toBeNull();
+    }
+  });
+
+  test("a spec for one card starts without a registered card", () => {
+    const design = "## Design\n\n1. `score-sum`: add.\n2. `rank-sum`: rank.\n\n";
+    const root = createRepoWithSpec(specMarkdown(design));
+    const run = start(cardWorktree(root, "plain"), SHARED);
+    expect(run.card).toBeUndefined();
+  });
+
+  test("a card in the header must be the workspace's card", () => {
+    const root = createRepoWithSpec(specMarkdown("**Card:** card-a, #11\n"));
+    expect(() => start(cardWorktree(root, "card-b", "card-b, #12"), SHARED)).toThrow(
+      /names card "card-a, #11".*registered for "card-b, #12"/,
+    );
+    expect(start(cardWorktree(root, "card-a"), SHARED).card).toBe("card-a, #11");
+  });
+
+  test("plan bind refuses a plan for another card and leaves the workspace unbound", () => {
+    const a = cardWorktree(createRepoWithSpec(), "card-a", "card-a, #11");
+    start(a, SHARED);
+    const planPath = "docs/plans/card-a.md";
+    const wrong = planMarkdown().replace("# Demo Plan\n", "# Demo Plan\n\n**Card:** card-b, #12\n");
+    const wrongCommit = commitFile(a, planPath, wrong, "add plan");
+    expect(() => registerPhasePlan(a, planPath, wrongCommit)).toThrow(
+      /names card "card-b, #12".*registered for "card-a, #11"/,
+    );
+    expect(phaseWorkspace(a)?.plan).toBeUndefined();
+
+    const right = commitFile(
+      a,
+      planPath,
+      wrong.replace("card-b, #12", "`card-a`, [#11](x)"),
+      "fix",
+    );
+    expect(registerPhasePlan(a, planPath, right)?.card).toBe("card-a, #11");
+  });
+
+  test("plan bind takes the card from the plan when the run has none", () => {
+    const wt = cardWorktree(createRepoWithSpec(specMarkdown()), "solo");
+    start(wt, SHARED);
+    const planPath = "docs/plans/solo.md";
+    const plan = planMarkdown().replace("# Demo Plan\n", "# Demo Plan\n\n**Card:** solo, #13\n");
+    registerPhasePlan(wt, planPath, commitFile(wt, planPath, plan, "add plan"));
+    expect(load(wt)?.card).toBe("solo, #13");
+  });
+
+  test("a card registered without its number takes the number from the plan or a new registration", () => {
+    const root = createRepoWithSpec(specMarkdown());
+    const planPath = "docs/plans/solo.md";
+    const plan = planMarkdown().replace("# Demo Plan\n", "# Demo Plan\n\n**Card:** solo, #13\n");
+    const byPlan = cardWorktree(root, "by-plan", "solo");
+    expect(start(byPlan, SHARED).card).toBe("solo");
+    const commit = commitFile(byPlan, planPath, plan, "add plan");
+    expect(registerPhasePlan(byPlan, planPath, commit)?.card).toBe("solo, #13");
+
+    const byRegistration = cardWorktree(root, "by-registration", "solo");
+    start(byRegistration, SHARED);
+    registerCurrentWorkspace(byRegistration, { card: "solo, #13" });
+    start(byRegistration);
+    expect(load(byRegistration)?.card).toBe("solo, #13");
+  });
+
+  test("a run refuses to continue for another registered card", () => {
+    const a = cardWorktree(createRepoWithSpec(), "card-a", "card-a, #11");
+    start(a, SHARED);
+    registerCurrentWorkspace(a, { card: "card-b, #12" });
+    expect(() => start(a)).toThrow(/builds card "card-a, #11"/);
+    expect(() => start(a, undefined, { accept: true })).toThrow(/builds card "card-a, #11"/);
   });
 });

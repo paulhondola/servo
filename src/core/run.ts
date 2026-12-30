@@ -21,10 +21,11 @@ import {
   ownMerge,
   requireCondition,
 } from "../adapters/git.ts";
+import { parseCardKey, sameCard } from "../adapters/board.ts";
 import { runHooks } from "../adapters/hooks.ts";
 import { requireApproval } from "./approvals.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
-import { parsePlan, parseSpec, type DocumentHeaders, type Plan } from "./plan.ts";
+import { cardKeys, parsePlan, parseSpec, type DocumentHeaders, type Plan } from "./plan.ts";
 import {
   matchesUiGlobs,
   parseSkillTrailers,
@@ -107,6 +108,8 @@ export interface Run {
   plan?: string;
   planBlob?: string;
   itemId?: string;
+  /** The one card this run builds, as registered or as named by its spec or plan. */
+  card?: string;
   allowedRuleFiles: string[];
   reviewPlan: boolean;
   planReviewed: boolean;
@@ -846,7 +849,7 @@ function readHeadersAt(
   }
 }
 
-/** Extract the first `#<number>` from `headers.card` on `run`'s committed spec or plan at `run.head`. */
+/** Extract the first `#<number>` from the card in `run`'s committed spec or plan at `run.head`, else from `run.card`. */
 export function runCardNumber(root: string, run: Run): number | null {
   const candidates: { path: string; kind: "spec" | "plan" }[] = [];
   if (run.mode === "full" && run.spec) {
@@ -855,8 +858,8 @@ export function runCardNumber(root: string, run: Run): number | null {
   if (run.plan) {
     candidates.push({ path: run.plan, kind: "plan" });
   }
-  for (const candidate of candidates) {
-    const card = readHeadersAt(root, run.head, candidate.path, candidate.kind)?.card;
+  const cards = candidates.map(({ path, kind }) => readHeadersAt(root, run.head, path, kind)?.card);
+  for (const card of [...cards, run.card]) {
     if (!card) {
       continue;
     }
@@ -1013,6 +1016,38 @@ export function draftPlan(
   };
 }
 
+/** Prefer the first card, unless only the second text for the same card has the issue number. */
+function numberedCard(first?: string, second?: string): string | undefined {
+  if (first === undefined || second === undefined) {
+    return first ?? second;
+  }
+  return !/#\d/.test(first) && /#\d/.test(second) && sameCard(first, second) ? second : first;
+}
+
+/** Resolve the card a document is for, refusing another card's document or a shared spec without its card. */
+function cardFor(
+  kind: "spec" | "plan",
+  path: string,
+  content: string,
+  registered: string | undefined,
+): string | undefined {
+  const header = (kind === "spec" ? parseSpec(content) : parsePlan(content)).headers.card;
+  requireCondition(
+    registered === undefined || header === undefined || sameCard(registered, header),
+    `${path} names card "${header}", but this workspace is registered for "${registered}".`,
+  );
+  const card = numberedCard(registered, header);
+  if (kind === "spec") {
+    const keys = cardKeys(content);
+    const key = card === undefined ? null : parseCardKey(card);
+    requireCondition(
+      keys.length <= 1 || (key !== null && keys.includes(key)),
+      `${path} has items for ${keys.length} cards (${keys.join(", ")}); run servo workspace register --spec ${path} --card "<key>, #<number>" first.`,
+    );
+  }
+  return card;
+}
+
 /** Bind a committed plan to the active phase workspace and/or active full-mode run after verification. */
 export function registerPhasePlan(root: string, path: string, checkedCommit: string): Run | null {
   const current = load(root);
@@ -1083,6 +1118,7 @@ export function registerPhasePlan(root: string, path: string, checkedCommit: str
 
   const plan = readCommittedPlan(root, path);
   checkPlan(plan);
+  const card = cardFor("plan", path, plan.body, numberedCard(activeRun?.card, workspace?.card));
   if (activeRun) {
     const started = plan.tasks.find((item) => item.marks.includes(true));
     requireCondition(!started, `Task ${started?.number} has boxes already ticked.`);
@@ -1127,6 +1163,7 @@ export function registerPhasePlan(root: string, path: string, checkedCommit: str
     const planChanged = activeRun.planBlob !== planBlob;
     return save(root, {
       ...activeRun,
+      ...(card !== undefined ? { card } : {}),
       plan: path,
       planBlob,
       planReviewed: activeRun.reviewPlan ? (planChanged ? false : activeRun.planReviewed) : true,
@@ -1243,6 +1280,10 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
       current.branch === workBranch && matchesArtifact,
       `A run is unfinished for ${current.spec ?? current.plan ?? "this branch"} on branch ${current.branch}.`,
     );
+    requireCondition(
+      !current.card || !workspace?.card || sameCard(current.card, workspace.card),
+      `This run builds card "${current.card}", but the workspace is registered for "${workspace?.card}".`,
+    );
     if (!accept) {
       const reason = needsAcceptance(root, current, defaultBranch);
       if (reason) {
@@ -1250,6 +1291,10 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
       }
       if (!mergedMain(root, current, defaultBranch)) {
         checkFiles(root, current.base, current.allowedRuleFiles, config);
+      }
+      const card = current.card && numberedCard(current.card, workspace?.card);
+      if (card !== current.card) {
+        return save(root, { ...current, card });
       }
       return current;
     }
@@ -1276,8 +1321,9 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
     }
     fetchMain(root, defaultBranch);
     const base = git(root, "merge-base", defaultRef, "HEAD");
-    readCommittedFile(root, targetPath, kind);
+    const content = readCommittedFile(root, targetPath, kind);
     assertRegularFile(root, targetPath, kind);
+    const card = cardFor(kind, targetPath, content, numberedCard(current.card, workspace?.card));
 
     const targetBlob = git(root, "rev-parse", `HEAD:${targetPath}`).trim();
     let approvalBlob = targetBlob;
@@ -1339,6 +1385,7 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
 
     return save(root, {
       ...rest,
+      ...(card !== undefined ? { card } : {}),
       base,
       ...(current.mode === "full" ? { specBlob: targetBlob } : {}),
       ...(nextPlan ? { plan: nextPlan } : {}),
@@ -1376,9 +1423,8 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
   const content = readCommittedFile(root, effectivePath, kind);
   assertRegularFile(root, effectivePath, kind);
 
-  if (inferredMode === "full") {
-    parseSpec(content);
-  } else {
+  const card = cardFor(kind, effectivePath, content, workspace?.card);
+  if (inferredMode === "fast") {
     const plan = parsePlan(content);
     checkPlan(plan);
     requireCondition(
@@ -1412,6 +1458,7 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
   if (inferredMode === "full") {
     return save(root, {
       mode: "full",
+      ...(card !== undefined ? { card } : {}),
       spec: effectivePath,
       specBlob: artifactBlob,
       allowedRuleFiles: [...approval.allowedRuleFiles],
@@ -1433,6 +1480,7 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
 
   return save(root, {
     mode: "fast",
+    ...(card !== undefined ? { card } : {}),
     plan: effectivePath,
     planBlob: artifactBlob,
     allowedRuleFiles: [...approval.allowedRuleFiles],

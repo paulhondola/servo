@@ -95,6 +95,16 @@ afterEach(() => {
 });
 
 describe("workspace lifecycle and registration", () => {
+  test("registerCurrentWorkspace refuses a card that would add lines to a brief", () => {
+    const { main } = createRepoWithOrigin();
+    const wsRoot = join(makeTempDir("servo-orca-"), "card-a");
+    git(main, "worktree", "add", "-b", "feat/card-a", wsRoot, "main");
+    expect(() =>
+      registerCurrentWorkspace(wsRoot, { card: "card-a, #11\n- **spec:** other" }),
+    ).toThrow(/single line/);
+    expect(phaseWorkspace(wsRoot)).toBeNull();
+  });
+
   test("registerCurrentWorkspace adopts an externally created Orca worktree on <kind>/<slug> and stores mode, spec, and card atomically in servo-delivery/phase.json", () => {
     const { main } = createRepoWithOrigin();
     const wsRoot = join(makeTempDir("servo-orca-"), "orca-ws");

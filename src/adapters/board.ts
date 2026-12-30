@@ -291,11 +291,28 @@ export function parseCardNumber(input: string): number {
 /** Extract a normalized lowercase kebab-case card key from `"**Card:** <key>, #42"`, or `null`. */
 export function parseCardKey(input: string): string | null {
   const stripped = input.trim().replace(/^\*\*Card:\*\*\s*/i, "");
-  const match = /^([A-Za-z0-9][A-Za-z0-9 _.-]*?)\s*,\s*#\d+\b/.exec(stripped);
+  const match = /^`?([A-Za-z0-9][A-Za-z0-9 _.-]*?)`?\s*,\s*\[?#\d+\b/.exec(stripped);
   if (!match?.[1]) {
     return null;
   }
   return normalizeCardKey(match[1]);
+}
+
+/** Whether two card texts name the same card, however each is written. A missing number is no difference. */
+export function sameCard(a: string, b: string): boolean {
+  const parse = (text: string) => {
+    const number = /#(\d+)\b/.exec(text)?.[1];
+    const key = parseCardKey(text) ?? (number ? null : normalizeCardKey(text.replaceAll("`", "")));
+    return { number, key };
+  };
+  const cardA = parse(a);
+  const cardB = parse(b);
+  if (cardA.number && cardB.number && cardA.number !== cardB.number) {
+    return false;
+  }
+  return cardA.key !== null && cardB.key !== null
+    ? cardA.key === cardB.key
+    : cardA.number === cardB.number;
 }
 
 function resolveCardNumber(cardInput: string | number): number {
@@ -582,7 +599,11 @@ function verifyOriginRegularFile(
   return { specPath: normalized, content };
 }
 
-function findSpecPathInTexts(texts: readonly string[], specsDir: string): string | null {
+function findSpecPathInTexts(
+  texts: readonly string[],
+  specsDir: string,
+  blobPrefix: string,
+): string | null {
   for (const text of texts) {
     const marker = /<!--\s*servo-spec:\s*([^\r\n>]+?)\s*-->/i.exec(text);
     if (marker?.[1]) {
@@ -591,7 +612,7 @@ function findSpecPathInTexts(texts: readonly string[], specsDir: string): string
   }
   const normalizedSpecsDir = posix.normalize(specsDir.replaceAll("\\", "/")).replace(/\/+$/, "");
   const fallbackPattern = new RegExp(
-    `(?:^|[\\s\`'"(])(${escapeRegex(normalizedSpecsDir)}/[^\\s\`'")>]+)`,
+    `(?:^|[\\s\`'"(<])(?:${escapeRegex(blobPrefix)})?(${escapeRegex(normalizedSpecsDir)}/[^\\s\`'")>#?]+)`,
     "i",
   );
   for (const text of texts) {
@@ -610,8 +631,12 @@ function extractSharedSpecPath(
   bodyTexts: readonly string[],
   commentTexts: readonly string[],
   specsDir: string,
+  blobPrefix: string,
 ): string | null {
-  return findSpecPathInTexts(bodyTexts, specsDir) ?? findSpecPathInTexts(commentTexts, specsDir);
+  return (
+    findSpecPathInTexts(bodyTexts, specsDir, blobPrefix) ??
+    findSpecPathInTexts(commentTexts, specsDir, blobPrefix)
+  );
 }
 
 function deriveCardKey(
@@ -856,7 +881,12 @@ export function boardCheck(
           commentTexts.push(comment.body);
         }
       }
-      const rawSpecPath = extractSharedSpecPath(bodyTexts, commentTexts, cfg.paths.specsDir);
+      const rawSpecPath = extractSharedSpecPath(
+        bodyTexts,
+        commentTexts,
+        cfg.paths.specsDir,
+        `https://github.com/${slug.owner}/${slug.name}/blob/${cfg.defaultBranch}/`,
+      );
       requireCondition(
         rawSpecPath !== null,
         `Multi-card component #${parent.number} has no linked shared spec in its body or comments.`,

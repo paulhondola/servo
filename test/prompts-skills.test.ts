@@ -129,6 +129,27 @@ describe("prompts/ canonical provider-neutral library", () => {
     }
   });
 
+  test("prompts scope work to the pinned card only when the spec's items carry card keys", () => {
+    for (const relPath of [
+      "prompts/planner.md",
+      "prompts/plan-checker.md",
+      "prompts/review-protocol.md",
+      "prompts/reviewers/requirements.md",
+    ]) {
+      expect(readPrompt(relPath), relPath).toContain(
+        "pinned context names a card and the spec's acceptance items carry card keys",
+      );
+    }
+    for (const relPath of [
+      "prompts/planner.md",
+      "prompts/plan-checker.md",
+      "prompts/review-protocol.md",
+    ]) {
+      expect(readPrompt(relPath), relPath).toContain("Otherwise the full list counts");
+    }
+    expect(readPrompt("prompts/planner.md")).toContain("YYYY-MM-DD-<slug>.md");
+  });
+
   test("prompts/plan-checker.md documents defect kinds, Human-Only criteria, and **Shared code:**", () => {
     const content = readPrompt("prompts/plan-checker.md");
     expect(content).toContain("contradicted");
@@ -273,6 +294,9 @@ describe("skills/ global Orca skills", () => {
     expect(phase).toContain("servo board sync");
     expect(phase).toContain("servo context");
     expect(phase).toContain("servo board link-spec");
+    expect(phase).toContain(
+      'servo workspace register <kind>/<card-key> --spec <spec-path> --card "<card-key>, #<number>"',
+    );
     expect(phase).toMatch(/servo.*bot/i);
     expect(phase).toContain("/servo-deliver");
 
@@ -282,6 +306,7 @@ describe("skills/ global Orca skills", () => {
 
     expect(deliver).toContain("servo dispatch record");
     expect(deliver).toContain("servo-retro");
+    expect(deliver).toContain("only this card's items");
     expect(deliver).toContain("servo issue create");
     expect(deliver).toContain("servo item bind");
     expect(deliver).toContain("--item");
@@ -312,6 +337,15 @@ describe("skills/ global Orca skills", () => {
 });
 
 describe("bot/SOUL.md and setup botSoulPath", () => {
+  test("README links the Bot's playbook to the tracked file, and the playbook forbids editing it", () => {
+    const readme = readFileSync(join(REPO_ROOT, "README.md"), "utf8");
+    expect(readme).toContain("ln -sf");
+    expect(readme).not.toContain("copy/sync");
+    expect(readFileSync(join(REPO_ROOT, "bot", "SOUL.md"), "utf8")).toContain(
+      "never edit this file",
+    );
+  });
+
   test("bot/SOUL.md exists, contains zero target-repo hardcoding, and specifies Orca Bot Item, Needs you, watch-pr, github.workflow_finished, servo ci --once, and servo-deliver delegation", () => {
     const soulPath = join(REPO_ROOT, "bot", "SOUL.md");
     expect(existsSync(soulPath), "missing bot/SOUL.md").toBe(true);
