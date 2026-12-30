@@ -2,9 +2,11 @@ import { existsSync } from "node:fs";
 
 import { requireCondition } from "../adapters/git.ts";
 import { withClaim } from "./claim.ts";
-import type { ServoConfig } from "./config.ts";
+import { loadConfig, type ServoConfig } from "./config.ts";
 import { resourcesDbPath, withReadableResourcesDb, withWritableResourcesDb } from "./resources.ts";
 import { load, remember } from "./run.ts";
+import { recordFailoverEvent } from "./telemetry.ts";
+import { phaseWorkspace } from "./workspace.ts";
 
 const PROVIDER_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const ISO_WITH_TZ_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -182,6 +184,41 @@ export function setFailover(
     } catch {
       // Best-effort audit logging must never block global cooldown writes.
     }
+  }
+
+  try {
+    let repo: string | null = null;
+    let phase: string | null = null;
+    let toProvider: string | null = null;
+    if (options.root) {
+      try {
+        const config = loadConfig(options.root);
+        repo = config.name;
+        const defaultProvider = parseAgentSpec(config.agents.default).agent;
+        const failoverProvider = parseAgentSpec(config.agents.failover).agent;
+        const candidate =
+          normalizedProvider === failoverProvider ? defaultProvider : failoverProvider;
+        toProvider = candidate !== normalizedProvider ? candidate : null;
+      } catch {
+        // Leave repo/toProvider unset if checkout config cannot be loaded.
+      }
+      try {
+        phase = phaseWorkspace(options.root)?.phase ?? null;
+      } catch {
+        // Leave phase unset when checkout is not a phase workspace.
+      }
+    }
+    recordFailoverEvent({
+      occurredAt: setAt,
+      repo,
+      phase,
+      fromProvider: normalizedProvider,
+      toProvider,
+      until: untilIso,
+      reason,
+    });
+  } catch {
+    // Best-effort telemetry logging must never block global cooldown writes.
   }
 
   return cooldown;
