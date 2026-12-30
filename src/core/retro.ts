@@ -18,6 +18,7 @@ import { branch, gh, git, head, requireCondition } from "../adapters/git.ts";
 import {
   getOrcaSearchStatus,
   listOrcaWorkers,
+  readLocalSessionTranscript,
   readOrcaWorkerTranscript,
   searchOrcaSessions,
   type OrcaRunner,
@@ -1036,6 +1037,7 @@ function determineSkillVerdict(input: {
   required: boolean;
   claimedStatus: string | null;
   transcriptAvailable: boolean;
+  truncated?: boolean;
   evidenceFound: boolean;
 }): SkillAuditVerdict {
   if (!input.transcriptAvailable) {
@@ -1046,6 +1048,9 @@ function determineSkillVerdict(input: {
   }
   if (input.evidenceFound) {
     return "verified";
+  }
+  if (input.truncated) {
+    return "transcript_unavailable";
   }
   if (input.claimedStatus === "applied") {
     return "unverified_claim";
@@ -1166,14 +1171,48 @@ export function auditRetro(
         ...(options?.maxPages !== undefined ? { maxPages: options.maxPages } : {}),
         runner: options?.orcaRunner,
       });
-      if (transcript.warning) {
-        warnings.push(transcript.warning);
-      }
       if (transcript.available) {
         transcriptAvailable = true;
         truncated = transcript.truncated;
-        verifiableTexts = extractVerifiableTranscriptText(transcript.entries);
+        let entries = transcript.entries;
+
+        // When Orca's worker-read tail cap clipped the opening turns, try resolving the
+        // full local session JSONL via `orca search <dispatchId>` before flagging missing reads.
+        if (truncated) {
+          const searchResult = searchOrcaSessions(dispatchId, {
+            path: claimsRoot,
+            limit: 5,
+            sort: "newest",
+            runner: options?.orcaRunner,
+          });
+          let resolvedFull = false;
+          for (const hit of searchResult.hits) {
+            if (hit.sourcePath === null) {
+              continue;
+            }
+            const local = readLocalSessionTranscript(hit.sourcePath, dispatchId);
+            if (local.available) {
+              entries = local.entries;
+              truncated = false;
+              resolvedFull = true;
+              break;
+            }
+          }
+          if (!resolvedFull) {
+            if (transcript.warning) {
+              warnings.push(transcript.warning);
+            }
+            reason = transcript.warning ?? "transcript head truncated";
+          }
+        } else if (transcript.warning) {
+          warnings.push(transcript.warning);
+        }
+
+        verifiableTexts = extractVerifiableTranscriptText(entries);
       } else {
+        if (transcript.warning) {
+          warnings.push(transcript.warning);
+        }
         reason = transcript.reason ?? transcript.warning ?? "transcript unavailable";
       }
     }
@@ -1192,6 +1231,7 @@ export function auditRetro(
         required: skill.required,
         claimedStatus,
         transcriptAvailable,
+        truncated,
         evidenceFound,
       });
 

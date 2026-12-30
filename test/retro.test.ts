@@ -1450,6 +1450,177 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
     expect(result.summary.verified).toBe(0);
     expect(result.summary.unverifiedClaim).toBe(1);
   });
+
+  test("resolves full local transcript via orca search when worker-read is head-truncated, and falls back to transcript_unavailable if no local transcript exists", () => {
+    const { wt, pr, run } = setupMergedWorktreeRun({
+      phase: "audit-head-truncated",
+      prNumber: 407,
+      done: true,
+    });
+    installFakeGh({ "407": pr });
+
+    const specsDir = join(stateDirectory(wt), "specs");
+    mkdirSync(specsDir, { recursive: true, mode: 0o700 });
+    const specFallbackOk = join(specsDir, "review-usability-1.md");
+    const specNoFallback = join(specsDir, "review-simplicity-2.md");
+    writeFileSync(specFallbackOk, "# Spec\n", "utf8");
+    writeFileSync(specNoFallback, "# Spec\n", "utf8");
+
+    const localTranscript = join(stateDirectory(wt), "usability-transcript_full.jsonl");
+    writeFileSync(
+      localTranscript,
+      [
+        JSON.stringify({
+          step_index: 0,
+          source: "USER_EXPLICIT",
+          type: "USER_INPUT",
+          content: "Dispatch d-trunc-ok: Mandatory Step 1: /skills/break-ui/SKILL.md",
+        }),
+        JSON.stringify({
+          step_index: 1,
+          source: "MODEL",
+          type: "PLANNER_RESPONSE",
+          tool_calls: [{ name: "read_file", args: { Path: "/skills/break-ui/SKILL.md" } }],
+        }),
+      ].join("\n"),
+      "utf8",
+    );
+
+    save(wt, {
+      ...run,
+      dispatches: [
+        {
+          dispatchId: "d-trunc-ok",
+          step: "review",
+          role: "usability",
+          specFile: specFallbackOk,
+          agent: "antigravity",
+          recordedAt: "2026-12-30T10:01:00.000Z",
+        },
+        {
+          dispatchId: "d-trunc-miss",
+          step: "review",
+          role: "simplicity",
+          specFile: specNoFallback,
+          agent: "antigravity",
+          recordedAt: "2026-12-30T10:02:00.000Z",
+        },
+      ],
+    });
+
+    writeHistoryLines(wt, "audit-head-truncated.jsonl", [
+      {
+        at: "2026-12-30T10:00:00.000Z",
+        command: ["prepare", "review"],
+        head: run.head,
+        outcome: {
+          step: "review",
+          dispatches: [
+            {
+              role: "usability",
+              agent: "antigravity",
+              specFile: specFallbackOk,
+              requiredSkills: [{ name: "break-ui", path: "/skills/break-ui/SKILL.md" }],
+              recommendedSkills: [],
+            },
+            {
+              role: "simplicity",
+              agent: "antigravity",
+              specFile: specNoFallback,
+              requiredSkills: [
+                { name: "ponytail-review", path: "/skills/ponytail-review/SKILL.md" },
+              ],
+              recommendedSkills: [],
+            },
+          ],
+        },
+      },
+      {
+        at: "2026-12-30T10:05:00.000Z",
+        command: ["review"],
+        head: run.head,
+        outcome: {
+          head: run.head,
+          coverage: [
+            {
+              role: "usability",
+              head: run.head,
+              status: "ok",
+              evidence: "checked",
+              skills_applied: [
+                { name: "break-ui", status: "applied", evidence: "Checked worst cases." },
+              ],
+            },
+            {
+              role: "simplicity",
+              head: run.head,
+              status: "ok",
+              evidence: "checked",
+              skills_applied: [
+                { name: "ponytail-review", status: "applied", evidence: "Checked simplicity." },
+              ],
+            },
+          ],
+          findings: [],
+        },
+      },
+    ]);
+
+    const makeTailCursor = (dispatchId: string, total: number): string =>
+      `owr1_${Buffer.from(JSON.stringify({ v: 1, d: dispatchId, s: "transcript", i: "id", p: total })).toString("base64url")}`;
+
+    const orcaRunner: OrcaRunner = (args) => {
+      if (args[0] === "orchestration" && args[1] === "worker-read") {
+        const dispatchId = args[args.indexOf("--dispatch") + 1] ?? "";
+        const hasCursor = args.includes("--cursor");
+        return orcaOk({
+          transcript: {
+            messages: hasCursor
+              ? []
+              : [
+                  {
+                    role: "assistant",
+                    blocks: [{ type: "text", text: "later turn without skill read" }],
+                  },
+                ],
+            nextCursor: makeTailCursor(dispatchId, 80),
+            limited: !hasCursor,
+            returnedMessageCount: hasCursor ? 0 : 1,
+          },
+        });
+      }
+      if (args[0] === "search" && args[1] === "d-trunc-ok") {
+        return orcaOk({
+          hits: [
+            {
+              agent: "antigravity",
+              sessionId: "sess-ok",
+              title: "Review: usability",
+              source: { filePath: localTranscript },
+            },
+          ],
+        });
+      }
+      if (args[0] === "search" && args[1] === "d-trunc-miss") {
+        return orcaOk({ hits: [] });
+      }
+      return orcaFail("unexpected");
+    };
+
+    const result = auditRetro(wt, undefined, { orcaRunner });
+    expect(result.dispatches[0]?.truncated).toBe(false);
+    expect(result.dispatches[0]?.skills[0]?.verdict).toBe("verified");
+    expect(result.dispatches[1]?.truncated).toBe(true);
+    expect(result.dispatches[1]?.skills[0]?.verdict).toBe("transcript_unavailable");
+    expect(result.summary).toEqual({
+      dispatchesAudited: 2,
+      verified: 1,
+      unverifiedClaim: 0,
+      missedRequired: 0,
+      notApplicableClaimed: 0,
+      transcriptUnavailable: 1,
+    });
+  });
 });
 
 describe("archiveRetro", () => {

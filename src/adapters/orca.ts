@@ -1,10 +1,12 @@
-import { realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 
 const DEFAULT_TIMEOUT_MS = 5_000;
 const DEFAULT_QUERY_TIMEOUT_MS = 10_000;
 const DEFAULT_TRANSCRIPT_LIMIT = 1_000;
 const DEFAULT_TRANSCRIPT_MAX_PAGES = 10;
 const DEFAULT_SEARCH_LIMIT = 20;
+const MAX_LOCAL_TRANSCRIPT_BYTES = 32 * 1024 * 1024;
+const USER_PROMPT_ROLES = new Set(["user", "human", "system", "developer"]);
 const KNOWN_UNAVAILABLE_REASONS = ["transcript_required", "source_changed", "not_found"] as const;
 const TERMINAL_WORKER_STATES = new Set([
   "succeeded",
@@ -468,6 +470,183 @@ function extractTranscriptNextCursor(result: Record<string, unknown>): string | 
   );
 }
 
+function decodeOrcaCursorPosition(cursor: string | null): number | null {
+  if (cursor === null || !cursor.startsWith("owr1_")) {
+    return null;
+  }
+  try {
+    const decoded = JSON.parse(Buffer.from(cursor.slice(5), "base64url").toString("utf8"));
+    if (isRecord(decoded) && typeof decoded.p === "number" && Number.isInteger(decoded.p)) {
+      return decoded.p;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function detectTailWindowTruncation(
+  transcriptObj: Record<string, unknown>,
+  pageEntries: readonly OrcaTranscriptEntry[],
+  limit: number,
+  nextCursor: string | null,
+): string | null {
+  const returnedCount =
+    typeof transcriptObj.returnedMessageCount === "number" &&
+    Number.isFinite(transcriptObj.returnedMessageCount)
+      ? transcriptObj.returnedMessageCount
+      : pageEntries.length;
+
+  const cursorTotal = decodeOrcaCursorPosition(nextCursor);
+  if (cursorTotal !== null && returnedCount > 0 && cursorTotal > returnedCount) {
+    return `Orca transcript returned only the last ${returnedCount} of ${cursorTotal} messages; earlier messages were truncated.`;
+  }
+
+  if (returnedCount >= limit) {
+    return `Orca transcript hit limit=${limit}; earlier messages may have been truncated.`;
+  }
+
+  const firstRole = pageEntries[0]?.role?.trim().toLowerCase() ?? null;
+  if (
+    transcriptObj.limited === true &&
+    pageEntries.length > 0 &&
+    firstRole !== null &&
+    !USER_PROMPT_ROLES.has(firstRole)
+  ) {
+    return `Orca transcript tail window omitted the opening prompt (${returnedCount} messages returned); earlier messages were truncated.`;
+  }
+
+  return null;
+}
+
+function normalizeLocalJsonlRole(obj: Record<string, unknown>): string | null {
+  const type = nonEmptyString(obj.type);
+  const source = nonEmptyString(obj.source);
+  if (type === "USER_INPUT" || source === "USER_EXPLICIT") {
+    return "user";
+  }
+  if (type === "PLANNER_RESPONSE" || source === "MODEL" || Array.isArray(obj.tool_calls)) {
+    return "assistant";
+  }
+  if (type === "user" || type === "queue-operation") {
+    return "user";
+  }
+  if (type === "assistant") {
+    return "assistant";
+  }
+  if (isRecord(obj.message)) {
+    const msgRole = nonEmptyString(obj.message.role);
+    if (msgRole !== null) {
+      return msgRole;
+    }
+  }
+  return nonEmptyString(obj.role);
+}
+
+function extractLocalJsonlText(obj: Record<string, unknown>, raw: string): string {
+  const parts: string[] = [];
+  if (Array.isArray(obj.tool_calls) && obj.tool_calls.length > 0) {
+    parts.push(JSON.stringify(obj.tool_calls));
+  }
+  if (isRecord(obj.message)) {
+    const msgText = contentToText(obj.message.content ?? obj.message.blocks ?? obj.message.text);
+    if (msgText !== null && msgText.trim().length > 0) {
+      parts.push(msgText);
+    }
+  }
+  if (parts.length > 0) {
+    const body = contentToText(obj.content ?? obj.text);
+    if (body !== null && body.trim().length > 0) {
+      parts.push(body);
+    }
+    return parts.join("\n");
+  }
+  return extractTranscriptText(obj, raw);
+}
+
+/**
+ * Read a local session JSONL transcript file discovered via `orca search`, verifying symlink
+ * safety, size bounds, and ownership of `dispatchId`.
+ */
+export function readLocalSessionTranscript(
+  sourcePath: string,
+  dispatchId: string,
+): { available: boolean; entries: OrcaTranscriptEntry[]; warning?: string } {
+  const trimmedPath = sourcePath.trim();
+  const trimmedId = dispatchId.trim();
+  if (trimmedPath.length === 0 || trimmedId.length === 0) {
+    return {
+      available: false,
+      entries: [],
+      warning: "Invalid local transcript path or dispatchId.",
+    };
+  }
+
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(trimmedPath);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { available: false, entries: [], warning: `Local transcript unreadable: ${message}` };
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    return {
+      available: false,
+      entries: [],
+      warning: `Refusing non-regular or symlinked local transcript "${trimmedPath}".`,
+    };
+  }
+  if (stat.size > MAX_LOCAL_TRANSCRIPT_BYTES) {
+    return {
+      available: false,
+      entries: [],
+      warning: `Local transcript "${trimmedPath}" exceeds ${MAX_LOCAL_TRANSCRIPT_BYTES} byte safety cap.`,
+    };
+  }
+
+  let rawText: string;
+  try {
+    rawText = readFileSync(trimmedPath, "utf8");
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { available: false, entries: [], warning: `Local transcript read failed: ${message}` };
+  }
+
+  if (!rawText.includes(trimmedId)) {
+    return {
+      available: false,
+      entries: [],
+      warning: `Local transcript "${trimmedPath}" did not match dispatchId "${trimmedId}".`,
+    };
+  }
+
+  const entries: OrcaTranscriptEntry[] = [];
+  for (const rawLine of rawText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.length === 0) {
+      continue;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isRecord(parsed)) {
+      continue;
+    }
+    entries.push({
+      untrusted: true,
+      role: normalizeLocalJsonlRole(parsed),
+      kind: nonEmptyString(parsed.type) ?? nonEmptyString(parsed.kind),
+      text: extractLocalJsonlText(parsed, line),
+      raw: line,
+    });
+  }
+
+  return { available: entries.length > 0, entries };
+}
+
 /** Query a worker's read-only transcript pages (`orca orchestration worker-read`). */
 export function readOrcaWorkerTranscript(
   dispatchId: string,
@@ -501,7 +680,7 @@ export function readOrcaWorkerTranscript(
   const entries: OrcaTranscriptEntry[] = [];
   const seenCursors = new Set<string>();
   let cursor: string | null = null;
-  let tailWindowTruncated = false;
+  let tailTruncationWarning: string | null = null;
 
   for (let page = 0; page < maxPages; page += 1) {
     const args = [
@@ -534,31 +713,25 @@ export function readOrcaWorkerTranscript(
     const pageEntries = extractTranscriptEntries(envelope.result);
     entries.push(...pageEntries);
 
+    const nextCursor = extractTranscriptNextCursor(envelope.result);
     const transcriptObj = isRecord(envelope.result.transcript) ? envelope.result.transcript : null;
     if (page === 0 && transcriptObj !== null) {
-      const returnedCount =
-        typeof transcriptObj.returnedMessageCount === "number" &&
-        Number.isFinite(transcriptObj.returnedMessageCount)
-          ? transcriptObj.returnedMessageCount
-          : pageEntries.length;
-      if (returnedCount >= limit) {
-        tailWindowTruncated = true;
-      }
+      tailTruncationWarning = detectTailWindowTruncation(
+        transcriptObj,
+        pageEntries,
+        limit,
+        nextCursor,
+      );
     }
 
-    const nextCursor = extractTranscriptNextCursor(envelope.result);
     if (nextCursor === null || (page > 0 && pageEntries.length === 0)) {
       return {
         available: true,
         dispatchId: trimmedId,
         source,
         entries,
-        truncated: tailWindowTruncated,
-        ...(tailWindowTruncated
-          ? {
-              warning: `Orca transcript hit limit=${limit}; earlier messages may have been truncated.`,
-            }
-          : {}),
+        truncated: tailTruncationWarning !== null,
+        ...(tailTruncationWarning !== null ? { warning: tailTruncationWarning } : {}),
       };
     }
     if (seenCursors.has(nextCursor)) {
