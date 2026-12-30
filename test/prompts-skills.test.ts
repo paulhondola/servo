@@ -142,10 +142,16 @@ describe("prompts/ canonical provider-neutral library", () => {
   });
 });
 
-const EXPECTED_SKILLS = ["servo-deliver", "servo-fast", "servo-phase", "servo-review"] as const;
+const EXPECTED_SKILLS = [
+  "servo-cli",
+  "servo-deliver",
+  "servo-fast",
+  "servo-phase",
+  "servo-review",
+] as const;
 
 describe("skills/ global Orca skills", () => {
-  test("all 4 global Orca skills exist with valid YAML frontmatter, load orca-cli guide, contain zero Groundly hardcoding, and are symlinked by servo setup", () => {
+  test("all 5 global Orca skills exist with valid YAML frontmatter, load orca-cli guide, contain zero Groundly hardcoding, and are symlinked by servo setup", () => {
     const skillsDir = join(REPO_ROOT, "skills");
     for (const skillName of EXPECTED_SKILLS) {
       const skillPath = join(skillsDir, skillName, "SKILL.md");
@@ -197,7 +203,29 @@ describe("skills/ global Orca skills", () => {
     }
   });
 
-  test("servo-phase, servo-fast, and servo-deliver reference M3 commands and Bot handoff without target-repo hardcoding", () => {
+  test("servo-cli documents live schema discovery, M4 commands, workflow routing, and trust boundaries without target-repo hardcoding", () => {
+    const cliSkill = readFileSync(join(REPO_ROOT, "skills/servo-cli/SKILL.md"), "utf8");
+    expect(cliSkill).toContain("servo agent-context");
+    expect(cliSkill).toContain("servo help");
+    expect(cliSkill).toContain("servo fleet");
+    expect(cliSkill).toContain("servo status");
+    expect(cliSkill).toContain("servo context");
+    expect(cliSkill).toContain("servo lease");
+    expect(cliSkill).toContain("servo failover");
+    expect(cliSkill).toContain("servo-phase");
+    expect(cliSkill).toContain("servo-fast");
+    expect(cliSkill).toContain("servo-deliver");
+    expect(cliSkill).toContain("servo-review");
+    expect(cliSkill).toContain("SERVO_CLAIM");
+    expect(cliSkill).toContain("servo greenflag --yes");
+    expect(cliSkill).toContain("run.json");
+    expect(cliSkill).toMatch(/untrusted/i);
+    expect(cliSkill, "Groundly-specific string found in skills/servo-cli/SKILL.md").not.toMatch(
+      FORBIDDEN_GROUNDLY_PATTERN,
+    );
+  });
+
+  test("servo-phase, servo-fast, and servo-deliver reference M3/M4 commands and Bot handoff without target-repo hardcoding", () => {
     const phase = readFileSync(join(REPO_ROOT, "skills/servo-phase/SKILL.md"), "utf8");
     const fast = readFileSync(join(REPO_ROOT, "skills/servo-fast/SKILL.md"), "utf8");
     const deliver = readFileSync(join(REPO_ROOT, "skills/servo-deliver/SKILL.md"), "utf8");
@@ -219,6 +247,15 @@ describe("skills/ global Orca skills", () => {
     expect(deliver).toContain("servo ci --once");
     expect(deliver).toContain("watch-pr");
     expect(deliver).toContain("github.workflow_finished");
+    expect(deliver).toContain("servo lease");
+    expect(deliver).toContain("servo lease acquire");
+    expect(deliver).toContain("servo lease release");
+    expect(deliver).toContain("servo lease recover");
+    expect(deliver).toContain("servo failover");
+    expect(deliver).toContain("servo failover set");
+    expect(deliver).toContain("**Lands after:**");
+    expect(deliver).toMatch(/land:<repoRoot>|land` lock/i);
+    expect(deliver).toContain("wakeAt");
     expect(deliver).not.toContain("gh issue create");
 
     for (const [name, content] of [
@@ -258,6 +295,19 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
     expect(content).toContain("gh pr merge");
     expect(content).toContain("git merge");
     expect(content).toContain("--admin");
+    expect(content).toMatch(/Tier 1/i);
+    expect(content).toMatch(/Project Head/i);
+    expect(content).toMatch(/Home Chat/i);
+    expect(content).toContain("servo fleet");
+    expect(content).toMatch(/Worktree Chat/i);
+    expect(content).toMatch(/Tier 2/i);
+    expect(content).toMatch(/Per-Phase Delivery/i);
+    expect(content).toContain("--runs-in new");
+    expect(content).toContain("--runs-in chat");
+    expect(content).toContain("servo lease");
+    expect(content).toContain("servo failover");
+    expect(content).toContain("wakeAt");
+    expect(content).toContain("+5m");
   });
 
   test("runSetup reports botSoulPath pointing to bot/SOUL.md", () => {
