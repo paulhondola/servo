@@ -454,6 +454,7 @@ function formatCommonContext(
     `- **repoRoot:** \`${resolve(root)}\``,
     `- **branch:** \`${run.branch}\``,
     `- **mode:** \`${run.mode}\``,
+    ...(run.card ? [`- **Card:** ${run.card}`] : []),
     `- **step:** \`${step}\``,
     `- **scope:** \`${scope}\``,
     `- **base:** \`${run.base}\``,

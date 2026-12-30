@@ -129,6 +129,27 @@ describe("prompts/ canonical provider-neutral library", () => {
     }
   });
 
+  test("prompts scope work to the pinned card only when the spec's items carry card keys", () => {
+    for (const relPath of [
+      "prompts/planner.md",
+      "prompts/plan-checker.md",
+      "prompts/review-protocol.md",
+      "prompts/reviewers/requirements.md",
+    ]) {
+      expect(readPrompt(relPath), relPath).toContain(
+        "pinned context names a card and the spec's acceptance items carry card keys",
+      );
+    }
+    for (const relPath of [
+      "prompts/planner.md",
+      "prompts/plan-checker.md",
+      "prompts/review-protocol.md",
+    ]) {
+      expect(readPrompt(relPath), relPath).toContain("Otherwise the full list counts");
+    }
+    expect(readPrompt("prompts/planner.md")).toContain("YYYY-MM-DD-<slug>.md");
+  });
+
   test("prompts/plan-checker.md documents defect kinds, Human-Only criteria, and **Shared code:**", () => {
     const content = readPrompt("prompts/plan-checker.md");
     expect(content).toContain("contradicted");

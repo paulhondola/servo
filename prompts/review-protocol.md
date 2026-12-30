@@ -51,7 +51,7 @@ When the spec has no split, treat the entire acceptance list as `Must`.
 
 ## Multi-Card Specs (`**Card:**`)
 
-When the plan header includes `**Card:**` and spec acceptance items are prefixed with card keys:
+When the pinned context names a card and the spec's acceptance items carry card keys:
 
 - Count only items keyed to this card across `Must`, `Later`, and `Human-Only`. Items belonging to other cards are not missing (report only if merging without them breaks a configured invariant without a stated fallback).
 - Check any fallback behavior the spec promises until other cards land.
@@ -59,7 +59,7 @@ When the plan header includes `**Card:**` and spec acceptance items are prefixed
 - An item with no card key or multiple card keys is a `spec gap` requiring human decision.
 - An item moved to another card still counts here unless explicitly recorded in the plan header or run notes.
 
-Without a `**Card:**` line or keyed acceptance items, the full list counts.
+Otherwise the full list counts.
 
 ## Structured Reply
 
