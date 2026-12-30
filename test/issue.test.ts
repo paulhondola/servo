@@ -676,6 +676,7 @@ describe("runCardNumber & runTakesOver", () => {
     });
     const run = start(root, planPath);
     expect(runCardNumber(root, run)).toBeNull();
+    expect(runCardNumber(root, { ...run, card: "board-sync, #42" })).toBe(42);
     expect(runTakesOver(root, run)).toEqual([]);
   });
 });

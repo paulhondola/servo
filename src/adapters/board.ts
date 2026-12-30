@@ -291,11 +291,23 @@ export function parseCardNumber(input: string): number {
 /** Extract a normalized lowercase kebab-case card key from `"**Card:** <key>, #42"`, or `null`. */
 export function parseCardKey(input: string): string | null {
   const stripped = input.trim().replace(/^\*\*Card:\*\*\s*/i, "");
-  const match = /^([A-Za-z0-9][A-Za-z0-9 _.-]*?)\s*,\s*#\d+\b/.exec(stripped);
+  const match = /^`?([A-Za-z0-9][A-Za-z0-9 _.-]*?)`?\s*,\s*\[?#\d+\b/.exec(stripped);
   if (!match?.[1]) {
     return null;
   }
   return normalizeCardKey(match[1]);
+}
+
+/** Whether two card texts name the same card, however each is written. */
+export function sameCard(a: string, b: string): boolean {
+  const numberA = /#(\d+)\b/.exec(a)?.[1];
+  const numberB = /#(\d+)\b/.exec(b)?.[1];
+  if (numberA === undefined || numberB === undefined) {
+    return a.trim() === b.trim();
+  }
+  const keyA = parseCardKey(a);
+  const keyB = parseCardKey(b);
+  return numberA === numberB && (keyA === null || keyB === null || keyA === keyB);
 }
 
 function resolveCardNumber(cardInput: string | number): number {

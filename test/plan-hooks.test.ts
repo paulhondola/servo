@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { runHooks, type HookContext } from "../src/adapters/hooks.ts";
-import { extractTaskSection, parsePlan, parseSpec } from "../src/core/plan.ts";
+import { cardKeys, extractTaskSection, parsePlan, parseSpec } from "../src/core/plan.ts";
 
 const tempDirs: string[] = [];
 const bunExe = JSON.stringify(process.execPath);
@@ -22,6 +22,29 @@ afterEach(() => {
       rmSync(dir, { recursive: true, force: true });
     }
   }
+});
+
+describe("cardKeys", () => {
+  test("cardKeys reads numbered card lines of acceptance sections only", () => {
+    const spec = [
+      "# Shared",
+      "## Design",
+      "1. `score-sum`: a design note.",
+      "## Acceptance: Must",
+      "1. `card-a`: one.",
+      "2. `Card-B`: two.",
+      "3. `len(t) >= 100`: not a card.",
+      "```",
+      "4. `card-x`: an example.",
+      "```",
+      "## Acceptance: Later",
+      "5. `card-a`: more.",
+      "## Acceptance",
+      "### Human-only",
+      "6. `card-c`: a look.",
+    ].join("\n");
+    expect(cardKeys(spec)).toEqual(["card-a", "card-b", "card-c"]);
+  });
 });
 
 describe("parsePlan", () => {

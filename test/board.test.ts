@@ -21,6 +21,7 @@ import {
   parseCardNumber,
   resolveParentComponentNumber,
   resolveRepoSlug,
+  sameCard,
 } from "../src/adapters/board.ts";
 import { git, head } from "../src/adapters/git.ts";
 
@@ -509,6 +510,16 @@ describe("card header parsers", () => {
     expect(parseCardKey("**Card:** #42")).toBeNull();
     expect(parseCardKey("#42")).toBeNull();
     expect(parseCardKey("42")).toBeNull();
+  });
+
+  test("a card is the same whether written plainly, as a Markdown link or by its number", () => {
+    const linked = "`agent-choice`, [#115](https://github.com/octocat/demo/issues/115)";
+    expect(parseCardKey(linked)).toBe("agent-choice");
+    expect(sameCard(linked, "agent-choice, #115")).toBe(true);
+    expect(sameCard("#115", "agent-choice, #115")).toBe(true);
+    expect(sameCard("agent-choice, #115", "usage-limit, #115")).toBe(false);
+    expect(sameCard("agent-choice, #115", "agent-choice, #116")).toBe(false);
+    expect(sameCard("agent-choice", "usage-limit, #118")).toBe(false);
   });
 });
 
