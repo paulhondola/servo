@@ -7,8 +7,9 @@ import {
   realpathSync,
   renameSync,
   writeFileSync,
+  type Stats,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join, posix } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 
 import {
   branch,
@@ -79,6 +80,26 @@ export interface Landing {
   resolving?: { target: string; conflicts: string[] };
 }
 
+export interface RecordedDispatch {
+  dispatchId: string;
+  step: string;
+  role: string;
+  agent?: string;
+  model?: string;
+  specFile?: string;
+  recordedAt: string;
+}
+
+export interface HistoryEvent {
+  at: string;
+  head: string;
+  command: string[];
+  refused?: string;
+  outcome?: unknown;
+  ci?: unknown;
+  review?: unknown;
+}
+
 export interface Run {
   mode: DeliveryMode;
   spec?: string;
@@ -104,6 +125,8 @@ export interface Run {
   landing?: Landing;
   update?: { target: string; conflicts: string[] };
   resolved?: string[];
+  dispatches?: RecordedDispatch[];
+  historyFile?: string;
 }
 
 export type Next =
@@ -461,6 +484,313 @@ export function bindItem(root: string, itemId: string): Run {
   return save(root, { ...run, itemId: trimmed });
 }
 
+const DISPATCH_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+const MAX_DISPATCH_ID_LENGTH = 128;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function safeLstat(filePath: string): Stats | null {
+  try {
+    return lstatSync(filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+}
+
+function isSafeHistoryFileName(name: string): boolean {
+  return (
+    name.length > 6 &&
+    name.endsWith(".jsonl") &&
+    basename(name) === name &&
+    !name.includes("/") &&
+    !name.includes("\\") &&
+    !name.includes("..") &&
+    !hasControlChar(name)
+  );
+}
+
+function historyFileName(root: string, spec?: string, plan?: string): string {
+  const artifact = spec ?? plan;
+  const slug = artifact ? basename(artifact, ".md") : (phaseWorkspace(root)?.phase ?? "run");
+  return `${slug}.jsonl`;
+}
+
+function legacyHistoryFileName(root: string, run: Run): string {
+  const slug = run.plan
+    ? basename(run.plan, ".md")
+    : run.spec
+      ? basename(run.spec, ".md")
+      : (phaseWorkspace(root)?.phase ?? "run");
+  return `${slug}.jsonl`;
+}
+
+function validateOptionalDispatchField(
+  label: string,
+  value: string | undefined,
+): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  requireCondition(
+    trimmed.length > 0 && !hasControlChar(trimmed),
+    `Invalid ${label}: must be non-empty without control characters.`,
+  );
+  return trimmed;
+}
+
+function validateDispatchSpecFile(root: string, rawSpecFile: string): string {
+  requireCondition(
+    typeof rawSpecFile === "string" &&
+      rawSpecFile.length > 0 &&
+      !hasControlChar(rawSpecFile) &&
+      rawSpecFile.trim() === rawSpecFile,
+    `Invalid spec-file: ${rawSpecFile}.`,
+  );
+  const stateDir = stateDirectory(root);
+  const specsDir = join(stateDir, "specs");
+  const specsStat = safeLstat(specsDir);
+  requireCondition(
+    specsStat !== null && !specsStat.isSymbolicLink() && specsStat.isDirectory(),
+    `Invalid spec-file: specs directory ${specsDir} does not exist or is a symlink.`,
+  );
+  const realSpecsDir = realpathSync(specsDir);
+  const candidate = resolve(root, rawSpecFile);
+  const candidateStat = safeLstat(candidate);
+  requireCondition(candidateStat !== null, `Invalid spec-file: ${rawSpecFile} does not exist.`);
+  requireCondition(
+    !candidateStat.isSymbolicLink(),
+    `Invalid spec-file: ${rawSpecFile} must not be a symlink.`,
+  );
+  requireCondition(
+    candidateStat.isFile(),
+    `Invalid spec-file: ${rawSpecFile} must be a regular file.`,
+  );
+  const realCandidate = realpathSync(candidate);
+  const rel = relative(realSpecsDir, realCandidate);
+  requireCondition(
+    rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel),
+    `Invalid spec-file: ${rawSpecFile} must be inside ${specsDir}.`,
+  );
+  let cursor = dirname(candidate);
+  let reachedSpecsDir = false;
+  while (cursor !== dirname(cursor)) {
+    const stat = safeLstat(cursor);
+    requireCondition(
+      stat !== null && !stat.isSymbolicLink(),
+      `Invalid spec-file: ${cursor} must not be a symlink.`,
+    );
+    if (cursor === specsDir || cursor === realSpecsDir || realpathSync(cursor) === realSpecsDir) {
+      reachedSpecsDir = true;
+      break;
+    }
+    cursor = dirname(cursor);
+  }
+  requireCondition(
+    reachedSpecsDir,
+    `Invalid spec-file: ${rawSpecFile} must be inside ${specsDir}.`,
+  );
+  return realCandidate;
+}
+
+/** Record or idempotently upsert a worker dispatch on the active run and append a history event. */
+export function recordDispatch(
+  root: string,
+  input: {
+    dispatchId: string;
+    step: string;
+    role: string;
+    agent?: string;
+    model?: string;
+    specFile?: string;
+    now?: Date;
+  },
+): RecordedDispatch {
+  const run = loadActive(root);
+  requireCondition(
+    typeof input.dispatchId === "string" &&
+      input.dispatchId.length >= 1 &&
+      input.dispatchId.length <= MAX_DISPATCH_ID_LENGTH &&
+      !/\s/.test(input.dispatchId) &&
+      !hasControlChar(input.dispatchId),
+    "Invalid dispatchId: must be 1-128 non-whitespace characters without control characters.",
+  );
+  requireCondition(
+    typeof input.step === "string" && DISPATCH_TOKEN_RE.test(input.step),
+    "Invalid step: must be a safe non-empty token.",
+  );
+  requireCondition(
+    typeof input.role === "string" && DISPATCH_TOKEN_RE.test(input.role),
+    "Invalid role: must be a safe non-empty token.",
+  );
+  const agent = validateOptionalDispatchField("agent", input.agent);
+  const model = validateOptionalDispatchField("model", input.model);
+  const specFile =
+    input.specFile !== undefined ? validateDispatchSpecFile(root, input.specFile) : undefined;
+  const recorded: RecordedDispatch = {
+    dispatchId: input.dispatchId,
+    step: input.step,
+    role: input.role,
+    ...(agent !== undefined ? { agent } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(specFile !== undefined ? { specFile } : {}),
+    recordedAt: (input.now ?? new Date()).toISOString(),
+  };
+  const existing = run.dispatches ?? [];
+  const nextDispatches = existing.some((entry) => entry.dispatchId === input.dispatchId)
+    ? existing.map((entry) => (entry.dispatchId === input.dispatchId ? recorded : entry))
+    : [...existing, recorded];
+  save(root, { ...run, dispatches: nextDispatches });
+  remember(root, ["dispatch", "record", input.dispatchId], { outcome: recorded });
+  return recorded;
+}
+
+/** Return deduplicated existing regular `.jsonl` history files for `run` under `stateDirectory(root)`. */
+export function collectRunHistoryPaths(root: string, run: Run): string[] {
+  const stateDir = stateDirectory(root);
+  const stateStat = safeLstat(stateDir);
+  if (stateStat === null || stateStat.isSymbolicLink() || !stateStat.isDirectory()) {
+    return [];
+  }
+  const realStateDir = realpathSync(stateDir);
+  const phase = phaseWorkspace(root)?.phase;
+  const rawCandidates: (string | undefined)[] = [
+    run.historyFile,
+    run.spec ? `${basename(run.spec, ".md")}.jsonl` : undefined,
+    run.plan ? `${basename(run.plan, ".md")}.jsonl` : undefined,
+    phase ? `${phase}.jsonl` : undefined,
+  ];
+  const candidates = rawCandidates.filter((name): name is string => name !== undefined);
+  if (candidates.length === 0) {
+    candidates.push("run.jsonl");
+  }
+  const seen = new Set<string>();
+  const paths: string[] = [];
+  for (const name of candidates) {
+    if (!name || !isSafeHistoryFileName(name)) {
+      continue;
+    }
+    const fullPath = join(stateDir, name);
+    const stat = safeLstat(fullPath);
+    if (stat === null || stat.isSymbolicLink() || !stat.isFile()) {
+      continue;
+    }
+    const realPath = realpathSync(fullPath);
+    const rel = relative(realStateDir, realPath);
+    if (rel.length === 0 || rel.startsWith("..") || isAbsolute(rel) || seen.has(realPath)) {
+      continue;
+    }
+    seen.add(realPath);
+    paths.push(fullPath);
+  }
+  return paths;
+}
+
+/** Merge JSONL run history logs chronologically with stable tie-breaking and malformed-line warnings. */
+export function readMergedRunHistory(paths: readonly string[]): {
+  entries: HistoryEvent[];
+  rawJsonl: string;
+  warnings: string[];
+} {
+  const warnings: string[] = [];
+  const items: {
+    entry: HistoryEvent;
+    line: string;
+    timeMs: number;
+    fileIndex: number;
+    lineIndex: number;
+  }[] = [];
+
+  for (let fileIndex = 0; fileIndex < paths.length; fileIndex += 1) {
+    const filePath = paths[fileIndex]!;
+    let stat: Stats | null;
+    try {
+      stat = safeLstat(filePath);
+    } catch {
+      warnings.push(`Could not inspect history log ${filePath}.`);
+      continue;
+    }
+    if (stat === null) {
+      warnings.push(`History log ${filePath} does not exist.`);
+      continue;
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      warnings.push(`Skipped non-regular history log ${filePath}.`);
+      continue;
+    }
+    let content: string;
+    try {
+      content = readFileSync(filePath, "utf8");
+    } catch {
+      warnings.push(`Could not read history log ${filePath}.`);
+      continue;
+    }
+    const lines = content.split(/\r?\n/);
+    for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+      const line = lines[lineIndex]!.trim();
+      if (line.length === 0) {
+        continue;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        warnings.push(`Malformed JSONL line in ${filePath}:${lineIndex + 1}.`);
+        continue;
+      }
+      if (
+        typeof parsed !== "object" ||
+        parsed === null ||
+        Array.isArray(parsed) ||
+        typeof (parsed as Record<string, unknown>).at !== "string" ||
+        typeof (parsed as Record<string, unknown>).head !== "string" ||
+        !Array.isArray((parsed as Record<string, unknown>).command)
+      ) {
+        warnings.push(`Invalid history event in ${filePath}:${lineIndex + 1}.`);
+        continue;
+      }
+      const entry = parsed as HistoryEvent;
+      const timeMs = Date.parse(entry.at);
+      if (Number.isNaN(timeMs)) {
+        warnings.push(`Invalid timestamp in ${filePath}:${lineIndex + 1}.`);
+      }
+      items.push({ entry, line, timeMs, fileIndex, lineIndex });
+    }
+  }
+
+  items.sort((a, b) => {
+    const aValid = Number.isFinite(a.timeMs);
+    const bValid = Number.isFinite(b.timeMs);
+    if (aValid && bValid && a.timeMs !== b.timeMs) {
+      return a.timeMs - b.timeMs;
+    }
+    if (aValid !== bValid) {
+      return aValid ? -1 : 1;
+    }
+    if (a.fileIndex !== b.fileIndex) {
+      return a.fileIndex - b.fileIndex;
+    }
+    return a.lineIndex - b.lineIndex;
+  });
+
+  return {
+    entries: items.map((item) => item.entry),
+    rawJsonl: items.length > 0 ? `${items.map((item) => item.line).join("\n")}\n` : "",
+    warnings,
+  };
+}
+
 /** Append a structured command entry to `<gitDir>/servo-delivery/<slug>.jsonl`. */
 export function remember(
   root: string,
@@ -487,12 +817,10 @@ export function remember(
     ...(refused !== undefined ? { refused } : {}),
     ...result,
   };
-  const slug = run.plan
-    ? basename(run.plan, ".md")
-    : run.spec
-      ? basename(run.spec, ".md")
-      : (phaseWorkspace(root)?.phase ?? "run");
-  const logPath = join(dirname(recordPath(root)), `${slug}.jsonl`);
+  const fileName =
+    run.historyFile !== undefined ? run.historyFile : legacyHistoryFileName(root, run);
+  requireCondition(isSafeHistoryFileName(fileName), `Invalid history file name: ${fileName}.`);
+  const logPath = join(dirname(recordPath(root)), fileName);
   mkdirSync(dirname(logPath), { recursive: true });
   appendFileSync(logPath, `${JSON.stringify(entry)}\n`);
 }
@@ -1020,6 +1348,7 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
       autoMerge: approval.autoMerge,
       head: head(root),
       review,
+      historyFile: current.historyFile ?? historyFileName(root, current.spec, nextPlan),
       ...(landing ? { landing } : {}),
       ...(settled.length > 0 ? { resolved: [...(current.resolved ?? []), ...settled] } : {}),
     });
@@ -1097,6 +1426,7 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
       ci: null,
       review: null,
       done: false,
+      historyFile: historyFileName(root, effectivePath),
     });
   }
 
@@ -1117,6 +1447,7 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
     ci: null,
     review: null,
     done: false,
+    historyFile: historyFileName(root, undefined, effectivePath),
   });
 }
 
