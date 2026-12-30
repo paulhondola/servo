@@ -331,20 +331,29 @@ function parseLeaseListArgs(args: string[]): { all: boolean } {
   return { all };
 }
 
-function parseLeaseRecoverArgs(args: string[]): { target: string; force: boolean } {
-  const usage = "Usage: servo lease recover [<resource|all>] [--force].";
+function parseLeaseRecoverArgs(args: string[]): {
+  target: string;
+  force: boolean;
+  expiredOnly: boolean;
+} {
+  const usage = "Usage: servo lease recover [<resource|all>] [--expired-only] [--force].";
   let target: string | undefined;
   let force = false;
+  let expiredOnly = false;
   for (const arg of args) {
     if (arg === "--force") {
       force = true;
+      continue;
+    }
+    if (arg === "--expired-only") {
+      expiredOnly = true;
       continue;
     }
     requireCondition(!arg.startsWith("--"), `Unknown option for lease recover: ${arg}. ${usage}`);
     requireCondition(target === undefined, usage);
     target = arg;
   }
-  return { target: target ?? "all", force };
+  return { target: target ?? "all", force, expiredOnly };
 }
 
 function parseFailoverSetArgs(args: string[]): {
@@ -1011,7 +1020,8 @@ async function main(): Promise<void> {
       const maybeRoot = tryGitRoot(process.cwd());
       let config: ServoConfig | undefined;
       if (maybeRoot !== null) {
-        config = loadBaseConfig(maybeRoot, load(maybeRoot)?.base);
+        const currentRun = load(maybeRoot);
+        config = loadBaseConfig(maybeRoot, currentRun?.base, currentRun?.allowedRuleFiles);
       }
       printJson(failoverStatus(config !== undefined ? { config } : undefined));
       return;
@@ -1050,13 +1060,13 @@ async function main(): Promise<void> {
       return;
     }
     if (sub === "recover") {
-      const { target, force } = parseLeaseRecoverArgs(args);
+      const { target, force, expiredOnly } = parseLeaseRecoverArgs(args);
       const maybeRoot = tryGitRoot(process.cwd());
-      printJson(recoverStaleLeases(maybeRoot, target, { force }));
+      printJson(recoverStaleLeases(maybeRoot, target, { force, expiredOnly }));
       return;
     }
     throw new Error(
-      "Usage: servo lease <acquire <resource> [--ttl <seconds>] [--no-probe]|release <resource|all>|list [--all]|recover [<resource|all>] [--force]>.",
+      "Usage: servo lease <acquire <resource> [--ttl <seconds>] [--no-probe]|release <resource|all>|list [--all]|recover [<resource|all>] [--expired-only] [--force]>.",
     );
   }
 

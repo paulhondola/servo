@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+
+import { git } from "../src/adapters/git.ts";
+import { recordApproval } from "../src/core/approvals.ts";
 
 import {
   CLI_COMMANDS,
@@ -10,6 +13,8 @@ import {
   type AgentContextPayload,
   type CliCommandSchema,
 } from "../src/core/cli-schema.ts";
+import { acquireLease, listLeases } from "../src/core/resources.ts";
+import { start } from "../src/core/run.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const BIN_PATH = join(REPO_ROOT, "bin", "servo.ts");
@@ -29,7 +34,12 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
-function runCli(cwd: string, args: string[], stateHome: string): CliResult {
+function runCli(
+  cwd: string,
+  args: string[],
+  stateHome: string,
+  extraEnv?: Record<string, string>,
+): CliResult {
   const result = Bun.spawnSync([process.execPath, BIN_PATH, ...args], {
     cwd,
     stdout: "pipe",
@@ -37,6 +47,7 @@ function runCli(cwd: string, args: string[], stateHome: string): CliResult {
     env: {
       ...process.env,
       SERVO_STATE_HOME: stateHome,
+      ...extraEnv,
     },
   });
   return {
@@ -208,5 +219,134 @@ describe("declarative CLI schema", () => {
     expect(leaseListNoAll.status).toBe(1);
     expect(leaseListNoAll.stderr.trim().split("\n")).toHaveLength(1);
     expect(leaseListNoAll.stderr).toMatch(/--all/i);
+  });
+
+  test("servo lease recover --expired-only preserves live leases with 0 workers while reclaiming expired ones", () => {
+    const stateHome = process.env.SERVO_STATE_HOME!;
+    const repo = makeTempDir("servo-cli-recover-repo-");
+    git(repo, "init", "-b", "main");
+    git(repo, "config", "user.name", "Test User");
+    git(repo, "config", "user.email", "test@example.com");
+    writeFileSync(join(repo, "README.md"), "# test\n", "utf8");
+    git(repo, "add", "README.md");
+    git(repo, "commit", "-m", "init");
+
+    const now = new Date();
+    const expiredAt = new Date(now.getTime() - 120_000);
+    acquireLease(repo, "benchmark", { now: expiredAt, ttlSeconds: 60 });
+    acquireLease(repo, "ios-simulator", { now, ttlSeconds: 3600 });
+
+    const fakeOrcaPath = join(makeTempDir("servo-cli-fake-orca-"), "orca");
+    writeFileSync(
+      fakeOrcaPath,
+      '#!/bin/sh\nprintf \'{"ok":true,"result":{"workers":[]}}\\n\'\n',
+      "utf8",
+    );
+    chmodSync(fakeOrcaPath, 0o755);
+
+    const res = runCli(repo, ["lease", "recover", "all", "--expired-only"], stateHome, {
+      ORCA_CLI_COMMAND: fakeOrcaPath,
+    });
+    expect(res.status).toBe(0);
+    const parsed = JSON.parse(res.stdout) as { recovered: Array<{ key: string }> };
+    expect(parsed.recovered.map((r) => r.key)).toEqual(["benchmark"]);
+    expect(listLeases(repo, { all: true }).exclusive.map((l) => l.resourceKey)).toEqual([
+      "ios-simulator",
+    ]);
+  });
+
+  test("servo failover status honors allowedRuleFiles when .servo/config.toml is modified on the branch", () => {
+    const stateHome = process.env.SERVO_STATE_HOME!;
+    const remote = makeTempDir("servo-cli-failover-remote-");
+    const repo = makeTempDir("servo-cli-failover-repo-");
+    git(remote, "init", "--bare", "-b", "main");
+    git(repo, "init", "-b", "main");
+    git(repo, "config", "user.name", "Test User");
+    git(repo, "config", "user.email", "test@example.com");
+    git(repo, "remote", "add", "origin", remote);
+
+    mkdirSync(dirname(join(repo, ".servo", "config.toml")), { recursive: true });
+    writeFileSync(
+      join(repo, ".servo", "config.toml"),
+      [
+        "schema_version = 1",
+        "",
+        "[agents]",
+        'default = "claude:sonnet"',
+        'failover = "codex"',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    git(repo, "add", ".");
+    git(repo, "commit", "-m", "initial commit");
+    git(repo, "push", "-u", "origin", "main");
+
+    git(repo, "checkout", "-b", "feat/config-failover");
+    writeFileSync(
+      join(repo, ".servo", "config.toml"),
+      [
+        "schema_version = 1",
+        "",
+        "[agents]",
+        'default = "claude:sonnet"',
+        'failover = "antigravity"',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const planPath = "docs/plans/config-failover.md";
+    mkdirSync(dirname(join(repo, planPath)), { recursive: true });
+    writeFileSync(
+      join(repo, planPath),
+      [
+        "# Update failover config",
+        "",
+        "**Rule files changed:** .servo/config.toml",
+        "",
+        "### Task 1: Switch backup provider",
+        "",
+        "- [ ] Update config",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    git(repo, "add", ".");
+    git(repo, "commit", "-m", "switch failover to antigravity");
+
+    recordApproval({
+      root: repo,
+      artifactPath: planPath,
+      mode: "fast",
+      autoMerge: false,
+      reviewPlan: false,
+      allowedRuleFiles: [".servo/config.toml"],
+      source: "chat",
+      isTty: false,
+    });
+    start(repo, planPath);
+
+    // Put both claude (default) and antigravity (branch failover) in cooldown, leaving codex (base failover) free.
+    const setClaude = runCli(
+      repo,
+      ["failover", "set", "claude", "--until", "2099-01-01T00:00:00Z"],
+      stateHome,
+    );
+    expect(setClaude.status).toBe(0);
+    const setAntigravity = runCli(
+      repo,
+      ["failover", "set", "antigravity", "--until", "2099-01-01T00:00:00Z"],
+      stateHome,
+    );
+    expect(setAntigravity.status).toBe(0);
+
+    const statusRes = runCli(repo, ["failover", "status"], stateHome);
+    expect(statusRes.status).toBe(0);
+    const statusJson = JSON.parse(statusRes.stdout) as {
+      exhausted: boolean;
+      wakeAt: string | null;
+    };
+    expect(statusJson.exhausted).toBe(true);
+    expect(statusJson.wakeAt).toBe("2099-01-01T00:00:00.000Z");
   });
 });

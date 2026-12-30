@@ -15,6 +15,7 @@ import { loadBaseConfig, stateHome, type ServoConfig } from "./config.ts";
 
 const DEFAULT_PORT_TTL_SECONDS = 14_400;
 const DEFAULT_EXCLUSIVE_TTL_SECONDS = 7_200;
+const MAX_TTL_SECONDS = 365 * 24 * 3600;
 const STATIC_SURFACES = new Set(["ios-simulator", "android-emulator", "benchmark", "heavy-test"]);
 const BUNDLE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -253,10 +254,22 @@ function resolveNow(now?: Date): Date {
 function resolveTtlSeconds(ttlSeconds: number | undefined, fallback: number): number {
   const resolved = ttlSeconds ?? fallback;
   requireCondition(
-    typeof resolved === "number" && Number.isInteger(resolved) && resolved > 0,
-    `TTL must be a positive integer number of seconds; received "${String(resolved)}".`,
+    typeof resolved === "number" &&
+      Number.isInteger(resolved) &&
+      resolved > 0 &&
+      resolved <= MAX_TTL_SECONDS,
+    `TTL must be a positive integer up to ${MAX_TTL_SECONDS} seconds (1 year); received "${String(resolved)}".`,
   );
   return resolved;
+}
+
+function resolveExpiresAt(nowMs: number, ttlSeconds: number): string {
+  const expiresDate = new Date(nowMs + ttlSeconds * 1000);
+  requireCondition(
+    !Number.isNaN(expiresDate.getTime()),
+    `TTL of ${ttlSeconds} seconds overflows a valid timestamp.`,
+  );
+  return expiresDate.toISOString();
 }
 
 function resolveOwner(owner?: string): string {
@@ -440,7 +453,7 @@ export function acquirePorts(root: string, options?: ResourceOptions): PortBlock
   const nowMs = now.getTime();
   const ttlSeconds = resolveTtlSeconds(options?.ttlSeconds, DEFAULT_PORT_TTL_SECONDS);
   const acquiredAt = now.toISOString();
-  const expiresAt = new Date(nowMs + ttlSeconds * 1000).toISOString();
+  const expiresAt = resolveExpiresAt(nowMs, ttlSeconds);
   const config = options?.config ?? loadBaseConfig(root);
 
   const portCount = config.verification.portsPerWorktree;
@@ -645,7 +658,7 @@ export function acquireLease(
   const nowMs = now.getTime();
   const ttlSeconds = resolveTtlSeconds(options?.ttlSeconds, DEFAULT_EXCLUSIVE_TTL_SECONDS);
   const acquiredAt = now.toISOString();
-  const expiresAt = new Date(nowMs + ttlSeconds * 1000).toISOString();
+  const expiresAt = resolveExpiresAt(nowMs, ttlSeconds);
 
   const warnings: string[] = [];
   const needsWorkerCheck = withReadableResourcesDb((db) => {
@@ -794,6 +807,27 @@ export function releaseLease(root: string, resourceOrAll: string): LeaseReleaseR
   });
 }
 
+/** Atomically release an exclusive lease owned by `root`; silently no-ops if absent or held elsewhere. */
+export function releaseOwnLease(root: string, resource: string): LeaseReleaseResult {
+  const trimmed = resource.trim();
+  requireCondition(trimmed.length > 0, "Resource name must be a non-empty string.");
+  const { resourceKey } = resolveExclusiveResourceKey(root, trimmed, {
+    checkGuiAllowlist: false,
+  });
+
+  if (!existsSync(resourcesDbPath())) {
+    return { released: false, count: 0, target: resource };
+  }
+
+  const worktreePath = realpathSync(root);
+  return withWritableResourcesDb((db) => {
+    const result = db
+      .prepare("DELETE FROM resource_leases WHERE resource_key = ? AND worktree_path = ?")
+      .run(resourceKey, worktreePath);
+    return { released: result.changes > 0, count: result.changes, target: resource };
+  });
+}
+
 /** List port blocks and exclusive leases from `resources.sqlite`. */
 export function listLeases(
   root: string | null,
@@ -837,11 +871,13 @@ export function listLeases(
 export function recoverStaleLeases(
   root: string | null,
   target = "all",
-  options?: { force?: boolean; now?: Date; orcaRunner?: OrcaRunner },
+  options?: { force?: boolean; expiredOnly?: boolean; now?: Date; orcaRunner?: OrcaRunner },
 ): LeaseRecoverResult {
   const trimmed = target.trim();
   requireCondition(trimmed.length > 0, "Recovery target must be a non-empty string.");
   const force = options?.force === true;
+  const expiredOnly = options?.expiredOnly === true;
+  const nowMs = resolveNow(options?.now).getTime();
 
   let mode: "all" | "ports" | "land-all" | "key";
   let targetKey: string | null = null;
@@ -870,16 +906,16 @@ export function recoverStaleLeases(
     throw unknownResourceError(trimmed);
   }
 
+  if (!existsSync(resourcesDbPath())) {
+    return { recovered: [], warnings: [] };
+  }
+
   const warnings: string[] = [];
   const workersResult = listOrcaWorkers({ runner: options?.orcaRunner });
   if (workersResult.warning) {
     warnings.push(workersResult.warning);
   }
   const activeWorkers = buildActiveWorkersByWorkspace(workersResult);
-
-  if (!existsSync(resourcesDbPath())) {
-    return { recovered: [], warnings };
-  }
 
   const verifySafeToRecover = (label: string, worktreePath: string): void => {
     if (!existsSync(worktreePath)) {
@@ -901,18 +937,23 @@ export function recoverStaleLeases(
     );
   };
 
+  const isRecoverableCandidate = (expiresAt: string, worktreePath: string): boolean =>
+    !expiredOnly || isExpired(expiresAt, nowMs) || !existsSync(worktreePath);
+
   return withWritableResourcesDb((db) => {
     const portCandidates: RawPortBlockRow[] =
       mode === "all" || mode === "ports"
-        ? (db
-            .prepare(
-              `SELECT worktree_path, repo_root, branch, base_port, port_count, owner, acquired_at, expires_at
-               FROM port_blocks`,
-            )
-            .all() as RawPortBlockRow[])
+        ? (
+            db
+              .prepare(
+                `SELECT worktree_path, repo_root, branch, base_port, port_count, owner, acquired_at, expires_at
+                 FROM port_blocks`,
+              )
+              .all() as RawPortBlockRow[]
+          ).filter((row) => isRecoverableCandidate(row.expires_at, row.worktree_path))
         : [];
 
-    const leaseCandidates: RawExclusiveLeaseRow[] =
+    const leaseCandidates: RawExclusiveLeaseRow[] = (
       mode === "all"
         ? (db
             .prepare(
@@ -936,7 +977,8 @@ export function recoverStaleLeases(
                    WHERE resource_key = ?`,
                 )
                 .all(targetKey) as RawExclusiveLeaseRow[])
-            : [];
+            : []
+    ).filter((row) => isRecoverableCandidate(row.expires_at, row.worktree_path));
 
     // Validate liveness across every candidate before deleting any row.
     for (const row of portCandidates) {

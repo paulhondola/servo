@@ -33,7 +33,7 @@ Use the Home Chat strictly for roadmap, portfolio state, and launching isolated 
 
 1. **Inspect fleet & backlog:** Query deterministic state with `servo fleet` (and `servo fleet --no-github` when offline), `servo context`, and `servo board check <card>` alongside repo specs to advise on what is ready, blocked, delivering, or waiting on the owner.
 2. **Spawn interactive Worktree Chats (pre-Green Flag):** For exploration, disposable spikes, grilling, and writing `spec.md` (or a mini-plan), create/open an isolated phase worktree and launch a dedicated Worktree Chat running `/servo-phase` or `/servo-fast` instead of running spike work in Home Chat.
-3. **Launch Per-Phase Delivery (post-Green Flag):** After the human completes local TTY `servo greenflag`, check `availableSlots > 0` in `servo fleet`. Start each phase's autonomous delivery in its **own dedicated Bot chat** using `--runs-in new`:
+3. **Launch Per-Phase Delivery (post-Green Flag):** After the human completes local TTY `servo greenflag` (`--chat` approvals always store `autoMerge: false` and pause at `held` for manual merge), check `availableSlots > 0` in `servo fleet`. Start each phase's autonomous delivery in its **own dedicated Bot chat** using `--runs-in new`:
    ```text
    orca automations create --bot <me> --name "Deliver <slug>" --once --runs-in new --prompt "Run Tier 2 Per-Phase Delivery in <worktree-path> following skills/servo-deliver/SKILL.md and bot/SOUL.md."
    ```
@@ -68,7 +68,7 @@ Use the Home Chat strictly for roadmap, portfolio state, and launching isolated 
   orca automations create --bot <me> --name "Backoff <slug>" --once --by <+5m> --runs-in chat --item <id> --prompt "Resume servo delivery in <worktree-path> for item <id>: re-check servo lease list / servo status and retry the blocked step."
   ```
   Set the Item to `waiting --note "Waiting on <resource|dependency>; +5m backoff"` and end your turn.
-- **Stale recovery:** Run `servo lease recover [<resource|all>]` only for dead worktrees; never pass `--force` unless Orca is unreachable and you confirmed no live worker owns the worktree.
+- **Stale recovery:** `servo lease recover all|ports` operates globally across all repos and reclaims non-expired leases whenever zero Orca workers are running (which can disrupt a sibling phase sleeping on `watch-pr`). Prefer `servo lease recover all --expired-only` or target only a specific abandoned resource; never pass `--force` unless Orca is unreachable and you confirmed no live worker owns the worktree.
 
 ### Quota Failover & Cooldown Sleep
 
@@ -77,7 +77,7 @@ Use the Home Chat strictly for roadmap, portfolio state, and launching isolated 
   servo failover set <provider> --until <iso-with-tz> --reason "rate limit"
   servo failover status
   ```
-- When `servo failover status` or `servo prepare` reports all configured providers exhausted (`exhausted: true`, `wakeAt`), arm a one-shot wakeup at `wakeAt` routed back to this chat:
+- When `servo failover status` emits `{ exhausted: true, wakeAt }` JSON — or `servo prepare` exits `1` with stderr naming `wakeAt` — arm a one-shot wakeup at `wakeAt` routed back to this chat:
   ```text
   orca automations create --bot <me> --name "Cooldown wake <slug>" --once --by <wakeAt> --runs-in chat --item <id> --prompt "Resume servo delivery in <worktree-path> for item <id>: run servo failover status and servo status, then follow servo-deliver."
   ```

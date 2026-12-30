@@ -936,4 +936,40 @@ describe("serialized land:<repoRoot> lock lifecycle", () => {
     expect(remaining.length).toBe(1);
     expect(remaining[0]!.worktreePath).toBe(realpathSync(wtA));
   });
+
+  test("auto-releases land:<repoRoot> when returning next.step === 'ask' for an open spec difference", () => {
+    const { wtA, wtB } = createRepoWithWorktrees();
+    const prA = setupFastPhase(wtA, {
+      branch: "feat/phase-a",
+      planPath: "docs/plans/phase-a.md",
+      featureFile: "src/phase-a.ts",
+      prNumber: 101,
+    });
+    const prB = setupFastPhase(wtB, {
+      branch: "feat/phase-b",
+      planPath: "docs/plans/phase-b.md",
+      featureFile: "src/phase-b.ts",
+      prNumber: 102,
+      createBranch: false,
+    });
+
+    const runA = load(wtA)!;
+    save(wtA, {
+      ...runA,
+      notes: ["Differs from the spec: uses fallback format. Breaks: UI display"],
+    });
+
+    installFakeGh({
+      prsByNumber: { "101": prA, "102": prB },
+      prsByBranch: { "feat/phase-a": prA, "feat/phase-b": prB },
+      mergedPrs: [],
+    });
+
+    const askA = land(wtA);
+    expect(askA.next.step).toBe("ask");
+    expect(landLeaseCount(wtA)).toBe(0);
+
+    // Sibling PR can land immediately without being blocked by the PR waiting for an answer.
+    expect(land(wtB).next.step).toBe("done");
+  });
 });

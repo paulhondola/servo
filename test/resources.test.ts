@@ -15,6 +15,7 @@ import {
   listLeases,
   recoverStaleLeases,
   releaseLease,
+  releaseOwnLease,
   resourcesDbPath,
   withReadableResourcesDb,
   type ExclusiveLease,
@@ -406,6 +407,58 @@ describe("resources.sqlite exclusive surface and land mutexes", () => {
     expect(remaining.exclusive.map((e) => e.resourceKey)).toEqual(["heavy-test"]);
   });
 
+  test("releaseOwnLease is a silent no-op when DB is absent or held elsewhere and atomically releases when owned", () => {
+    const repo = createRepo();
+    const wtA = createWorktree(repo, "a", "feat/a");
+    const wtB = createWorktree(repo, "b", "feat/b");
+
+    // No resources.sqlite yet -> silent no-op.
+    expect(releaseOwnLease(wtA, "land")).toEqual({
+      released: false,
+      count: 0,
+      target: "land",
+    });
+
+    acquireLease(wtA, "land");
+
+    // Held by wtA -> wtB gets silent no-op without throwing and wtA keeps the lease.
+    expect(releaseOwnLease(wtB, "land")).toEqual({
+      released: false,
+      count: 0,
+      target: "land",
+    });
+    expect(listLeases(wtA).exclusive).toHaveLength(1);
+    expect(listLeases(wtA).exclusive[0]?.worktreePath).toBe(wtA);
+
+    // Held by wtA -> wtA atomically releases it.
+    expect(releaseOwnLease(wtA, "land")).toEqual({
+      released: true,
+      count: 1,
+      target: "land",
+    });
+    expect(listLeases(wtA).exclusive).toHaveLength(0);
+
+    // Already released -> silent no-op.
+    expect(releaseOwnLease(wtA, "land")).toEqual({
+      released: false,
+      count: 0,
+      target: "land",
+    });
+  });
+
+  test("rejects overflowing ttlSeconds cleanly instead of throwing RangeError", () => {
+    const repo = createRepo();
+    const wtA = createWorktree(repo, "a", "feat/a");
+    const orcaRunner = fakeOrca({ ports: [] });
+
+    expect(() => acquirePorts(wtA, { probe: false, ttlSeconds: 1e15, orcaRunner })).toThrow(
+      /TTL must be a positive integer up to 31536000 seconds/i,
+    );
+    expect(() => acquireLease(wtA, "benchmark", { ttlSeconds: 365 * 24 * 3600 + 1 })).toThrow(
+      /TTL must be a positive integer up to 31536000 seconds/i,
+    );
+  });
+
   test("unknown resource name fails closed", () => {
     const repo = createRepo();
     const wtA = createWorktree(repo, "a", "feat/a");
@@ -542,5 +595,58 @@ describe("expired auto-prune and safe stale-lease recovery", () => {
     const remaining = listLeases(repo, { all: true });
     expect(remaining.portBlocks).toHaveLength(0);
     expect(remaining.exclusive).toHaveLength(0);
+  });
+
+  test("recoverStaleLeases short-circuits before querying Orca when resources.sqlite does not exist", () => {
+    let orcaCalled = false;
+    const spyOrca: OrcaRunner = () => {
+      orcaCalled = true;
+      return { ok: false, stdout: "", stderr: "should not be called", error: "unexpected" };
+    };
+
+    expect(recoverStaleLeases(null, "all", { orcaRunner: spyOrca })).toEqual({
+      recovered: [],
+      warnings: [],
+    });
+    expect(orcaCalled).toBe(false);
+  });
+
+  test("recoverStaleLeases with expiredOnly: true preserves live leases with 0 workers while reclaiming expired and missing-worktree ones", () => {
+    const repo = createRepo();
+    const wtLive = createWorktree(repo, "live", "feat/live");
+    const wtExpired = createWorktree(repo, "expired", "feat/expired");
+    const wtDeleted = createWorktree(repo, "deleted", "feat/deleted");
+    const t0 = new Date("2026-12-30T10:00:00.000Z");
+    const tCheck = new Date("2026-12-30T12:00:00.000Z");
+    const idleOrca = fakeOrca({ ports: [], workers: [] });
+
+    acquirePorts(wtLive, { probe: false, now: t0, ttlSeconds: 14_400, orcaRunner: idleOrca });
+    acquireLease(wtLive, "ios-simulator", {
+      now: t0,
+      ttlSeconds: 14_400,
+      orcaRunner: idleOrca,
+    });
+    acquirePorts(wtExpired, { probe: false, now: t0, ttlSeconds: 60, orcaRunner: idleOrca });
+    acquireLease(wtExpired, "benchmark", { now: t0, ttlSeconds: 60, orcaRunner: idleOrca });
+    acquireLease(wtDeleted, "heavy-test", {
+      now: t0,
+      ttlSeconds: 14_400,
+      orcaRunner: idleOrca,
+    });
+    rmSync(wtDeleted, { recursive: true, force: true });
+
+    const recovered = recoverStaleLeases(repo, "all", {
+      expiredOnly: true,
+      now: tCheck,
+      orcaRunner: idleOrca,
+    });
+    expect(recovered.recovered.map((r) => `${r.type}:${r.worktreePath}`).sort()).toEqual(
+      [`ports:${wtExpired}`, `surface:${wtDeleted}`, `surface:${wtExpired}`].sort(),
+    );
+
+    const remaining = listLeases(repo, { all: true, now: tCheck });
+    expect(remaining.portBlocks.map((p) => p.worktreePath)).toEqual([wtLive]);
+    expect(remaining.exclusive.map((e) => e.resourceKey)).toEqual(["ios-simulator"]);
+    expect(remaining.exclusive[0]?.worktreePath).toBe(wtLive);
   });
 });

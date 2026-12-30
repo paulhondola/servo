@@ -380,7 +380,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
     requiresGitRepo: true,
     mutatesState: true,
     notes: [
-      "Automatically releases land:<repoRoot> on done or held.",
+      "Automatically releases land:<repoRoot> on done, held, or ask.",
       "Auto-merge requires a matching interactive TTY approval in approvals.sqlite.",
     ],
   },
@@ -415,13 +415,15 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       },
       {
         name: "recover",
-        usage: "servo lease recover [<resource|all>] [--force]",
-        summary: "Recover stale leases after verifying no active Orca worker owns the worktree.",
-        flags: ["--force"],
+        usage: "servo lease recover [<resource|all>] [--expired-only] [--force]",
+        summary:
+          "Recover stale leases after verifying no active Orca worker owns the worktree. Without --expired-only, all|ports operates globally across all repos and reclaims non-expired leases when zero Orca workers are running.",
+        flags: ["--expired-only", "--force"],
       },
     ],
     notes: [
       "acquire and release require a git repository; list --all and recover work outside git repos.",
+      "servo lease recover all|ports operates globally across all repos and reclaims non-expired leases whenever zero Orca workers are running (which can disrupt a sibling phase sleeping on watch-pr); pass --expired-only or target a specific abandoned resource.",
       "gui:<bundleId> fails closed unless listed in verification.allowed_app_bundle_ids.",
     ],
   },

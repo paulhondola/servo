@@ -117,8 +117,10 @@ function parseOrcaEnvelope(
     return { ok: false, warning: `Orca ${label} returned unexpected JSON envelope.` };
   }
 
-  if (parsed.ok === false) {
-    const detail = nonEmptyString(parsed.error) ?? "reported ok: false";
+  if (parsed.ok !== true) {
+    const detail =
+      nonEmptyString(parsed.error) ??
+      (parsed.ok === false ? "reported ok: false" : "missing ok: true");
     return { ok: false, warning: `Orca ${label} unavailable: ${detail}` };
   }
 
@@ -214,9 +216,7 @@ export function listOrcaWorkers(options?: {
     const state = nonEmptyString(entry.state) ?? "";
     const liveness = nonEmptyString(entry.liveness);
     const active =
-      liveness === "running" ||
-      state === "running" ||
-      !TERMINAL_WORKER_STATES.has(state.toLowerCase());
+      liveness?.toLowerCase() === "running" || !TERMINAL_WORKER_STATES.has(state.toLowerCase());
 
     workers.push({
       dispatchId,

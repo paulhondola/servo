@@ -1,5 +1,3 @@
-import { realpathSync } from "node:fs";
-
 import { boardSync, type BoardSyncResult } from "../adapters/board.ts";
 import {
   fetchMain,
@@ -13,10 +11,10 @@ import {
 } from "../adapters/git.ts";
 import { findPr, tickTakesOver, type TakeoverResult } from "../adapters/github.ts";
 import { runHooks, type HookContext } from "../adapters/hooks.ts";
-import { findApproval, repoKey } from "./approvals.ts";
+import { findApproval } from "./approvals.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
 import { parsePlan } from "./plan.ts";
-import { acquireLease, listLeases, releaseLease } from "./resources.ts";
+import { acquireLease, releaseOwnLease } from "./resources.ts";
 import {
   approvedPlan,
   checkFiles,
@@ -402,14 +400,7 @@ function verifyLandsAfter(root: string, run: Run, defaultBranch: string): void {
 }
 
 function releaseOwnLandLease(root: string): void {
-  const worktreePath = realpathSync(root);
-  const landKey = `land:${repoKey(root)}`;
-  const ownsLand = listLeases(root).exclusive.some(
-    (lease) => lease.resourceKey === landKey && lease.worktreePath === worktreePath,
-  );
-  if (ownsLand) {
-    releaseLease(root, "land");
-  }
+  releaseOwnLease(root, "land");
 }
 
 /** Merge `origin/<defaultBranch>` onto the active delivery before entering landing, or verify a resolved merge. */
@@ -561,7 +552,11 @@ export function land(root: string): LandResult {
   acquireLease(root, "land", { branch: run.branch, config });
 
   const returnStatus = (nextStatus: Status): Status => {
-    if (nextStatus.next.step === "held" || nextStatus.next.step === "done") {
+    if (
+      nextStatus.next.step === "held" ||
+      nextStatus.next.step === "done" ||
+      nextStatus.next.step === "ask"
+    ) {
       releaseOwnLandLease(root);
     }
     return nextStatus;

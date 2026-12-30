@@ -116,6 +116,16 @@ describe("listOrcaPorts", () => {
     expect(notOkEnvelope.ports).toEqual([]);
     expect(notOkEnvelope.warning).toBeTruthy();
 
+    const missingOkEnvelopeRunner: OrcaRunner = () => ({
+      ok: true,
+      stdout: JSON.stringify({ result: { ports: [{ port: 18001 }] } }),
+      stderr: "",
+    });
+    const missingOk = listOrcaPorts({ runner: missingOkEnvelopeRunner });
+    expect(missingOk.available).toBe(false);
+    expect(missingOk.ports).toEqual([]);
+    expect(missingOk.warning).toContain("missing ok: true");
+
     const unavailableRunner: OrcaRunner = () => ({
       ok: true,
       stdout: JSON.stringify({
@@ -169,7 +179,7 @@ describe("listOrcaWorkers", () => {
                 dispatchId: "d-3",
                 taskId: "t-3",
                 state: "failed",
-                liveness: "running",
+                liveness: "RUNNING",
                 workspace: existingDir,
                 host: null,
               },
@@ -231,7 +241,7 @@ describe("listOrcaWorkers", () => {
           dispatchId: "d-3",
           taskId: "t-3",
           state: "failed",
-          liveness: "running",
+          liveness: "RUNNING",
           workspacePath: expectedReal,
           host: null,
           active: true,
