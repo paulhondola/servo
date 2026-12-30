@@ -1490,7 +1490,7 @@ async function main(): Promise<void> {
         return;
       }
       throw new Error(
-        "Usage: servo workspace <register [<kind>/<phase>] [--fast] [--spec <path>] [--card <key>]|current|list|rename <phase>|remove <phase>>.",
+        'Usage: servo workspace <register [<kind>/<phase>] [--fast] [--spec <path>] [--card "<key>, #<number>"]|current|list|rename <phase>|remove <phase>>.',
       );
     }
 

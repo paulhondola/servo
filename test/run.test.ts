@@ -926,6 +926,22 @@ describe("one card of a shared spec per run", () => {
     expect(load(wt)?.card).toBe("solo, #13");
   });
 
+  test("a card registered without its number takes the number from the plan or a new registration", () => {
+    const root = createRepoWithSpec(specMarkdown());
+    const planPath = "docs/plans/solo.md";
+    const plan = planMarkdown().replace("# Demo Plan\n", "# Demo Plan\n\n**Card:** solo, #13\n");
+    const byPlan = cardWorktree(root, "by-plan", "solo");
+    expect(start(byPlan, SHARED).card).toBe("solo");
+    const commit = commitFile(byPlan, planPath, plan, "add plan");
+    expect(registerPhasePlan(byPlan, planPath, commit)?.card).toBe("solo, #13");
+
+    const byRegistration = cardWorktree(root, "by-registration", "solo");
+    start(byRegistration, SHARED);
+    registerCurrentWorkspace(byRegistration, { card: "solo, #13" });
+    start(byRegistration);
+    expect(load(byRegistration)?.card).toBe("solo, #13");
+  });
+
   test("a run refuses to continue for another registered card", () => {
     const a = cardWorktree(createRepoWithSpec(), "card-a", "card-a, #11");
     start(a, SHARED);

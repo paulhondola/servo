@@ -45,6 +45,19 @@ describe("cardKeys", () => {
     ].join("\n");
     expect(cardKeys(spec)).toEqual(["card-a", "card-b", "card-c"]);
   });
+
+  test("cardKeys reads numbered acceptance headings and every subsection below them", () => {
+    const spec = [
+      "## 5. Acceptance",
+      "1. `card-a`: one.",
+      "### 5.1 Second card",
+      "2. `card-b`: two.",
+      "## 6. Notes",
+      "### Details",
+      "3. `score-sum`: not a card.",
+    ].join("\n");
+    expect(cardKeys(spec)).toEqual(["card-a", "card-b"]);
+  });
 });
 
 describe("parsePlan", () => {

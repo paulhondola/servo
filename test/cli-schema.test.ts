@@ -143,6 +143,7 @@ describe("declarative CLI schema", () => {
     )!;
     expect(register.usage).toContain('--card "<key>, #<number>"');
     expect(register.flags).toContain('--card "<key>, #<number>"');
+    expect(readFileSync(BIN_PATH, "utf8")).not.toContain("--card <key>");
   });
 
   test("no-arg servo exits 1 with usage on stderr", () => {

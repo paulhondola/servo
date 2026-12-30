@@ -298,16 +298,21 @@ export function parseCardKey(input: string): string | null {
   return normalizeCardKey(match[1]);
 }
 
-/** Whether two card texts name the same card, however each is written. */
+/** Whether two card texts name the same card, however each is written. A missing number is no difference. */
 export function sameCard(a: string, b: string): boolean {
-  const numberA = /#(\d+)\b/.exec(a)?.[1];
-  const numberB = /#(\d+)\b/.exec(b)?.[1];
-  if (numberA === undefined || numberB === undefined) {
-    return a.trim() === b.trim();
+  const parse = (text: string) => {
+    const number = /#(\d+)\b/.exec(text)?.[1];
+    const key = parseCardKey(text) ?? (number ? null : normalizeCardKey(text.replaceAll("`", "")));
+    return { number, key };
+  };
+  const cardA = parse(a);
+  const cardB = parse(b);
+  if (cardA.number && cardB.number && cardA.number !== cardB.number) {
+    return false;
   }
-  const keyA = parseCardKey(a);
-  const keyB = parseCardKey(b);
-  return numberA === numberB && (keyA === null || keyB === null || keyA === keyB);
+  return cardA.key !== null && cardB.key !== null
+    ? cardA.key === cardB.key
+    : cardA.number === cardB.number;
 }
 
 function resolveCardNumber(cardInput: string | number): number {

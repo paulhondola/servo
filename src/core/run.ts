@@ -1016,6 +1016,14 @@ export function draftPlan(
   };
 }
 
+/** Prefer the first card, unless only the second text for the same card has the issue number. */
+function numberedCard(first?: string, second?: string): string | undefined {
+  if (first === undefined || second === undefined) {
+    return first ?? second;
+  }
+  return !/#\d/.test(first) && /#\d/.test(second) && sameCard(first, second) ? second : first;
+}
+
 /** Resolve the card a document is for, refusing another card's document or a shared spec without its card. */
 function cardFor(
   kind: "spec" | "plan",
@@ -1028,7 +1036,7 @@ function cardFor(
     registered === undefined || header === undefined || sameCard(registered, header),
     `${path} names card "${header}", but this workspace is registered for "${registered}".`,
   );
-  const card = registered ?? header;
+  const card = numberedCard(registered, header);
   if (kind === "spec") {
     const keys = cardKeys(content);
     const key = card === undefined ? null : parseCardKey(card);
@@ -1110,7 +1118,7 @@ export function registerPhasePlan(root: string, path: string, checkedCommit: str
 
   const plan = readCommittedPlan(root, path);
   checkPlan(plan);
-  const card = cardFor("plan", path, plan.body, activeRun?.card ?? workspace?.card);
+  const card = cardFor("plan", path, plan.body, numberedCard(activeRun?.card, workspace?.card));
   if (activeRun) {
     const started = plan.tasks.find((item) => item.marks.includes(true));
     requireCondition(!started, `Task ${started?.number} has boxes already ticked.`);
@@ -1284,6 +1292,10 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
       if (!mergedMain(root, current, defaultBranch)) {
         checkFiles(root, current.base, current.allowedRuleFiles, config);
       }
+      const card = current.card && numberedCard(current.card, workspace?.card);
+      if (card !== current.card) {
+        return save(root, { ...current, card });
+      }
       return current;
     }
   }
@@ -1311,7 +1323,7 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
     const base = git(root, "merge-base", defaultRef, "HEAD");
     const content = readCommittedFile(root, targetPath, kind);
     assertRegularFile(root, targetPath, kind);
-    const card = cardFor(kind, targetPath, content, current.card ?? workspace?.card);
+    const card = cardFor(kind, targetPath, content, numberedCard(current.card, workspace?.card));
 
     const targetBlob = git(root, "rev-parse", `HEAD:${targetPath}`).trim();
     let approvalBlob = targetBlob;

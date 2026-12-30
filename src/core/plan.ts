@@ -51,7 +51,8 @@ const SECTION_HEADING_PATTERN = /^[ ]{0,3}#{1,2}[ \t]/;
 const ANY_HEADING_PATTERN = /^[ ]{0,3}#{1,6}[ \t]/;
 const MUST_SECTION_PATTERN = /^[ ]{0,3}#{2,3}[ \t]+Must\b/i;
 const LATER_SECTION_PATTERN = /^[ ]{0,3}#{2,3}[ \t]+Later\b/i;
-const ACCEPTANCE_HEADING_PATTERN = /^[ ]{0,3}#{1,6}[ \t]+(?:Acceptance|Must|Later|Human-only)\b/i;
+const ACCEPTANCE_HEADING_PATTERN =
+  /^[ ]{0,3}#{1,6}[ \t]+(?:\d+(?:\.\d+)*\.?[ \t]+)?(?:Acceptance|Must|Later|Human-only)\b/i;
 const CARD_LINE_PATTERN = /^\s*\d+\.\s+`([A-Za-z0-9][A-Za-z0-9._-]*)`:/;
 const CHECKBOX_PATTERN = /^([ \t]*(?:[-*+]|\d+[.)])[ \t]+\[)([ xX])(\](?:[ \t].*)?)$/;
 const BACKTICK_TOKEN_PATTERN = /`([^`\r\n]+)`/g;
@@ -262,7 +263,7 @@ export function parsePlan(text: string): Plan {
 export function cardKeys(specText: string): string[] {
   const keys = new Set<string>();
   let fence: FenceState | null = null;
-  let inAcceptance = false;
+  let acceptanceLevel: number | null = null;
   for (const line of specText.split(/\r?\n/)) {
     const fenceUpdate = updateFenceState(line, fence);
     fence = fenceUpdate.next;
@@ -270,10 +271,13 @@ export function cardKeys(specText: string): string[] {
       continue;
     }
     if (ANY_HEADING_PATTERN.test(line)) {
-      inAcceptance = ACCEPTANCE_HEADING_PATTERN.test(line);
+      const level = line.trimStart().search(/[^#]/);
+      if (acceptanceLevel === null || level <= acceptanceLevel) {
+        acceptanceLevel = ACCEPTANCE_HEADING_PATTERN.test(line) ? level : null;
+      }
       continue;
     }
-    const key = inAcceptance ? CARD_LINE_PATTERN.exec(line)?.[1] : undefined;
+    const key = acceptanceLevel !== null ? CARD_LINE_PATTERN.exec(line)?.[1] : undefined;
     if (key !== undefined) {
       keys.add(key.toLowerCase());
     }

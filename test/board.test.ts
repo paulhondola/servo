@@ -520,6 +520,8 @@ describe("card header parsers", () => {
     expect(sameCard("agent-choice, #115", "usage-limit, #115")).toBe(false);
     expect(sameCard("agent-choice, #115", "agent-choice, #116")).toBe(false);
     expect(sameCard("agent-choice", "usage-limit, #118")).toBe(false);
+    expect(sameCard("`agent-choice`", "agent-choice, #115")).toBe(true);
+    expect(sameCard("agent-choice", "#115")).toBe(false);
   });
 });
 
