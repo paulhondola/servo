@@ -543,6 +543,46 @@ export function runCardNumber(root: string, run: Run): number | null {
   return null;
 }
 
+const LANDS_AFTER_SENTINELS = new Set(["none", "n/a"]);
+
+function readHeadersFromBlob(root: string, blob: string, kind: "spec" | "plan"): DocumentHeaders {
+  const content = git(root, "cat-file", "blob", blob);
+  return kind === "spec" ? parseSpec(content).headers : parsePlan(content).headers;
+}
+
+/** Collect deduplicated `headers.landsAfter` dependencies from immutable `specBlob` / `planBlob` (falling back to `run.head` when unbound). */
+export function runLandsAfter(root: string, run: Run): string[] {
+  const sources: { blob?: string; path?: string; kind: "spec" | "plan" }[] = [];
+  if (run.mode === "full" && (run.specBlob || run.spec)) {
+    sources.push({ blob: run.specBlob, path: run.spec, kind: "spec" });
+  }
+  if (run.planBlob || run.plan) {
+    sources.push({ blob: run.planBlob, path: run.plan, kind: "plan" });
+  }
+  const seen = new Set<string>();
+  const entries: string[] = [];
+  for (const source of sources) {
+    const headers = source.blob
+      ? readHeadersFromBlob(root, source.blob, source.kind)
+      : source.path
+        ? readHeadersAt(root, run.head, source.path, source.kind)
+        : null;
+    for (const raw of headers?.landsAfter ?? []) {
+      const cleaned = raw.trim();
+      if (
+        cleaned.length === 0 ||
+        LANDS_AFTER_SENTINELS.has(cleaned.toLowerCase()) ||
+        seen.has(cleaned)
+      ) {
+        continue;
+      }
+      seen.add(cleaned);
+      entries.push(cleaned);
+    }
+  }
+  return entries;
+}
+
 /** Collect deduplicated `headers.takesOver` entries from `run`'s committed spec and plan at `run.head`. */
 export function runTakesOver(root: string, run: Run): string[] {
   const candidates: { path: string; kind: "spec" | "plan" }[] = [];

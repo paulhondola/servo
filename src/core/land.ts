@@ -1,3 +1,5 @@
+import { realpathSync } from "node:fs";
+
 import { boardSync, type BoardSyncResult } from "../adapters/board.ts";
 import {
   fetchMain,
@@ -11,9 +13,10 @@ import {
 } from "../adapters/git.ts";
 import { findPr, tickTakesOver, type TakeoverResult } from "../adapters/github.ts";
 import { runHooks, type HookContext } from "../adapters/hooks.ts";
-import { findApproval } from "./approvals.ts";
+import { findApproval, repoKey } from "./approvals.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
 import { parsePlan } from "./plan.ts";
+import { acquireLease, listLeases, releaseLease } from "./resources.ts";
 import {
   approvedPlan,
   checkFiles,
@@ -23,6 +26,7 @@ import {
   openDifferences,
   pendingTask,
   runCardNumber,
+  runLandsAfter,
   runTakesOver,
   save,
   status,
@@ -248,6 +252,166 @@ function hasWaivedBlocker(run: Run): boolean {
   );
 }
 
+interface MergedPrSummary {
+  number?: number;
+  headRefName?: string;
+  state?: string;
+  baseRefName?: string;
+}
+
+function parseGhJson<T>(raw: string, dep: string): T {
+  try {
+    return JSON.parse(raw) as T;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Cannot verify Lands after dependency "${dep}": invalid JSON from gh (${detail}).`,
+      { cause: error },
+    );
+  }
+}
+
+function originRefExists(root: string, branchName: string): boolean {
+  try {
+    git(root, "rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branchName}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function verifyLandsAfter(root: string, run: Run, defaultBranch: string): void {
+  const deps = runLandsAfter(root, run);
+  if (deps.length === 0) {
+    return;
+  }
+
+  let fetchedMain = false;
+  let cachedMergedPrs: MergedPrSummary[] | null = null;
+  const unmerged: string[] = [];
+
+  const loadAllMergedPrs = (dep: string): MergedPrSummary[] => {
+    if (cachedMergedPrs !== null) {
+      return cachedMergedPrs;
+    }
+    const raw = gh(
+      root,
+      "pr",
+      "list",
+      "--state",
+      "merged",
+      "--base",
+      defaultBranch,
+      "--limit",
+      "100",
+      "--json",
+      "number,headRefName,state",
+    );
+    const parsed = parseGhJson<unknown>(raw, dep);
+    requireCondition(
+      Array.isArray(parsed),
+      `Cannot verify Lands after dependency "${dep}": expected array from gh pr list.`,
+    );
+    cachedMergedPrs = parsed as MergedPrSummary[];
+    return cachedMergedPrs;
+  };
+
+  for (const dep of deps) {
+    requireCondition(
+      !dep.startsWith("-"),
+      `Cannot verify Lands after dependency "${dep}": invalid dependency name.`,
+    );
+
+    const prMatch = /^#(\d+)$/.exec(dep);
+    if (prMatch?.[1]) {
+      const raw = gh(root, "pr", "view", prMatch[1], "--json", "number,state,baseRefName");
+      const parsed = parseGhJson<MergedPrSummary | null>(raw, dep);
+      const merged =
+        parsed !== null &&
+        typeof parsed === "object" &&
+        parsed.state === "MERGED" &&
+        parsed.baseRefName === defaultBranch;
+      if (!merged) {
+        unmerged.push(dep);
+      }
+      continue;
+    }
+
+    if (dep.includes("/")) {
+      const raw = gh(
+        root,
+        "pr",
+        "list",
+        "--state",
+        "merged",
+        "--base",
+        defaultBranch,
+        "--head",
+        dep,
+        "--limit",
+        "5",
+        "--json",
+        "number,headRefName,state",
+      );
+      const parsed = parseGhJson<unknown>(raw, dep);
+      requireCondition(
+        Array.isArray(parsed),
+        `Cannot verify Lands after dependency "${dep}": expected array from gh pr list.`,
+      );
+      const matchedPr = (parsed as MergedPrSummary[]).some(
+        (item) =>
+          item !== null &&
+          typeof item === "object" &&
+          item.state === "MERGED" &&
+          item.headRefName === dep,
+      );
+      if (matchedPr) {
+        continue;
+      }
+      if (originRefExists(root, dep)) {
+        if (!fetchedMain) {
+          fetchMain(root, defaultBranch);
+          fetchedMain = true;
+        }
+        if (isAncestor(root, `origin/${dep}`, `origin/${defaultBranch}`)) {
+          continue;
+        }
+      }
+      unmerged.push(dep);
+      continue;
+    }
+
+    const mergedPrs = loadAllMergedPrs(dep);
+    const matchedSlug = mergedPrs.some(
+      (item) =>
+        item !== null &&
+        typeof item === "object" &&
+        item.state === "MERGED" &&
+        typeof item.headRefName === "string" &&
+        item.headRefName.endsWith(`/${dep}`),
+    );
+    if (!matchedSlug) {
+      unmerged.push(dep);
+    }
+  }
+
+  requireCondition(
+    unmerged.length === 0,
+    `Cannot land yet: waiting for Lands after dependencies to merge into ${defaultBranch}: ${unmerged.join(", ")}.`,
+  );
+}
+
+function releaseOwnLandLease(root: string): void {
+  const worktreePath = realpathSync(root);
+  const landKey = `land:${repoKey(root)}`;
+  const ownsLand = listLeases(root).exclusive.some(
+    (lease) => lease.resourceKey === landKey && lease.worktreePath === worktreePath,
+  );
+  if (ownsLand) {
+    releaseLease(root, "land");
+  }
+}
+
 /** Merge `origin/<defaultBranch>` onto the active delivery before entering landing, or verify a resolved merge. */
 export function update(root: string): Status {
   checkGitVersion(root);
@@ -370,10 +534,12 @@ export function land(root: string): LandResult {
   if (pr?.state === "MERGED" && pr.baseRefName === defaultBranch) {
     const doneRun: Run = { ...run, done: true };
     save(root, doneRun);
+    releaseOwnLandLease(root);
     const sideEffects = runPostMergeSideEffects(root, doneRun, config);
     return { ...requireStatus(root, () => pr), ...sideEffects };
   }
   if ((!pr && run.pr) || (pr && (pr.state !== "OPEN" || pr.baseRefName !== defaultBranch))) {
+    releaseOwnLandLease(root);
     return requireStatus(root, () => pr);
   }
   requireCondition(pr !== null, "No open pull request matches this delivery.");
@@ -390,6 +556,16 @@ export function land(root: string): LandResult {
       "Full-mode run is missing its approved spec binding.",
     );
   }
+
+  verifyLandsAfter(root, run, defaultBranch);
+  acquireLease(root, "land", { branch: run.branch, config });
+
+  const returnStatus = (nextStatus: Status): Status => {
+    if (nextStatus.next.step === "held" || nextStatus.next.step === "done") {
+      releaseOwnLandLease(root);
+    }
+    return nextStatus;
+  };
 
   const acceptLandMerge = (mergedTarget: string, mergeHead: string, resolving: boolean): void => {
     const nextLanding: Landing = {
@@ -427,7 +603,7 @@ export function land(root: string): LandResult {
     }
     checkMerge(root, run, merged, config, { resolving, checkPlanUnchanged: true });
     acceptLandMerge(merged, head(root), resolving);
-    return requireStatus(root);
+    return returnStatus(requireStatus(root));
   }
 
   const resolved = (run.resolved?.length ?? 0) > 0;
@@ -445,11 +621,11 @@ export function land(root: string): LandResult {
             : "open review blockers remain",
       },
     });
-    return requireStatus(root);
+    return returnStatus(requireStatus(root));
   }
 
   if (landing.resolving && landing.resolving.target === target) {
-    return requireStatus(root);
+    return returnStatus(requireStatus(root));
   }
 
   if (!isAncestor(root, target, "HEAD")) {
@@ -460,28 +636,28 @@ export function land(root: string): LandResult {
         ...run,
         landing: { ...landing, resolving: { target, conflicts: outcome.conflicts } },
       });
-      return requireStatus(root);
+      return returnStatus(requireStatus(root));
     }
     acceptLandMerge(target, outcome.head, false);
-    return requireStatus(root);
+    return returnStatus(requireStatus(root));
   }
 
   checkFiles(root, target, run.allowedRuleFiles, config);
 
   if (openDifferences(run).length > 0) {
-    return requireStatus(root);
+    return returnStatus(requireStatus(root));
   }
   if (pr.headRefOid !== run.head) {
-    return requireStatus(root);
+    return returnStatus(requireStatus(root));
   }
   if (run.ci?.head !== run.head || run.ci.result !== "passed") {
-    return requireStatus(root);
+    return returnStatus(requireStatus(root));
   }
   if (landing.hold) {
-    return requireStatus(root);
+    return returnStatus(requireStatus(root));
   }
   if (landing.reviewed !== run.head) {
-    return requireStatus(root);
+    return returnStatus(requireStatus(root));
   }
 
   if (!run.autoMerge) {
@@ -489,7 +665,7 @@ export function land(root: string): LandResult {
       ...run,
       landing: { ...landing, hold: "approval did not grant auto-merge" },
     });
-    return requireStatus(root);
+    return returnStatus(requireStatus(root));
   }
 
   const artifactLabel = run.mode === "full" ? "spec" : "plan";
@@ -504,7 +680,7 @@ export function land(root: string): LandResult {
         hold: `approval ledger does not grant auto-merge for this ${artifactLabel}`,
       },
     });
-    return requireStatus(root);
+    return returnStatus(requireStatus(root));
   }
 
   if (run.mode === "full") {
@@ -533,7 +709,7 @@ export function land(root: string): LandResult {
       ...run,
       landing: { ...landing, resolving: { target, conflicts: preLandConflicts } },
     });
-    return requireStatus(root);
+    return returnStatus(requireStatus(root));
   }
 
   gh(root, "pr", "merge", String(pr.number), "--merge", "--match-head-commit", run.head);
@@ -544,6 +720,7 @@ export function land(root: string): LandResult {
   );
   const doneRun: Run = { ...run, done: true };
   save(root, doneRun);
+  releaseOwnLandLease(root);
   const sideEffects = runPostMergeSideEffects(root, doneRun, config);
   return { ...requireStatus(root, () => after), ...sideEffects };
 }
