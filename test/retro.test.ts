@@ -2940,6 +2940,35 @@ describe("auditRetro claim matching", () => {
     expect(result.dispatches[0]!.reason).toContain("d1, d2");
   });
 
+  test("a late follow-up on an old brief leaves the next task's claim tied", () => {
+    const result = auditHistory(() => [
+      prepared("task", "implementer", "h0"),
+      recorded("d1", "task", "implementer", "h0"),
+      accepted(["task", "1"], "h1", "applied"),
+      { ...recorded("d1b", "task", "implementer", "h0"), head: "h1" },
+      prepared("task", "implementer", "h1"),
+      recorded("d2", "task", "implementer", "h1"),
+      accepted(["task", "2"], "h2", "not_applicable"),
+    ]);
+    expect(rows(result)).toEqual([
+      ["d1", "applied", "unverified_claim"],
+      ["d2", "not_applicable", "not_applicable_claimed"],
+    ]);
+    expect(result.warnings).toEqual([]);
+  });
+
+  test("a reviewer re-dispatched without a new brief keeps the first reviewer's claim", () => {
+    const result = auditHistory(() => [
+      prepared("review", "testing", "h0"),
+      recorded("r1", "review", "testing", "h0"),
+      reviewed("testing", "h0", "not_applicable"),
+      recorded("r2", "review", "testing", "h0"),
+      reviewed("testing", "h0", "applied"),
+    ]);
+    expect(rows(result)).toEqual([["r1", "not_applicable", "not_applicable_claimed"]]);
+    expect(result.warnings.join()).toMatch(/testing review .*no new brief was prepared at h0/);
+  });
+
   test("two briefs with one recorded dispatch keep the claim", () => {
     const result = auditHistory(() => [
       prepared("task", "implementer", "h0"),
@@ -2961,7 +2990,7 @@ describe("auditRetro claim matching", () => {
       accepted(["task", "1"], "h1", "applied"),
     ]);
     expect(rows(result)).toEqual([["d1", null, "transcript_unavailable"]]);
-    expect(result.warnings.join()).toMatch(/task 1 .*no brief was prepared at moved/);
+    expect(result.warnings.join()).toMatch(/task 1 .*no new brief was prepared at moved/);
   });
 
   test("commits that can no longer be read leave the claims unknown", () => {

@@ -913,6 +913,10 @@ interface RowClaims {
   untied?: string;
 }
 
+function isSameSpec(a: string | undefined, b: string): boolean {
+  return a !== undefined && (a === b || realpathSafe(a) === realpathSafe(b));
+}
+
 function parseClaims(raw: unknown): Map<string, string> {
   const statuses = new Map<string, string>();
   for (const item of Array.isArray(raw) ? raw : []) {
@@ -964,14 +968,18 @@ function tieClaims(
     );
     const from = input.after < 0 ? -Infinity : Date.parse(entries[input.after]!.at);
     const to = Date.parse(entries[input.index]!.at);
-    // A follow-up may be recorded without a brief of its own, so look past the matched rows.
+    // A follow-up may be recorded without a brief of its own, so look past the matched rows. Its
+    // spec file, when it names a brief, says which head it worked from.
+    const usesSpecOf = (item: RecordedDispatch, row: AuditRow): boolean =>
+      isSameSpec(item.specFile, row.prepared.specFile);
     const extra = recorded.filter((item) => {
       const time = Date.parse(item.recordedAt);
       return (
         roles.includes(item.role) &&
         time > from &&
         time <= to &&
-        !matchedElsewhere.has(item.dispatchId)
+        !matchedElsewhere.has(item.dispatchId) &&
+        (own.some((row) => usesSpecOf(item, row)) || !rows.some((row) => usesSpecOf(item, row)))
       );
     });
     const candidates = new Set([
@@ -983,7 +991,7 @@ function tieClaims(
     if (input.unreadable !== undefined) {
       untied = input.unreadable;
     } else if (own.length === 0) {
-      untied = `Skill claims of ${label} can't be tied to a dispatch: no brief was prepared at ${input.head.slice(0, 7)}.`;
+      untied = `Skill claims of ${label} can't be tied to a dispatch: no new brief was prepared at ${input.head.slice(0, 7)}.`;
     } else if (candidates.size > 1) {
       untied = `Skill claims of ${label} can't be tied to one dispatch: ${[...candidates].join(", ")}.`;
     }
@@ -1047,12 +1055,18 @@ function tieClaims(
       }
       const { role, head: reviewedHead } = item;
       const last = lastReports.get(role);
-      // A report resubmitted without a new brief replaces the claims of the one before it.
+      // A report resubmitted without a new brief or dispatch replaces the claims of the one before it.
       const resubmitted =
         last?.head === reviewedHead &&
         !rows.some(
           ({ prepared }) =>
             prepared.role === role && prepared.index > last.index && prepared.index < index,
+        ) &&
+        !recorded.some(
+          (item) =>
+            item.role === role &&
+            Date.parse(item.recordedAt) > Date.parse(entries[last.index]!.at) &&
+            Date.parse(item.recordedAt) <= Date.parse(entry.at),
         );
       const after = resubmitted ? last.after : (last?.index ?? -1);
       tie({
@@ -1189,12 +1203,7 @@ function matchRecordedDispatch(
     return time >= from && time < to;
   };
   if (prepared.specFile.length > 0) {
-    const preparedReal = realpathSafe(prepared.specFile);
-    const sameSpec = recorded.filter(
-      (item) =>
-        item.specFile !== undefined &&
-        (item.specFile === prepared.specFile || realpathSafe(item.specFile) === preparedReal),
-    );
+    const sameSpec = recorded.filter((item) => isSameSpec(item.specFile, prepared.specFile));
     const bySpec = sameSpec.find(inTime) ?? sameSpec[0];
     if (bySpec) {
       usedIds.add(bySpec.dispatchId);
