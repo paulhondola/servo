@@ -1154,6 +1154,213 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
       transcriptUnavailable: 2,
     });
   });
+
+  test("rejects hyphen-prefixed skill collisions and filters whitespace/system/developer prompt echoes", () => {
+    const { wt, pr, run } = setupMergedWorktreeRun({
+      phase: "audit-edge-cases",
+      prNumber: 405,
+      done: true,
+    });
+    installFakeGh({ "405": pr });
+
+    const specsDir = join(stateDirectory(wt), "specs");
+    mkdirSync(specsDir, { recursive: true, mode: 0o700 });
+    const specPrefix = join(specsDir, "review-correctness-prefix.md");
+    const specWsRole = join(specsDir, "review-security-ws.md");
+    const specSystemRole = join(specsDir, "review-testing-sys.md");
+    const specDevRole = join(specsDir, "review-requirements-dev.md");
+    for (const p of [specPrefix, specWsRole, specSystemRole, specDevRole]) {
+      writeFileSync(p, "# Spec\n", "utf8");
+    }
+
+    save(wt, {
+      ...run,
+      dispatches: [
+        {
+          dispatchId: "d-prefix",
+          step: "review",
+          role: "correctness",
+          specFile: specPrefix,
+          agent: "claude",
+          recordedAt: "2026-12-30T10:01:00.000Z",
+        },
+        {
+          dispatchId: "d-ws",
+          step: "review",
+          role: "security",
+          specFile: specWsRole,
+          agent: "claude",
+          recordedAt: "2026-12-30T10:01:00.000Z",
+        },
+        {
+          dispatchId: "d-sys",
+          step: "review",
+          role: "testing",
+          specFile: specSystemRole,
+          agent: "claude",
+          recordedAt: "2026-12-30T10:01:00.000Z",
+        },
+        {
+          dispatchId: "d-dev",
+          step: "review",
+          role: "requirements",
+          specFile: specDevRole,
+          agent: "claude",
+          recordedAt: "2026-12-30T10:01:00.000Z",
+        },
+      ],
+    });
+
+    writeHistoryLines(wt, "audit-edge-cases.jsonl", [
+      {
+        at: "2026-12-30T10:00:00.000Z",
+        head: run.head,
+        command: ["prepare"],
+        outcome: {
+          step: "review",
+          head: run.head,
+          dispatches: [
+            {
+              role: "correctness",
+              agent: "claude",
+              model: null,
+              specFile: specPrefix,
+              requiredSkills: [{ name: "ponytail", path: "/trusted/skills/ponytail/SKILL.md" }],
+              recommendedSkills: [],
+            },
+            {
+              role: "security",
+              agent: "claude",
+              model: null,
+              specFile: specWsRole,
+              requiredSkills: [
+                { name: "sec-ws-skill", path: "/trusted/skills/sec-ws-skill/SKILL.md" },
+              ],
+              recommendedSkills: [],
+            },
+            {
+              role: "testing",
+              agent: "claude",
+              model: null,
+              specFile: specSystemRole,
+              requiredSkills: [{ name: "sys-skill", path: "/trusted/skills/sys-skill/SKILL.md" }],
+              recommendedSkills: [],
+            },
+            {
+              role: "requirements",
+              agent: "claude",
+              model: null,
+              specFile: specDevRole,
+              requiredSkills: [{ name: "dev-skill", path: "/trusted/skills/dev-skill/SKILL.md" }],
+              recommendedSkills: [],
+            },
+          ],
+        },
+      },
+      {
+        at: "2026-12-30T10:02:00.000Z",
+        head: run.head,
+        command: ["review"],
+        review: {
+          head: run.head,
+          mergeBase: run.base,
+          coverage: [
+            {
+              role: "correctness",
+              head: run.head,
+              status: "ok",
+              evidence: "checked diff",
+              skills_applied: [
+                { name: "ponytail", status: "applied", evidence: "Claimed ponytail skill." },
+              ],
+            },
+            {
+              role: "security",
+              head: run.head,
+              status: "ok",
+              evidence: "checked auth",
+              skills_applied: [
+                { name: "sec-ws-skill", status: "applied", evidence: "Claimed sec-ws-skill." },
+              ],
+            },
+            {
+              role: "testing",
+              head: run.head,
+              status: "ok",
+              evidence: "checked tests",
+              skills_applied: [
+                { name: "sys-skill", status: "applied", evidence: "Claimed sys-skill." },
+              ],
+            },
+            {
+              role: "requirements",
+              head: run.head,
+              status: "ok",
+              evidence: "checked reqs",
+              skills_applied: [
+                { name: "dev-skill", status: "applied", evidence: "Claimed dev-skill." },
+              ],
+            },
+          ],
+          findings: [],
+        },
+      },
+    ]);
+
+    const transcripts: Record<string, OrcaCommandResult> = {
+      "d-prefix": orcaOk({
+        rows: [
+          { role: "tool", text: '{"skill": "ponytail-review"}' },
+          { role: "assistant", text: "Completed review using /ponytail-review." },
+        ],
+      }),
+      "d-ws": orcaOk({
+        rows: [
+          {
+            role: "   ",
+            text: "Mandatory Step 1\nRequired skill: sec-ws-skill (/trusted/skills/sec-ws-skill/SKILL.md)\n- `sec-ws-skill` — `/trusted/skills/sec-ws-skill/SKILL.md`",
+          },
+          { role: "assistant", text: "Auth looks fine." },
+        ],
+      }),
+      "d-sys": orcaOk({
+        rows: [
+          { role: "system", text: "Read /trusted/skills/sys-skill/SKILL.md before responding." },
+          { role: "assistant", text: "Tests look good." },
+        ],
+      }),
+      "d-dev": orcaOk({
+        rows: [
+          { role: "developer", text: "Read /trusted/skills/dev-skill/SKILL.md before responding." },
+          { role: "assistant", text: "Requirements look good." },
+        ],
+      }),
+    };
+
+    const orcaRunner: OrcaRunner = (args) => {
+      if (args[0] === "orchestration" && args[1] === "worker-read") {
+        const idx = args.indexOf("--dispatch");
+        const id = idx >= 0 ? (args[idx + 1] ?? "") : "";
+        return transcripts[id] ?? orcaFail("not_found");
+      }
+      return orcaFail("unexpected");
+    };
+
+    const result = auditRetro(wt, undefined, { orcaRunner });
+    const byRoleSkill = new Map<string, string>();
+    for (const d of result.dispatches) {
+      for (const s of d.skills) {
+        byRoleSkill.set(`${d.role}:${s.name}`, s.verdict);
+      }
+    }
+
+    expect(byRoleSkill.get("correctness:ponytail")).toBe("unverified_claim");
+    expect(byRoleSkill.get("security:sec-ws-skill")).toBe("unverified_claim");
+    expect(byRoleSkill.get("testing:sys-skill")).toBe("unverified_claim");
+    expect(byRoleSkill.get("requirements:dev-skill")).toBe("unverified_claim");
+    expect(result.summary.verified).toBe(0);
+    expect(result.summary.unverifiedClaim).toBe(4);
+  });
 });
 
 describe("archiveRetro", () => {
@@ -1315,13 +1522,20 @@ describe("archiveRetro", () => {
     expect(stats.reviewers.find((r) => r.role === "security")?.unchecked).toBe(1);
     expect(stats.skills.find((s) => s.skillName === "ponytail-review")?.verified).toBe(1);
 
-    // Idempotent re-archive succeeds.
+    // Idempotent re-archive WITHOUT --scores / --audit preserves prior telemetry rows and counts.
     const again = archiveRetro(wt, reportPath, undefined, {
-      scoresPath,
-      auditPath,
       now: new Date("2026-12-30T11:05:00.000Z"),
     });
     expect(again.report.commit).toBe(reportCommit);
+    const statsAfterReArchive = queryStats({ repo: archive.repository });
+    expect(statsAfterReArchive.runs.total).toBe(1);
+    expect(statsAfterReArchive.runs.postMergeFixesTotal).toBe(1);
+    expect(statsAfterReArchive.runs.laterFalloutTotal).toBe(0);
+    expect(statsAfterReArchive.reviewers.find((r) => r.role === "correctness")?.falseAlarm).toBe(2);
+    expect(statsAfterReArchive.reviewers.find((r) => r.role === "security")?.unchecked).toBe(1);
+    expect(
+      statsAfterReArchive.skills.find((s) => s.skillName === "ponytail-review")?.verified,
+    ).toBe(1);
 
     // Different retro commit on same archive key is refused.
     commitFile(wt, reportPath, "# Retro v2\n", "docs: update retro");

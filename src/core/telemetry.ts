@@ -650,8 +650,8 @@ export function recordRunTelemetry(input: RunTelemetryInput): { runKey: string }
          blockers_waived = excluded.blockers_waived,
          blockers_deferred = excluded.blockers_deferred,
          failover_count = excluded.failover_count,
-         post_merge_fixes = excluded.post_merge_fixes,
-         later_fallout = excluded.later_fallout,
+         post_merge_fixes = ${input.postMergeFixes === undefined ? "runs.post_merge_fixes" : "excluded.post_merge_fixes"},
+         later_fallout = ${input.laterFallout === undefined ? "runs.later_fallout" : "excluded.later_fallout"},
          report_path = excluded.report_path,
          report_commit = excluded.report_commit`,
     ).run(
@@ -681,36 +681,40 @@ export function recordRunTelemetry(input: RunTelemetryInput): { runKey: string }
       reportCommit,
     );
 
-    db.prepare("DELETE FROM reviewer_scores WHERE run_key = ?").run(runKey);
-    const insertScore = db.prepare(
-      `INSERT INTO reviewer_scores (run_key, role, confirmed, false_alarm, missed, unchecked)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    );
-    for (const score of reviewerScores) {
-      insertScore.run(
-        runKey,
-        score.role,
-        score.confirmed,
-        score.falseAlarm,
-        score.missed,
-        score.unchecked,
+    if (input.reviewerScores !== undefined) {
+      db.prepare("DELETE FROM reviewer_scores WHERE run_key = ?").run(runKey);
+      const insertScore = db.prepare(
+        `INSERT INTO reviewer_scores (run_key, role, confirmed, false_alarm, missed, unchecked)
+         VALUES (?, ?, ?, ?, ?, ?)`,
       );
+      for (const score of reviewerScores) {
+        insertScore.run(
+          runKey,
+          score.role,
+          score.confirmed,
+          score.falseAlarm,
+          score.missed,
+          score.unchecked,
+        );
+      }
     }
 
-    db.prepare("DELETE FROM skill_audits WHERE run_key = ?").run(runKey);
-    const insertAudit = db.prepare(
-      `INSERT INTO skill_audits (run_key, dispatch_id, role, skill_name, required, verdict)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    );
-    for (const audit of skillAudits) {
-      insertAudit.run(
-        runKey,
-        audit.dispatchId,
-        audit.role,
-        audit.skillName,
-        audit.required,
-        audit.verdict,
+    if (input.skillAudits !== undefined) {
+      db.prepare("DELETE FROM skill_audits WHERE run_key = ?").run(runKey);
+      const insertAudit = db.prepare(
+        `INSERT INTO skill_audits (run_key, dispatch_id, role, skill_name, required, verdict)
+         VALUES (?, ?, ?, ?, ?, ?)`,
       );
+      for (const audit of skillAudits) {
+        insertAudit.run(
+          runKey,
+          audit.dispatchId,
+          audit.role,
+          audit.skillName,
+          audit.required,
+          audit.verdict,
+        );
+      }
     }
   });
 

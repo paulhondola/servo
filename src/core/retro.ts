@@ -951,18 +951,21 @@ function collectClaimedStatuses(
   return { reviewClaims, trailerClaims };
 }
 
-function isUserPromptEntry(entry: OrcaTranscriptEntry): boolean {
-  const role = entry.role?.trim().toLowerCase() ?? null;
-  return role === "user" || role === "human";
+const NON_EVIDENCE_ROLES = new Set(["user", "human", "system", "developer"]);
+
+function normalizeTranscriptRole(role: string | null): string | null {
+  const trimmed = role?.trim().toLowerCase() ?? "";
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 function extractVerifiableTranscriptText(entries: readonly OrcaTranscriptEntry[]): string[] {
   const texts: string[] = [];
   for (const entry of entries) {
-    if (isUserPromptEntry(entry)) {
+    const role = normalizeTranscriptRole(entry.role);
+    if (role !== null && NON_EVIDENCE_ROLES.has(role)) {
       continue;
     }
-    if (entry.role === null) {
+    if (role === null) {
       const filtered = entry.text
         .split(/\r?\n/)
         .filter((line) => !INJECTED_LINE_RE.test(line))
@@ -997,7 +1000,10 @@ function hasSkillEvidence(
     ? new RegExp(`(?:^|[^A-Za-z0-9._-])${escapeRegExp(parentSuffix)}(?:$|[^A-Za-z0-9._-])`)
     : null;
   const escapedName = escapeRegExp(skill.name);
-  const skillFieldRe = new RegExp(`["']?skill["']?\\s*[:=]\\s*["']?${escapedName}\\b`, "i");
+  const skillFieldRe = new RegExp(
+    `["']?skill["']?\\s*[:=]\\s*["']?${escapedName}(?:$|[^A-Za-z0-9._-])`,
+    "i",
+  );
   const slashInvokeRe = new RegExp(
     `(?:^|[\\s"'\`(\\[])/${escapedName}(?:$|[\\s"'\`),.:;!\\]])`,
     "i",
@@ -1630,7 +1636,7 @@ function writeTelemetryForArchive(
   historyEntries: readonly HistoryEvent[],
   options: {
     scores: ReturnType<typeof parseScoresFile> | null;
-    skillAudits: SkillAuditRecordInput[];
+    skillAudits: SkillAuditRecordInput[] | undefined;
     archivedAt: string;
   },
 ): void {
@@ -1656,12 +1662,16 @@ function writeTelemetryForArchive(
     blockersWaived: metrics.blockersWaived,
     blockersDeferred: metrics.blockersDeferred,
     failoverCount: metrics.failoverCount,
-    postMergeFixes: options.scores?.postMergeFixes ?? 0,
-    laterFallout: options.scores?.laterFallout ?? 0,
+    ...(options.scores !== null
+      ? {
+          postMergeFixes: options.scores.postMergeFixes,
+          laterFallout: options.scores.laterFallout,
+          reviewerScores: options.scores.reviewers,
+        }
+      : {}),
+    ...(options.skillAudits !== undefined ? { skillAudits: options.skillAudits } : {}),
     reportPath: archive.report.path,
     reportCommit: archive.report.commit,
-    reviewerScores: options.scores?.reviewers ?? [],
-    skillAudits: options.skillAudits,
   });
 }
 
@@ -1726,7 +1736,7 @@ export function archiveRetro(
   const scores =
     options?.scoresPath !== undefined ? parseScoresFile(root, options.scoresPath) : null;
   const skillAudits =
-    options?.auditPath !== undefined ? parseAuditFile(root, options.auditPath) : [];
+    options?.auditPath !== undefined ? parseAuditFile(root, options.auditPath) : undefined;
 
   const reportCommit = head(root);
   const archivedAt = (options?.now ?? new Date()).toISOString();
