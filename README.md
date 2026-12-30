@@ -259,17 +259,3 @@ Reference configs and Layer 4 deterministic example hooks live under `examples/`
 | `servo watch list\|add\|bump\|remove [...]`                                                                                   | Manage the global `~/.local/state/servo/lessons/watch.jsonl` ledger atomically with symlink checks (works outside a git repo)                                               |
 
 </details>
-
----
-
-## Roadmap
-
-Full design details live in [docs/spec.md](docs/spec.md).
-
-| Milestone | Scope                                                                                                                                                                                                                                                                                             | Status          |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| **M1**    | Generalized Core CLI on Bun, `.servo/config.toml`, Spec-level Green Flag, `--fast`, `servo setup` ([plan](docs/plans/2026-12-28-milestone-1-core-cli.md))                                                                                                                                         | **Implemented** |
-| **M2**    | Canonical `prompts/`, `src/core/skills.ts` (4-layer skill enforcement), `servo prepare`, global Orca skills ([design](docs/specs/2026-12-28-milestone-2-design.md) · [plan](docs/plans/2026-12-28-milestone-2-prompts-skills-prepare.md))                                                         | **Implemented** |
-| **M3**    | `servo` Orca Bot (`bot/SOUL.md`), `watch-pr`, opt-in GitHub Projects v2 board & scrubbed `later` issues                                                                                                                                                                                           | **Implemented** |
-| **M4**    | 3-tier parallel delivery (Project Head + per-phase Bot chats), `resources.sqlite` leases, Claude → Antigravity failover, `servo fleet` & `agent-context` ([design](docs/specs/2026-12-30-milestone-4-design.md) · [plan](docs/plans/2026-12-30-milestone-4-parallel-delivery-leases-failover.md)) | **Implemented** |
-| **M5**    | Two-tier `/servo-retro`, `telemetry.sqlite` + `servo stats`, global `lessons/watch.jsonl` + `servo watch`, Layer 3 transcript skill-attestation audit ([design](docs/specs/2026-12-30-milestone-5-design.md))                                                                                     | **Implemented** |
