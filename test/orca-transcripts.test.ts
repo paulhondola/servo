@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   getOrcaSearchStatus,
+  readLocalSessionTranscript,
   readOrcaWorkerTranscript,
   searchOrcaSessions,
   type OrcaRunner,
@@ -83,7 +87,7 @@ describe("readOrcaWorkerTranscript", () => {
           "--source",
           "transcript",
           "--limit",
-          "100",
+          "1000",
           "--json",
         ],
         timeoutMs: 10_000,
@@ -97,7 +101,7 @@ describe("readOrcaWorkerTranscript", () => {
           "--source",
           "transcript",
           "--limit",
-          "100",
+          "1000",
           "--json",
           "--cursor",
           "c2",
@@ -113,7 +117,7 @@ describe("readOrcaWorkerTranscript", () => {
           "--source",
           "transcript",
           "--limit",
-          "100",
+          "1000",
           "--json",
           "--cursor",
           "c3",
@@ -179,6 +183,235 @@ describe("readOrcaWorkerTranscript", () => {
     expect(result.available).toBe(true);
     expect(result.entries).toHaveLength(1);
     expect(result.entries[0]!.text).toBe(JSON.stringify(toolRow));
+  });
+
+  test("parses nested Orca result.transcript.messages with blocks and clean tail-cursor EOF", () => {
+    let callCount = 0;
+    const result = readOrcaWorkerTranscript("ctx_nested", {
+      runner: (args) => {
+        callCount += 1;
+        if (callCount === 1) {
+          expect(args).not.toContain("--cursor");
+          return {
+            ok: true,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                dispatchId: "ctx_nested",
+                source: "transcript",
+                provider: "antigravity",
+                transcript: {
+                  messages: [
+                    {
+                      role: "user",
+                      blocks: [{ type: "text", text: "Mandatory Step 1: read break-ui" }],
+                    },
+                    {
+                      role: "assistant",
+                      blocks: [
+                        {
+                          type: "tool-call",
+                          name: "read_file",
+                          input: { file_path: "/Users/dev/.agents/skills/break-ui/SKILL.md" },
+                        },
+                        {
+                          type: "tool-result",
+                          output: "# Breaking UI",
+                        },
+                      ],
+                    },
+                  ],
+                  nextCursor: "owr1_eof",
+                  limited: true,
+                  returnedMessageCount: 2,
+                },
+                cursor: "owr1_eof",
+              },
+            }),
+            stderr: "",
+          };
+        }
+        expect(args).toContain("--cursor");
+        expect(args).toContain("owr1_eof");
+        return {
+          ok: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              dispatchId: "ctx_nested",
+              source: "transcript",
+              transcript: {
+                messages: [],
+                nextCursor: "owr1_eof",
+                limited: false,
+                returnedMessageCount: 0,
+              },
+              cursor: "owr1_eof",
+            },
+          }),
+          stderr: "",
+        };
+      },
+    });
+
+    expect(callCount).toBe(2);
+    expect(result.available).toBe(true);
+    expect(result.truncated).toBe(false);
+    expect(result.warning).toBeUndefined();
+    expect(result.entries).toHaveLength(2);
+    expect(result.entries[0]?.role).toBe("user");
+    expect(result.entries[0]?.text).toContain("Mandatory Step 1");
+    expect(result.entries[1]?.role).toBe("assistant");
+    expect(result.entries[1]?.text).toContain("/Users/dev/.agents/skills/break-ui/SKILL.md");
+    expect(result.entries[1]?.text).toContain("# Breaking UI");
+  });
+
+  test("marks truncated when nested result.transcript hits the page limit", () => {
+    let calls = 0;
+    const result = readOrcaWorkerTranscript("ctx_clipped", {
+      limit: 2,
+      runner: () => {
+        calls += 1;
+        return {
+          ok: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              transcript: {
+                messages:
+                  calls === 1
+                    ? [
+                        { role: "assistant", blocks: [{ type: "text", text: "m1" }] },
+                        { role: "assistant", blocks: [{ type: "text", text: "m2" }] },
+                      ]
+                    : [],
+                nextCursor: "owr1_tail",
+                limited: calls === 1,
+                returnedMessageCount: calls === 1 ? 2 : 0,
+              },
+            },
+          }),
+          stderr: "",
+        };
+      },
+    });
+
+    expect(calls).toBe(2);
+    expect(result.available).toBe(true);
+    expect(result.truncated).toBe(true);
+    expect(result.warning).toContain("limit=2");
+    expect(result.entries).toHaveLength(2);
+  });
+
+  test("detects Orca server-side tail cap via owr1_ cursor position even below requested limit", () => {
+    const tailCursor = `owr1_${Buffer.from(
+      JSON.stringify({ v: 1, d: "ctx_capped", s: "transcript", i: "abc", p: 98 }),
+    ).toString("base64url")}`;
+    let calls = 0;
+    const result = readOrcaWorkerTranscript("ctx_capped", {
+      limit: 1_000,
+      runner: () => {
+        calls += 1;
+        return {
+          ok: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              transcript: {
+                messages:
+                  calls === 1
+                    ? Array.from({ length: 50 }, (_, idx) => ({
+                        role: "assistant",
+                        blocks: [{ type: "text", text: `tail-${idx}` }],
+                      }))
+                    : [],
+                nextCursor: tailCursor,
+                limited: calls === 1,
+                returnedMessageCount: calls === 1 ? 50 : 0,
+              },
+            },
+          }),
+          stderr: "",
+        };
+      },
+    });
+
+    expect(calls).toBe(2);
+    expect(result.available).toBe(true);
+    expect(result.truncated).toBe(true);
+    expect(result.warning).toContain("last 50 of 98");
+    expect(result.entries).toHaveLength(50);
+  });
+
+  test("readLocalSessionTranscript parses Antigravity and Claude JSONL, preserves user/assistant roles, and rejects symlinks or mismatched dispatchId", () => {
+    const dir = mkdtempSync(join(tmpdir(), "servo-local-transcript-"));
+    try {
+      const agyFile = join(dir, "transcript_full.jsonl");
+      writeFileSync(
+        agyFile,
+        [
+          JSON.stringify({
+            step_index: 0,
+            source: "USER_EXPLICIT",
+            type: "USER_INPUT",
+            content: "Your dispatch ID is ctx_agy_1. Mandatory Step 1: /skills/fake/SKILL.md",
+          }),
+          JSON.stringify({
+            step_index: 1,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            tool_calls: [{ name: "read_file", args: { Path: "/skills/real/SKILL.md" } }],
+          }),
+        ].join("\n"),
+        "utf8",
+      );
+
+      const agy = readLocalSessionTranscript(agyFile, "ctx_agy_1");
+      expect(agy.available).toBe(true);
+      expect(agy.entries).toHaveLength(2);
+      expect(agy.entries[0]?.role).toBe("user");
+      expect(agy.entries[1]?.role).toBe("assistant");
+      expect(agy.entries[1]?.text).toContain("/skills/real/SKILL.md");
+
+      const mismatch = readLocalSessionTranscript(agyFile, "ctx_other");
+      expect(mismatch.available).toBe(false);
+      expect(mismatch.warning).toContain("did not match dispatchId");
+
+      const linkPath = join(dir, "link.jsonl");
+      symlinkSync(agyFile, linkPath);
+      const symResult = readLocalSessionTranscript(linkPath, "ctx_agy_1");
+      expect(symResult.available).toBe(false);
+      expect(symResult.warning).toContain("symlink");
+
+      const claudeFile = join(dir, "claude.jsonl");
+      writeFileSync(
+        claudeFile,
+        [
+          JSON.stringify({
+            type: "user",
+            message: { role: "user", content: "Dispatch ctx_claude_1 prompt" },
+          }),
+          JSON.stringify({
+            type: "assistant",
+            message: {
+              role: "assistant",
+              content: [
+                { type: "tool_use", name: "Read", input: { file_path: "/skills/tdd/SKILL.md" } },
+              ],
+            },
+          }),
+        ].join("\n"),
+        "utf8",
+      );
+      const claude = readLocalSessionTranscript(claudeFile, "ctx_claude_1");
+      expect(claude.available).toBe(true);
+      expect(claude.entries).toHaveLength(2);
+      expect(claude.entries[0]?.role).toBe("user");
+      expect(claude.entries[1]?.role).toBe("assistant");
+      expect(claude.entries[1]?.text).toContain("/skills/tdd/SKILL.md");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("guards against repeated cursors and respects maxPages cap", () => {
