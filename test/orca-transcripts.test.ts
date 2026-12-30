@@ -1,0 +1,587 @@
+import { describe, expect, test } from "bun:test";
+
+import {
+  getOrcaSearchStatus,
+  readOrcaWorkerTranscript,
+  searchOrcaSessions,
+  type OrcaRunner,
+} from "../src/adapters/orca.ts";
+
+describe("readOrcaWorkerTranscript", () => {
+  test("paginates across pages, passes exact flags, and normalizes rows/messages/entries objects and strings", () => {
+    const calls: Array<{ args: readonly string[]; timeoutMs?: number }> = [];
+    const runner: OrcaRunner = (args, options) => {
+      calls.push({ args, timeoutMs: options?.timeoutMs });
+      if (calls.length === 1) {
+        return {
+          ok: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              rows: [
+                { role: "assistant", kind: "message", text: "Reading skill file." },
+                "plain row string",
+              ],
+              nextCursor: "c2",
+            },
+          }),
+          stderr: "",
+        };
+      }
+      if (calls.length === 2) {
+        return {
+          ok: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              messages: [
+                {
+                  role: "assistant",
+                  type: "tool_use",
+                  content: [{ type: "text", text: "Read /skills/tdd/SKILL.md" }],
+                },
+                {
+                  role: "user",
+                  kind: "prompt",
+                  content: "Mandatory Step 1",
+                },
+              ],
+              nextCursor: "c3",
+            },
+          }),
+          stderr: "",
+        };
+      }
+      return {
+        ok: true,
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            entries: [
+              {
+                role: "tool",
+                event: "result",
+                body: "done",
+              },
+            ],
+            nextCursor: null,
+          },
+        }),
+        stderr: "",
+      };
+    };
+
+    const result = readOrcaWorkerTranscript("disp-1", { runner });
+
+    expect(calls).toEqual([
+      {
+        args: [
+          "orchestration",
+          "worker-read",
+          "--dispatch",
+          "disp-1",
+          "--source",
+          "transcript",
+          "--limit",
+          "100",
+          "--json",
+        ],
+        timeoutMs: 10_000,
+      },
+      {
+        args: [
+          "orchestration",
+          "worker-read",
+          "--dispatch",
+          "disp-1",
+          "--source",
+          "transcript",
+          "--limit",
+          "100",
+          "--json",
+          "--cursor",
+          "c2",
+        ],
+        timeoutMs: 10_000,
+      },
+      {
+        args: [
+          "orchestration",
+          "worker-read",
+          "--dispatch",
+          "disp-1",
+          "--source",
+          "transcript",
+          "--limit",
+          "100",
+          "--json",
+          "--cursor",
+          "c3",
+        ],
+        timeoutMs: 10_000,
+      },
+    ]);
+
+    expect(result.available).toBe(true);
+    expect(result.dispatchId).toBe("disp-1");
+    expect(result.source).toBe("transcript");
+    expect(result.truncated).toBe(false);
+    expect(result.warning).toBeUndefined();
+    expect(result.entries).toHaveLength(5);
+
+    expect(result.entries[0]).toEqual({
+      untrusted: true,
+      role: "assistant",
+      kind: "message",
+      text: "Reading skill file.",
+      raw: JSON.stringify({ role: "assistant", kind: "message", text: "Reading skill file." }),
+    });
+    expect(result.entries[1]).toEqual({
+      untrusted: true,
+      role: null,
+      kind: null,
+      text: "plain row string",
+      raw: "plain row string",
+    });
+    expect(result.entries[2]?.untrusted).toBe(true);
+    expect(result.entries[2]?.role).toBe("assistant");
+    expect(result.entries[2]?.kind).toBe("tool_use");
+    expect(result.entries[2]?.text).toContain("Read /skills/tdd/SKILL.md");
+    expect(result.entries[3]).toEqual({
+      untrusted: true,
+      role: "user",
+      kind: "prompt",
+      text: "Mandatory Step 1",
+      raw: JSON.stringify({ role: "user", kind: "prompt", content: "Mandatory Step 1" }),
+    });
+    expect(result.entries[4]).toEqual({
+      untrusted: true,
+      role: "tool",
+      kind: "result",
+      text: "done",
+      raw: JSON.stringify({ role: "tool", event: "result", body: "done" }),
+    });
+  });
+
+  test("guards against repeated cursors and respects maxPages cap", () => {
+    let repeatedCalls = 0;
+    const repeatedCursorRunner: OrcaRunner = () => {
+      repeatedCalls += 1;
+      return {
+        ok: true,
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            items: [{ role: "assistant", kind: "text", text: `page-${repeatedCalls}` }],
+            nextCursor: "c2",
+          },
+        }),
+        stderr: "",
+      };
+    };
+
+    const repeated = readOrcaWorkerTranscript("disp-loop", {
+      runner: repeatedCursorRunner,
+      source: "auto",
+      limit: 25,
+      timeoutMs: 2_500,
+    });
+    expect(repeatedCalls).toBe(2);
+    expect(repeated.available).toBe(true);
+    expect(repeated.source).toBe("auto");
+    expect(repeated.truncated).toBe(true);
+    expect(repeated.entries).toHaveLength(2);
+    expect(repeated.warning).toContain("cursor");
+
+    let cappedCalls = 0;
+    const cappedRunner: OrcaRunner = () => {
+      cappedCalls += 1;
+      return {
+        ok: true,
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            rows: [{ role: "assistant", text: `page-${cappedCalls}` }],
+            nextCursor: `c${cappedCalls + 1}`,
+          },
+        }),
+        stderr: "",
+      };
+    };
+
+    const capped = readOrcaWorkerTranscript("disp-cap", {
+      runner: cappedRunner,
+      maxPages: 2,
+    });
+    expect(cappedCalls).toBe(2);
+    expect(capped.available).toBe(true);
+    expect(capped.truncated).toBe(true);
+    expect(capped.entries).toHaveLength(2);
+    expect(capped.warning).toContain("2");
+  });
+
+  test("handles ok: false, transcript_required, source_changed, non-zero exit, timeout, and malformed JSON", () => {
+    const transcriptRequired = readOrcaWorkerTranscript("disp-req", {
+      runner: () => ({
+        ok: true,
+        stdout: JSON.stringify({
+          ok: false,
+          error: "transcript_required",
+        }),
+        stderr: "",
+      }),
+    });
+    expect(transcriptRequired.available).toBe(false);
+    expect(transcriptRequired.entries).toEqual([]);
+    expect(transcriptRequired.truncated).toBe(false);
+    expect(transcriptRequired.reason).toBe("transcript_required");
+    expect(transcriptRequired.warning).toBeTruthy();
+
+    const sourceChangedEnvelope = readOrcaWorkerTranscript("disp-changed", {
+      runner: () => ({
+        ok: true,
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            available: false,
+            reason: "source_changed",
+          },
+        }),
+        stderr: "",
+      }),
+    });
+    expect(sourceChangedEnvelope.available).toBe(false);
+    expect(sourceChangedEnvelope.entries).toEqual([]);
+    expect(sourceChangedEnvelope.truncated).toBe(false);
+    expect(sourceChangedEnvelope.reason).toBe("source_changed");
+
+    const notFoundNestedError = readOrcaWorkerTranscript("disp-missing", {
+      runner: () => ({
+        ok: true,
+        stdout: JSON.stringify({
+          ok: false,
+          error: { code: "not_found", message: "dispatch missing" },
+        }),
+        stderr: "",
+      }),
+    });
+    expect(notFoundNestedError.available).toBe(false);
+    expect(notFoundNestedError.reason).toBe("not_found");
+    expect(notFoundNestedError.warning).toContain("dispatch missing");
+
+    let page = 0;
+    const midPageSourceChanged = readOrcaWorkerTranscript("disp-mid-change", {
+      runner: () => {
+        page += 1;
+        if (page === 1) {
+          return {
+            ok: true,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                rows: [{ role: "assistant", text: "first" }],
+                nextCursor: "c2",
+              },
+            }),
+            stderr: "",
+          };
+        }
+        return {
+          ok: true,
+          stdout: JSON.stringify({
+            ok: false,
+            reason: "source_changed",
+            error: "transcript rotated",
+          }),
+          stderr: "",
+        };
+      },
+    });
+    expect(midPageSourceChanged.available).toBe(false);
+    expect(midPageSourceChanged.entries).toEqual([]);
+    expect(midPageSourceChanged.reason).toBe("source_changed");
+
+    const nonZero = readOrcaWorkerTranscript("disp-exit", {
+      runner: () => ({
+        ok: false,
+        stdout: "",
+        stderr: "daemon offline",
+        error: "exit code 1",
+      }),
+    });
+    expect(nonZero.available).toBe(false);
+    expect(nonZero.entries).toEqual([]);
+    expect(nonZero.warning).toContain("exit code 1");
+
+    const timeout = readOrcaWorkerTranscript("disp-timeout", {
+      runner: () => ({
+        ok: false,
+        stdout: "",
+        stderr: "",
+        error: "timed out after 10000ms",
+      }),
+    });
+    expect(timeout.available).toBe(false);
+    expect(timeout.entries).toEqual([]);
+    expect(timeout.warning).toContain("timed out");
+
+    const malformed = readOrcaWorkerTranscript("disp-bad-json", {
+      runner: () => ({
+        ok: true,
+        stdout: "{invalid",
+        stderr: "",
+      }),
+    });
+    expect(malformed.available).toBe(false);
+    expect(malformed.entries).toEqual([]);
+    expect(malformed.warning).toContain("invalid JSON");
+
+    const emptyId = readOrcaWorkerTranscript("   ", {
+      runner: () => {
+        throw new Error("should not call runner for empty dispatchId");
+      },
+    });
+    expect(emptyId.available).toBe(false);
+    expect(emptyId.entries).toEqual([]);
+    expect(emptyId.warning).toBeTruthy();
+  });
+});
+
+describe("getOrcaSearchStatus", () => {
+  test("parses index status payload and passes exact flags", () => {
+    let seenArgs: readonly string[] = [];
+    let seenTimeout: number | undefined;
+    const status = getOrcaSearchStatus({
+      runner: (args, options) => {
+        seenArgs = args;
+        seenTimeout = options?.timeoutMs;
+        return {
+          ok: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              enabled: true,
+              phase: "current",
+              filesIndexed: 11656,
+              sessionsByAgent: {
+                antigravity: 138,
+                claude: 10156,
+                invalid: "ignored",
+              },
+            },
+          }),
+          stderr: "",
+        };
+      },
+    });
+
+    expect(seenArgs).toEqual(["search", "--index-status", "--json"]);
+    expect(seenTimeout).toBe(10_000);
+    expect(status).toEqual({
+      available: true,
+      enabled: true,
+      phase: "current",
+      filesIndexed: 11656,
+      sessionsByAgent: {
+        antigravity: 138,
+        claude: 10156,
+      },
+    });
+  });
+
+  test("degrades cleanly on failure or malformed JSON", () => {
+    const failed = getOrcaSearchStatus({
+      runner: () => ({
+        ok: false,
+        stdout: "",
+        stderr: "connection refused",
+        error: "ENOENT",
+      }),
+    });
+    expect(failed.available).toBe(false);
+    expect(failed.enabled).toBe(false);
+    expect(failed.phase).toBeNull();
+    expect(failed.filesIndexed).toBeNull();
+    expect(failed.sessionsByAgent).toEqual({});
+    expect(failed.warning).toBeTruthy();
+
+    const malformed = getOrcaSearchStatus({
+      runner: () => ({
+        ok: true,
+        stdout: "not-json",
+        stderr: "",
+      }),
+    });
+    expect(malformed.available).toBe(false);
+    expect(malformed.enabled).toBe(false);
+    expect(malformed.sessionsByAgent).toEqual({});
+    expect(malformed.warning).toContain("invalid JSON");
+  });
+});
+
+describe("searchOrcaSessions", () => {
+  test("passes exact flags, tags every hit untrusted: true, extracts evidence.snippet and source.filePath, and detects truncation", () => {
+    let seenArgs: readonly string[] = [];
+    let seenTimeout: number | undefined;
+    const result = searchOrcaSessions("slug", {
+      path: "/repo/wt",
+      since: "2026-12-30T00:00:00Z",
+      agent: "claude",
+      limit: 10,
+      sort: "newest",
+      runner: (args, options) => {
+        seenArgs = args;
+        seenTimeout = options?.timeoutMs;
+        return {
+          ok: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              hits: [
+                {
+                  agent: "claude",
+                  sessionId: "sess-1",
+                  title: "Fix slug parsing",
+                  cwd: "/repo/wt",
+                  branch: "feat/slug",
+                  updatedAt: "2026-12-30T08:00:00Z",
+                  messageCount: 42,
+                  evidence: { snippet: "found slug in parser" },
+                  source: { filePath: "/sessions/sess-1.jsonl" },
+                },
+                {
+                  agent: "antigravity",
+                  sessionId: "sess-2",
+                  title: null,
+                  cwd: null,
+                  branch: null,
+                  updatedAt: null,
+                  messageCount: null,
+                  evidence: null,
+                  source: null,
+                },
+                { agent: "claude" },
+                null,
+              ],
+              truncated: { candidates: true },
+              page: { hasMore: false },
+            },
+          }),
+          stderr: "",
+        };
+      },
+    });
+
+    expect(seenArgs).toEqual([
+      "search",
+      "slug",
+      "--path",
+      "/repo/wt",
+      "--since",
+      "2026-12-30T00:00:00Z",
+      "--agent",
+      "claude",
+      "--limit",
+      "10",
+      "--sort",
+      "newest",
+      "--json",
+    ]);
+    expect(seenTimeout).toBe(10_000);
+    expect(result).toEqual({
+      available: true,
+      hits: [
+        {
+          untrusted: true,
+          agent: "claude",
+          sessionId: "sess-1",
+          title: "Fix slug parsing",
+          cwd: "/repo/wt",
+          branch: "feat/slug",
+          updatedAt: "2026-12-30T08:00:00Z",
+          messageCount: 42,
+          snippet: "found slug in parser",
+          sourcePath: "/sessions/sess-1.jsonl",
+        },
+        {
+          untrusted: true,
+          agent: "antigravity",
+          sessionId: "sess-2",
+          title: null,
+          cwd: null,
+          branch: null,
+          updatedAt: null,
+          messageCount: null,
+          snippet: null,
+          sourcePath: null,
+        },
+      ],
+      truncated: true,
+    });
+  });
+
+  test("uses default limit/sort and marks truncated when page.hasMore is true", () => {
+    let seenArgs: readonly string[] = [];
+    const result = searchOrcaSessions("retro", {
+      runner: (args) => {
+        seenArgs = args;
+        return {
+          ok: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              hits: [],
+              truncated: { candidates: false },
+              page: { hasMore: true },
+            },
+          }),
+          stderr: "",
+        };
+      },
+    });
+
+    expect(seenArgs).toEqual(["search", "retro", "--limit", "20", "--sort", "newest", "--json"]);
+    expect(result).toEqual({
+      available: true,
+      hits: [],
+      truncated: true,
+    });
+  });
+
+  test("degrades cleanly when Orca fails or returns malformed JSON", () => {
+    const failed = searchOrcaSessions("slug", {
+      runner: () => ({
+        ok: false,
+        stdout: "",
+        stderr: "search offline",
+        error: "exit code 1",
+      }),
+    });
+    expect(failed.available).toBe(false);
+    expect(failed.hits).toEqual([]);
+    expect(failed.truncated).toBe(false);
+    expect(failed.warning).toContain("exit code 1");
+
+    const malformed = searchOrcaSessions("slug", {
+      runner: () => ({
+        ok: true,
+        stdout: "{bad",
+        stderr: "",
+      }),
+    });
+    expect(malformed.available).toBe(false);
+    expect(malformed.hits).toEqual([]);
+    expect(malformed.truncated).toBe(false);
+    expect(malformed.warning).toContain("invalid JSON");
+
+    const emptyQuery = searchOrcaSessions("   ", {
+      runner: () => {
+        throw new Error("should not call runner for empty query");
+      },
+    });
+    expect(emptyQuery.available).toBe(false);
+    expect(emptyQuery.hits).toEqual([]);
+    expect(emptyQuery.truncated).toBe(false);
+    expect(emptyQuery.warning).toBeTruthy();
+  });
+});

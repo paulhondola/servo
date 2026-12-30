@@ -1,6 +1,11 @@
 import { realpathSync } from "node:fs";
 
 const DEFAULT_TIMEOUT_MS = 5_000;
+const DEFAULT_QUERY_TIMEOUT_MS = 10_000;
+const DEFAULT_TRANSCRIPT_LIMIT = 100;
+const DEFAULT_TRANSCRIPT_MAX_PAGES = 10;
+const DEFAULT_SEARCH_LIMIT = 20;
+const KNOWN_UNAVAILABLE_REASONS = ["transcript_required", "source_changed", "not_found"] as const;
 const TERMINAL_WORKER_STATES = new Set([
   "succeeded",
   "failed",
@@ -40,6 +45,53 @@ export interface OrcaWorkerSummary {
 export interface OrcaWorkersResult {
   available: boolean;
   workers: OrcaWorkerSummary[];
+  warning?: string;
+}
+
+export interface OrcaTranscriptEntry {
+  untrusted: true;
+  role: string | null;
+  kind: string | null;
+  text: string;
+  raw: string;
+}
+
+export interface OrcaWorkerTranscriptResult {
+  available: boolean;
+  dispatchId: string;
+  source: string;
+  reason?: string;
+  entries: OrcaTranscriptEntry[];
+  truncated: boolean;
+  warning?: string;
+}
+
+export interface OrcaSearchStatusResult {
+  available: boolean;
+  enabled: boolean;
+  phase: string | null;
+  filesIndexed: number | null;
+  sessionsByAgent: Record<string, number>;
+  warning?: string;
+}
+
+export interface OrcaSearchHit {
+  untrusted: true;
+  agent: string;
+  sessionId: string;
+  title: string | null;
+  cwd: string | null;
+  branch: string | null;
+  updatedAt: string | null;
+  messageCount: number | null;
+  snippet: string | null;
+  sourcePath: string | null;
+}
+
+export interface OrcaSearchResult {
+  available: boolean;
+  hits: OrcaSearchHit[];
+  truncated: boolean;
   warning?: string;
 }
 
@@ -232,5 +284,402 @@ export function listOrcaWorkers(options?: {
   return {
     available: true,
     workers,
+  };
+}
+
+function positiveInt(value: number | undefined, fallback: number): number {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 1) {
+    return Math.floor(value);
+  }
+  return fallback;
+}
+
+function extractKnownReason(text: string): string | undefined {
+  const lowered = text.toLowerCase();
+  for (const code of KNOWN_UNAVAILABLE_REASONS) {
+    if (lowered.includes(code)) {
+      return code;
+    }
+  }
+  return undefined;
+}
+
+function parseTranscriptEnvelope(
+  outcome: OrcaCommandResult,
+): { ok: true; result: Record<string, unknown> } | { ok: false; reason?: string; warning: string } {
+  if (!outcome.ok) {
+    const detail = outcome.error?.trim() || outcome.stderr.trim() || "command failed";
+    const reason = extractKnownReason(detail) ?? extractKnownReason(outcome.stderr);
+    return {
+      ok: false,
+      ...(reason !== undefined ? { reason } : {}),
+      warning: `Orca transcript unavailable: ${detail}`,
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(outcome.stdout);
+  } catch {
+    return { ok: false, warning: "Orca transcript returned invalid JSON." };
+  }
+
+  if (!isRecord(parsed)) {
+    return { ok: false, warning: "Orca transcript returned unexpected JSON envelope." };
+  }
+
+  if (parsed.ok !== true) {
+    const errorObj = isRecord(parsed.error) ? parsed.error : null;
+    const errorCode =
+      errorObj !== null ? (nonEmptyString(errorObj.code) ?? nonEmptyString(errorObj.reason)) : null;
+    const detail =
+      nonEmptyString(parsed.error) ??
+      (errorObj !== null ? (nonEmptyString(errorObj.message) ?? errorCode) : null) ??
+      (parsed.ok === false ? "reported ok: false" : "missing ok: true");
+    const reason =
+      nonEmptyString(parsed.reason) ??
+      nonEmptyString(parsed.code) ??
+      errorCode ??
+      extractKnownReason(detail);
+    return {
+      ok: false,
+      ...(reason !== null && reason !== undefined ? { reason } : {}),
+      warning: `Orca transcript unavailable: ${detail}`,
+    };
+  }
+
+  if (!isRecord(parsed.result)) {
+    return { ok: false, warning: "Orca transcript returned missing result object." };
+  }
+
+  const unavailableReason = nonEmptyString(parsed.result.unavailableReason);
+  if (parsed.result.available === false || unavailableReason !== null) {
+    const reason = nonEmptyString(parsed.result.reason) ?? unavailableReason ?? undefined;
+    return {
+      ok: false,
+      ...(reason !== undefined ? { reason } : {}),
+      warning: `Orca transcript unavailable: ${reason ?? "unavailable"}`,
+    };
+  }
+
+  return { ok: true, result: parsed.result };
+}
+
+function contentToText(value: unknown): string | null {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    const parts: string[] = [];
+    for (const part of value) {
+      if (typeof part === "string") {
+        parts.push(part);
+      } else if (isRecord(part)) {
+        if (typeof part.text === "string") {
+          parts.push(part.text);
+        } else {
+          const nested = contentToText(part.content);
+          parts.push(nested ?? JSON.stringify(part));
+        }
+      } else if (part !== null && part !== undefined) {
+        parts.push(String(part));
+      }
+    }
+    return parts.join("\n");
+  }
+  if (isRecord(value)) {
+    if (typeof value.text === "string") {
+      return value.text;
+    }
+    if (typeof value.content === "string") {
+      return value.content;
+    }
+    return JSON.stringify(value);
+  }
+  return null;
+}
+
+function extractTranscriptText(item: Record<string, unknown>, raw: string): string {
+  for (const field of [item.text, item.content, item.message, item.body, item.summary]) {
+    const extracted = contentToText(field);
+    if (extracted !== null) {
+      return extracted;
+    }
+  }
+  return raw;
+}
+
+function extractTranscriptEntries(result: Record<string, unknown>): OrcaTranscriptEntry[] {
+  const rawItems = Array.isArray(result.rows)
+    ? result.rows
+    : Array.isArray(result.messages)
+      ? result.messages
+      : Array.isArray(result.entries)
+        ? result.entries
+        : Array.isArray(result.items)
+          ? result.items
+          : [];
+
+  const entries: OrcaTranscriptEntry[] = [];
+  for (const item of rawItems) {
+    if (typeof item === "string") {
+      entries.push({ untrusted: true, role: null, kind: null, text: item, raw: item });
+      continue;
+    }
+    if (!isRecord(item)) {
+      continue;
+    }
+    const raw = JSON.stringify(item);
+    entries.push({
+      untrusted: true,
+      role: nonEmptyString(item.role) ?? nonEmptyString(item.sender) ?? nonEmptyString(item.author),
+      kind: nonEmptyString(item.kind) ?? nonEmptyString(item.type) ?? nonEmptyString(item.event),
+      text: extractTranscriptText(item, raw),
+      raw,
+    });
+  }
+  return entries;
+}
+
+/** Query a worker's read-only transcript pages (`orca orchestration worker-read`). */
+export function readOrcaWorkerTranscript(
+  dispatchId: string,
+  options?: {
+    source?: "transcript" | "auto";
+    limit?: number;
+    maxPages?: number;
+    runner?: OrcaRunner;
+    timeoutMs?: number;
+  },
+): OrcaWorkerTranscriptResult {
+  const source = options?.source ?? "transcript";
+  const trimmedId = dispatchId.trim();
+  if (trimmedId.length === 0) {
+    return {
+      available: false,
+      dispatchId,
+      source,
+      reason: "invalid_dispatch_id",
+      entries: [],
+      truncated: false,
+      warning: "Orca transcript dispatchId must be non-empty.",
+    };
+  }
+
+  const limit = positiveInt(options?.limit, DEFAULT_TRANSCRIPT_LIMIT);
+  const maxPages = positiveInt(options?.maxPages, DEFAULT_TRANSCRIPT_MAX_PAGES);
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
+  const runner = options?.runner ?? defaultOrcaRunner;
+
+  const entries: OrcaTranscriptEntry[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | null = null;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const args = [
+      "orchestration",
+      "worker-read",
+      "--dispatch",
+      trimmedId,
+      "--source",
+      source,
+      "--limit",
+      String(limit),
+      "--json",
+      ...(cursor !== null ? ["--cursor", cursor] : []),
+    ];
+
+    const outcome = runner(args, { timeoutMs });
+    const envelope = parseTranscriptEnvelope(outcome);
+    if (!envelope.ok) {
+      return {
+        available: false,
+        dispatchId: trimmedId,
+        source,
+        ...(envelope.reason !== undefined ? { reason: envelope.reason } : {}),
+        entries: [],
+        truncated: false,
+        warning: envelope.warning,
+      };
+    }
+
+    entries.push(...extractTranscriptEntries(envelope.result));
+
+    const nextCursor = nonEmptyString(envelope.result.nextCursor);
+    if (nextCursor === null) {
+      return {
+        available: true,
+        dispatchId: trimmedId,
+        source,
+        entries,
+        truncated: false,
+      };
+    }
+    if (seenCursors.has(nextCursor)) {
+      return {
+        available: true,
+        dispatchId: trimmedId,
+        source,
+        entries,
+        truncated: true,
+        warning: `Orca transcript pagination stopped due to repeated cursor: ${nextCursor}`,
+      };
+    }
+    if (page + 1 >= maxPages) {
+      return {
+        available: true,
+        dispatchId: trimmedId,
+        source,
+        entries,
+        truncated: true,
+        warning: `Orca transcript truncated at maxPages=${maxPages}.`,
+      };
+    }
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+
+  return {
+    available: true,
+    dispatchId: trimmedId,
+    source,
+    entries,
+    truncated: true,
+    warning: `Orca transcript truncated at maxPages=${maxPages}.`,
+  };
+}
+
+/** Query Orca's read-only search index status (`orca search --index-status --json`). */
+export function getOrcaSearchStatus(options?: {
+  runner?: OrcaRunner;
+  timeoutMs?: number;
+}): OrcaSearchStatusResult {
+  const runner = options?.runner ?? defaultOrcaRunner;
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
+  const outcome = runner(["search", "--index-status", "--json"], { timeoutMs });
+  const envelope = parseOrcaEnvelope(outcome, "search status");
+  if (!envelope.ok) {
+    return {
+      available: false,
+      enabled: false,
+      phase: null,
+      filesIndexed: null,
+      sessionsByAgent: {},
+      warning: envelope.warning,
+    };
+  }
+
+  const sessionsByAgent: Record<string, number> = {};
+  if (isRecord(envelope.result.sessionsByAgent)) {
+    for (const [agent, count] of Object.entries(envelope.result.sessionsByAgent)) {
+      if (typeof count === "number" && Number.isFinite(count)) {
+        sessionsByAgent[agent] = count;
+      }
+    }
+  }
+
+  return {
+    available: true,
+    enabled: envelope.result.enabled === true,
+    phase: nonEmptyString(envelope.result.phase),
+    filesIndexed:
+      typeof envelope.result.filesIndexed === "number" &&
+      Number.isFinite(envelope.result.filesIndexed)
+        ? envelope.result.filesIndexed
+        : null,
+    sessionsByAgent,
+  };
+}
+
+/** Search Orca session history read-only (`orca search <query> --json`). */
+export function searchOrcaSessions(
+  query: string,
+  options?: {
+    path?: string;
+    since?: string;
+    agent?: string;
+    limit?: number;
+    sort?: "newest" | "relevance";
+    runner?: OrcaRunner;
+    timeoutMs?: number;
+  },
+): OrcaSearchResult {
+  const trimmedQuery = query.trim();
+  if (trimmedQuery.length === 0) {
+    return {
+      available: false,
+      hits: [],
+      truncated: false,
+      warning: "Orca search query must be non-empty.",
+    };
+  }
+
+  const limit = positiveInt(options?.limit, DEFAULT_SEARCH_LIMIT);
+  const sort = options?.sort ?? "newest";
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
+  const runner = options?.runner ?? defaultOrcaRunner;
+
+  const args = [
+    "search",
+    trimmedQuery,
+    ...(options?.path ? ["--path", options.path] : []),
+    ...(options?.since ? ["--since", options.since] : []),
+    ...(options?.agent ? ["--agent", options.agent] : []),
+    "--limit",
+    String(limit),
+    "--sort",
+    sort,
+    "--json",
+  ];
+
+  const outcome = runner(args, { timeoutMs });
+  const envelope = parseOrcaEnvelope(outcome, "search");
+  if (!envelope.ok) {
+    return {
+      available: false,
+      hits: [],
+      truncated: false,
+      warning: envelope.warning,
+    };
+  }
+
+  const rawHits = Array.isArray(envelope.result.hits) ? envelope.result.hits : [];
+  const hits: OrcaSearchHit[] = [];
+  for (const entry of rawHits) {
+    if (!isRecord(entry)) {
+      continue;
+    }
+    const sessionId = nonEmptyString(entry.sessionId);
+    if (sessionId === null) {
+      continue;
+    }
+    const evidence = isRecord(entry.evidence) ? entry.evidence : null;
+    const source = isRecord(entry.source) ? entry.source : null;
+    hits.push({
+      untrusted: true,
+      agent: nonEmptyString(entry.agent) ?? "",
+      sessionId,
+      title: nonEmptyString(entry.title),
+      cwd: nonEmptyString(entry.cwd),
+      branch: nonEmptyString(entry.branch),
+      updatedAt: nonEmptyString(entry.updatedAt),
+      messageCount:
+        typeof entry.messageCount === "number" && Number.isFinite(entry.messageCount)
+          ? entry.messageCount
+          : null,
+      snippet: evidence !== null ? nonEmptyString(evidence.snippet) : nonEmptyString(entry.snippet),
+      sourcePath:
+        source !== null ? nonEmptyString(source.filePath) : nonEmptyString(entry.sourcePath),
+    });
+  }
+
+  const truncated =
+    (isRecord(envelope.result.truncated) && envelope.result.truncated.candidates === true) ||
+    (isRecord(envelope.result.page) && envelope.result.page.hasMore === true);
+
+  return {
+    available: true,
+    hits,
+    truncated,
   };
 }
