@@ -170,7 +170,8 @@ export interface Status {
   deferred?: Finding[];
 }
 
-const DIFFERS = /\bDiffers from the spec:/;
+const KNOWN_GAP = /\bKnown gap:/;
+const NEEDS_DECISION = /\b(?:Differs from the spec|Known gap):/;
 const DECIDED = /^Decided (\d+):/;
 const RULE_FILES_LINE = /^\*\*Rule files changed(?::\*\*|\*\*:)/;
 
@@ -1603,7 +1604,7 @@ export function fix(root: string): Run {
   });
 }
 
-/** Record a delivery note, enforcing spec-difference matching and `Breaks: none` deferral rules. */
+/** Record a delivery note. A decision must match an open entry, and only a spec difference with `Breaks: none` may be deferred without its owner. */
 export function note(root: string, text: string): Run {
   const trimmed = text.trim();
   requireCondition(trimmed.length > 0, "The note is empty.");
@@ -1615,11 +1616,16 @@ export function note(root: string, text: string): Run {
   const decided = DECIDED.exec(trimmed)?.[1];
   requireCondition(
     !decided || openDifferences(run).includes(Number(decided)),
-    `Note ${decided} has no open difference from the spec.`,
+    `Note ${decided} has no open difference from the spec or known gap.`,
+  );
+  const target = run.notes[Number(decided) - 1] ?? "";
+  const defers = /^Decided \d+:\s*deferred\b/i.test(trimmed);
+  requireCondition(
+    !defers || !KNOWN_GAP.test(target),
+    `Note ${decided} is a known gap, so its owner decides it. Record the answer as "Decided ${decided}: owner: <answer>".`,
   );
   requireCondition(
-    !/^Decided \d+:\s*deferred\b/i.test(trimmed) ||
-      /\bBreaks: none\.?$/.test(run.notes[Number(decided) - 1] ?? ""),
+    !defers || /\bBreaks: none\.?$/.test(target),
     `Note ${decided} doesn't end with "Breaks: none", so a human decides it.`,
   );
   return save(root, { ...run, notes: [...run.notes, trimmed] });
@@ -1653,11 +1659,13 @@ export function round(root: string, kind: RoundKind, options?: { extra?: boolean
   return save(root, { ...run, rounds });
 }
 
-/** Return 1-based note numbers naming unresolved `Differs from the spec:` entries. */
+/** Return 1-based note numbers naming undecided `Differs from the spec:` and `Known gap:` entries. */
 export function openDifferences(run: Run): number[] {
   const decided = run.notes.map((entry) => Number(DECIDED.exec(entry)?.[1]));
   return run.notes.flatMap((entry, index) =>
-    DIFFERS.test(entry) && !DECIDED.test(entry) && !decided.includes(index + 1) ? [index + 1] : [],
+    NEEDS_DECISION.test(entry) && !DECIDED.test(entry) && !decided.includes(index + 1)
+      ? [index + 1]
+      : [],
   );
 }
 
@@ -1735,7 +1743,7 @@ function nextAfterTasks(
       ? {
           step: "ask",
           reason:
-            "These differences from the spec still need a decision:\n" +
+            "These differences from the spec and known gaps still need a decision:\n" +
             open.map((num) => `${num}: ${run.notes[num - 1]}`).join("\n"),
         }
       : null;

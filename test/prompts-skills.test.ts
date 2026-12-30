@@ -77,6 +77,7 @@ describe("prompts/ canonical provider-neutral library", () => {
     const content = readPrompt("prompts/implementer.md");
     expect(content).toContain("Skill-Applied:");
     expect(content).toContain("Differs from the spec:");
+    expect(content).toContain("Known gap:");
     expect(content).toContain("Breaks:");
     expect(content).toContain("orca browser");
     expect(content).toContain("orca computer");
@@ -318,6 +319,7 @@ describe("skills/ global Orca skills", () => {
     expect(deliver).toContain("servo dispatch record");
     expect(deliver).toContain("servo-retro");
     expect(deliver).toContain("only this card's items");
+    expect(deliver).toMatch(/`Known gap:`[^|]*never defer/);
     expect(deliver).toContain("servo issue create");
     expect(deliver).toContain("servo item bind");
     expect(deliver).toContain("--item");
@@ -367,6 +369,7 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
     );
     expect(content).toContain("orca skills get orca-cli");
     expect(content).toContain("servo-deliver");
+    expect(content).toContain("`Known gap:`");
     expect(content).toContain("orca bot item");
     expect(content).toContain("servo item bind");
     expect(content).toContain("--item");
