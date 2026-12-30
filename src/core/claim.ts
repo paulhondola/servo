@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { requireCondition } from "../adapters/git.ts";
@@ -104,7 +104,28 @@ export function acquireClaim(
 
 /** Return the active single-writer claim for `root`, or `undefined` if unclaimed. */
 export function currentClaim(root: string): Claim | undefined {
-  return transaction(root, (_db, current) => current);
+  const dbPath = join(stateDirectory(root), "writer.sqlite");
+  if (!existsSync(dbPath)) {
+    return undefined;
+  }
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    db.exec("PRAGMA busy_timeout = 5000;");
+    const table = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'writer'")
+      .get();
+    if (!table) {
+      return undefined;
+    }
+    const row = db
+      .prepare("SELECT owner, token, activity, session FROM writer WHERE slot = 1")
+      .get() as Claim | null;
+    return row
+      ? { owner: row.owner, token: row.token, activity: row.activity, session: row.session }
+      : undefined;
+  } finally {
+    db.close();
+  }
 }
 
 /** Release the active single-writer claim in `root` when `token` matches. */

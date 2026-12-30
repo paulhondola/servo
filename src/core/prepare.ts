@@ -12,7 +12,14 @@ import { fileURLToPath } from "node:url";
 
 import { git, head, isAncestor, isClean, requireCondition } from "../adapters/git.ts";
 import { FULL_REVIEWERS, loadBaseConfig, type ServoConfig } from "./config.ts";
+import {
+  parseAgentSpec,
+  resolveFailoverAgent,
+  type AgentSpec,
+  type FailoverResolution,
+} from "./failover.ts";
 import { extractTaskSection, parsePlan, parseSpec, type DocumentHeaders } from "./plan.ts";
+import { getActivePortBlock, type PortBlockRow } from "./resources.ts";
 import { requiredRoles, reviewScopeBase } from "./review.ts";
 import {
   loadActive,
@@ -33,14 +40,10 @@ import {
 } from "./skills.ts";
 import { stateDirectory } from "./workspace.ts";
 
+export { parseAgentSpec, type AgentSpec } from "./failover.ts";
+
 export type DispatchStep =
   "plan" | "check-plan" | "task" | "review" | "fix-ci" | "fix-review" | "resolve";
-
-export interface AgentSpec {
-  agent: string;
-  model: string | null;
-  effort: string | null;
-}
 
 export interface PreparedDispatch {
   id: string;
@@ -49,6 +52,12 @@ export interface PreparedDispatch {
   agent: string;
   model: string | null;
   effort: string | null;
+  failover?: {
+    from: string;
+    to: string;
+    until: string;
+    reason: string;
+  };
   scope: "full" | "since" | "hold-delta" | "task" | "plan" | "fix" | "resolve";
   since: string | null;
   specFile: string;
@@ -72,6 +81,7 @@ export interface PrepareManifest {
 export interface PrepareOptions {
   step?: string;
   agent?: string;
+  now?: Date;
   findPr?: (root: string, run: Run) => PullRequestLike | null;
   promptsRoot?: string;
   overrides?: {
@@ -85,6 +95,7 @@ interface PendingDispatchDraft {
   role: string;
   readOnly: boolean;
   agent: AgentSpec;
+  failover: FailoverResolution["failover"];
   scope: PreparedDispatch["scope"];
   since: string | null;
   isReviewer: boolean;
@@ -115,36 +126,10 @@ const UNTRUSTED_CLOSE = "<<<END_UNTRUSTED_DATA>>>";
 const SAFE_ROLE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const BUILTIN_REVIEWERS = new Set<string>(FULL_REVIEWERS);
 const TRAILER_ROLES = new Set<string>(["implementer", "ci-fixer", "review-fixer"]);
+const PORT_INJECTION_STEPS = new Set<DispatchStep>(["task", "fix-ci", "fix-review", "resolve"]);
 
 function isDispatchStep(value: string): value is DispatchStep {
   return (DISPATCH_STEPS as readonly string[]).includes(value);
-}
-
-/** Parse `<agent>`, `<agent>:<model>`, or `<agent>:<model>:<effort>` into a validated `AgentSpec`. */
-export function parseAgentSpec(raw: string): AgentSpec {
-  requireCondition(typeof raw === "string", "Agent spec must be a string.");
-  const trimmed = raw.trim();
-  requireCondition(trimmed.length > 0, "Agent spec must not be empty.");
-
-  const parts = trimmed.split(":");
-  requireCondition(
-    parts.length >= 1 && parts.length <= 3,
-    `Invalid agent spec "${raw}"; expected <agent>, <agent>:<model>, or <agent>:<model>:<effort>.`,
-  );
-
-  const normalized = parts.map((part) => part.trim());
-  for (const part of normalized) {
-    requireCondition(
-      part.length > 0 && !/\s/.test(part),
-      `Invalid agent spec "${raw}"; each segment must be non-empty without whitespace.`,
-    );
-  }
-
-  return {
-    agent: normalized[0]!,
-    model: normalized[1] ?? null,
-    effort: normalized[2] ?? null,
-  };
 }
 
 function validateAgentSpecObject(spec: AgentSpec, role: string): AgentSpec {
@@ -173,8 +158,9 @@ function resolveRoleAgent(
     planCheckerIndex?: number;
     groupFallback?: "reviewer" | "fixer";
     resolveOverride?: (role: string, fallback: AgentSpec) => AgentSpec;
+    now?: Date;
   },
-): AgentSpec {
+): FailoverResolution {
   let fallback: AgentSpec;
   if (options.cliOverride !== null) {
     fallback = options.cliOverride;
@@ -199,8 +185,23 @@ function resolveRoleAgent(
     fallback = parseAgentSpec(exactRaw ?? groupRaw ?? config.agents.default);
   }
 
-  const resolved = options.resolveOverride ? options.resolveOverride(role, fallback) : fallback;
-  return validateAgentSpecObject(resolved, role);
+  if (options.resolveOverride) {
+    return {
+      spec: validateAgentSpecObject(options.resolveOverride(role, fallback), role),
+      failover: null,
+    };
+  }
+  if (options.cliOverride !== null) {
+    return {
+      spec: validateAgentSpecObject(fallback, role),
+      failover: null,
+    };
+  }
+  const resolution = resolveFailoverAgent(role, fallback, config, { now: options.now });
+  return {
+    spec: validateAgentSpecObject(resolution.spec, role),
+    failover: resolution.failover,
+  };
 }
 
 function sanitizeUntrustedText(text: string): string {
@@ -424,6 +425,7 @@ function formatCommonContext(
   mergeBase: string,
   since: string | null,
   scope: PreparedDispatch["scope"],
+  leasedPortBlock?: PortBlockRow | null,
 ): string[] {
   const lines = [
     "## 2. Pinned Dispatch Context",
@@ -446,6 +448,13 @@ function formatCommonContext(
     `- **protectedRules:** ${formatList(config.paths.protectedRules)}`,
     `- **forbiddenDelivery:** ${formatList(config.paths.forbiddenDelivery)}`,
   ];
+
+  if (leasedPortBlock) {
+    const endPort = leasedPortBlock.basePort + leasedPortBlock.portCount - 1;
+    lines.push(
+      `- **leasedPorts:** \`${leasedPortBlock.basePort}..${endPort}\` (\`SERVO_PORT_BASE=${leasedPortBlock.basePort}\`, \`SERVO_PORT_COUNT=${leasedPortBlock.portCount}\`)`,
+    );
+  }
 
   if (config.verification.surfaces.length > 0 || config.verification.emulators.length > 0) {
     lines.push(
@@ -641,6 +650,9 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
   }
 
   const promptsRoot = options?.promptsRoot ?? DEFAULT_PROMPTS_ROOT;
+  const activePortBlock = PORT_INJECTION_STEPS.has(step)
+    ? getActivePortBlock(root, { now: options?.now })
+    : null;
   const specsDir = join(stateDirectory(root), "specs");
   const skillsMaterializeDir = join(specsDir, "skills");
   const shortHead = dispatchHead.slice(0, 7);
@@ -659,7 +671,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     index: number;
     role: string;
     readOnly: boolean;
-    agent: AgentSpec;
+    agent: FailoverResolution;
     scope: PreparedDispatch["scope"];
     since: string | null;
     isReviewer: boolean;
@@ -673,7 +685,12 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
       strictRequired: true,
       repo: validateRepoOpts,
     });
-    drafts.push({ ...input, validatedSkills });
+    drafts.push({
+      ...input,
+      agent: input.agent.spec,
+      failover: input.agent.failover,
+      validatedSkills,
+    });
   };
 
   if (step === "plan") {
@@ -703,6 +720,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     const agent = resolveRoleAgent(config, "planner", {
       cliOverride: cliAgentOverride,
       resolveOverride: options?.overrides?.resolveAgent,
+      now: options?.now,
     });
     pushDispatch({
       index: 1,
@@ -750,6 +768,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
         cliOverride: cliAgentOverride,
         planCheckerIndex: i,
         resolveOverride: options?.overrides?.resolveAgent,
+        now: options?.now,
       });
       pushDispatch({
         index: i + 1,
@@ -786,6 +805,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
       mergeBase,
       null,
       "task",
+      activePortBlock,
     );
     contextLines.push(
       `- **task:** ${section.number} — ${section.title}`,
@@ -809,6 +829,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     const agent = resolveRoleAgent(config, "implementer", {
       cliOverride: cliAgentOverride,
       resolveOverride: options?.overrides?.resolveAgent,
+      now: options?.now,
     });
     pushDispatch({
       index: 1,
@@ -925,6 +946,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
         cliOverride: cliAgentOverride,
         groupFallback: "reviewer",
         resolveOverride: options?.overrides?.resolveAgent,
+        now: options?.now,
       });
       pushDispatch({
         index: i + 1,
@@ -955,6 +977,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
       mergeBase,
       null,
       "fix",
+      activePortBlock,
     );
     contextLines.push(
       `- **ciRunId:** \`${runId}\``,
@@ -980,6 +1003,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
       cliOverride: cliAgentOverride,
       groupFallback: "fixer",
       resolveOverride: options?.overrides?.resolveAgent,
+      now: options?.now,
     });
     pushDispatch({
       index: 1,
@@ -1009,6 +1033,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
       mergeBase,
       null,
       "fix",
+      activePortBlock,
     );
     contextLines.push(`- **uiDetected:** ${isUi}`);
     contextLines.push(
@@ -1027,6 +1052,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
       cliOverride: cliAgentOverride,
       groupFallback: "fixer",
       resolveOverride: options?.overrides?.resolveAgent,
+      now: options?.now,
     });
     pushDispatch({
       index: 1,
@@ -1053,6 +1079,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
       mergeBase,
       null,
       "resolve",
+      activePortBlock,
     );
     contextLines.push(`- **target:** \`${target}\``);
     contextLines.push("", fenceUntrusted("Conflicts", conflicts.map((c) => `- ${c}`).join("\n")));
@@ -1067,6 +1094,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     const agent = resolveRoleAgent(config, "merge-resolver", {
       cliOverride: cliAgentOverride,
       resolveOverride: options?.overrides?.resolveAgent,
+      now: options?.now,
     });
     pushDispatch({
       index: 1,
@@ -1102,7 +1130,8 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
 
     const fileToken = sanitizeFileToken(draft.role);
     const specFile = join(specsDir, `${step}-${fileToken}-${shortHead}-${draft.index}.md`);
-    const env = options?.overrides?.env ? { ...options.overrides.env(draft.role) } : {};
+    const overrideEnv = options?.overrides?.env ? options.overrides.env(draft.role) : {};
+    const env = activePortBlock ? { ...activePortBlock.env, ...overrideEnv } : { ...overrideEnv };
     const dispatch: PreparedDispatch = {
       id: `${step}-${draft.role}-${draft.index}`,
       role: draft.role,
@@ -1110,6 +1139,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
       agent: draft.agent.agent,
       model: draft.agent.model,
       effort: draft.agent.effort,
+      ...(draft.failover ? { failover: draft.failover } : {}),
       scope: draft.scope,
       since: draft.since,
       specFile,
@@ -1159,6 +1189,7 @@ export function summarizePrepareOutcome(manifest: PrepareManifest): Record<strin
       role: dispatch.role,
       agent: dispatch.agent,
       model: dispatch.model,
+      ...(dispatch.failover ? { failover: dispatch.failover } : {}),
       specFile: dispatch.specFile,
       requiredSkills: dispatch.skills.required.map((skill) => ({
         name: skill.name,

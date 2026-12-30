@@ -302,7 +302,7 @@ describe("single-writer claims", () => {
 
     expect(unguarded(() => 42)).toBe(42);
     expect(currentClaim(ws.root)).toBeUndefined();
-    expect(existsSync(join(stateDirectory(ws.root), "writer.sqlite"))).toBe(true);
+    expect(existsSync(join(stateDirectory(ws.root), "writer.sqlite"))).toBe(false);
 
     // Unauthenticated mutation in a phase workspace is blocked.
     expect(() => withClaim(ws.root, "", () => "nope")).toThrow(/Acquire a writing claim/i);
@@ -312,6 +312,7 @@ describe("single-writer claims", () => {
 
     // Acquire claim.
     const first = acquireClaim(ws.root, "deliver", "session-1");
+    expect(existsSync(join(stateDirectory(ws.root), "writer.sqlite"))).toBe(true);
     expect(currentClaim(ws.root)).toEqual(first);
 
     // Competing caller sees active owner and session.

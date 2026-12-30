@@ -422,6 +422,61 @@ done = "Shipped"
     writeRepoConfig(emptyFieldRepo, 'schema_version = 1\n[github.board]\nstatus_field = ""\n');
     expect(() => loadConfig(emptyFieldRepo)).toThrow(/status_field/i);
   });
+
+  test("parses verification port range and concurrency defaults, custom values, and validation refusals", () => {
+    const defaultRepo = makeTempDir("servo-m4-default-");
+    const defaultCfg = loadConfig(defaultRepo);
+    expect(defaultCfg.verification.portRangeStart).toBe(18000);
+    expect(defaultCfg.verification.portRangeEnd).toBe(29999);
+    expect(defaultCfg.concurrency.maxDeliveries).toBe(3);
+
+    const customRepo = makeTempDir("servo-m4-custom-");
+    writeRepoConfig(
+      customRepo,
+      `
+schema_version = 1
+
+[verification]
+port_range_start = 20000
+port_range_end = 20500
+ports_per_worktree = 20
+
+[concurrency]
+max_deliveries = 5
+`,
+    );
+    const customCfg = loadConfig(customRepo);
+    expect(customCfg.verification.portRangeStart).toBe(20000);
+    expect(customCfg.verification.portRangeEnd).toBe(20500);
+    expect(customCfg.verification.portsPerWorktree).toBe(20);
+    expect(customCfg.concurrency.maxDeliveries).toBe(5);
+
+    const lowStartRepo = makeTempDir("servo-port-low-");
+    writeRepoConfig(lowStartRepo, "schema_version = 1\n[verification]\nport_range_start = 1023\n");
+    expect(() => loadConfig(lowStartRepo)).toThrow(/port_range_start/i);
+
+    const highEndRepo = makeTempDir("servo-port-high-");
+    writeRepoConfig(highEndRepo, "schema_version = 1\n[verification]\nport_range_end = 65536\n");
+    expect(() => loadConfig(highEndRepo)).toThrow(/port_range_end/i);
+
+    const smallRangeRepo = makeTempDir("servo-port-small-");
+    writeRepoConfig(
+      smallRangeRepo,
+      `
+schema_version = 1
+
+[verification]
+port_range_start = 20000
+port_range_end = 20009
+ports_per_worktree = 11
+`,
+    );
+    expect(() => loadConfig(smallRangeRepo)).toThrow(/port_range|ports_per_worktree/i);
+
+    const zeroConcurrencyRepo = makeTempDir("servo-concurrency-zero-");
+    writeRepoConfig(zeroConcurrencyRepo, "schema_version = 1\n[concurrency]\nmax_deliveries = 0\n");
+    expect(() => loadConfig(zeroConcurrencyRepo)).toThrow(/max_deliveries/i);
+  });
 });
 
 describe("git adapter", () => {

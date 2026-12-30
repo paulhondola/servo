@@ -1689,4 +1689,92 @@ process.exit(1);
       },
     ]);
   });
+
+  test("M4 lease, failover, and fleet CLI commands end-to-end", () => {
+    const stateHome = process.env.SERVO_STATE_HOME!;
+    const { root } = createRepoWithOrigin();
+
+    // Lease acquire (ports with --no-probe and exclusive surface), list, and release all.
+    const portsLease = parseJsonStdout<{
+      resource: string;
+      acquired: boolean;
+      ports: number[];
+      env: Record<string, string>;
+    }>(runCli(root, ["lease", "acquire", "ports", "--no-probe"], { stateHome }));
+    expect(portsLease.resource).toBe("ports");
+    expect(portsLease.acquired).toBe(true);
+    expect(portsLease.ports.length).toBeGreaterThan(0);
+    expect(portsLease.env.SERVO_PORT_BASE).toBe(String(portsLease.ports[0]));
+
+    const benchLease = parseJsonStdout<{
+      resource: string;
+      kind: string;
+      acquired: boolean;
+    }>(runCli(root, ["lease", "acquire", "benchmark"], { stateHome }));
+    expect(benchLease.resource).toBe("benchmark");
+    expect(benchLease.kind).toBe("surface");
+    expect(benchLease.acquired).toBe(true);
+
+    const listOut = parseJsonStdout<{
+      portBlocks: { basePort: number }[];
+      exclusive: { resourceKey: string }[];
+    }>(runCli(root, ["lease", "list"], { stateHome }));
+    expect(listOut.portBlocks).toHaveLength(1);
+    expect(listOut.exclusive.map((e) => e.resourceKey)).toEqual(["benchmark"]);
+
+    // Failover set with --reason, status, and clear --all.
+    const failoverSet = parseJsonStdout<{ provider: string; until: string; reason: string }>(
+      runCli(
+        root,
+        ["failover", "set", "claude", "--until", "2099-01-01T00:00:00Z", "--reason", "quota"],
+        { stateHome },
+      ),
+    );
+    expect(failoverSet.provider).toBe("claude");
+    expect(failoverSet.until).toBe("2099-01-01T00:00:00.000Z");
+    expect(failoverSet.reason).toBe("quota");
+
+    const failoverStat = parseJsonStdout<{
+      active: { provider: string; reason: string }[];
+      exhausted: boolean;
+      wakeAt: string | null;
+    }>(runCli(root, ["failover", "status"], { stateHome }));
+    expect(failoverStat.active).toHaveLength(1);
+    expect(failoverStat.active[0]?.provider).toBe("claude");
+    expect(failoverStat.active[0]?.reason).toBe("quota");
+    expect(failoverStat.exhausted).toBe(false);
+    expect(failoverStat.wakeAt).toBe("2099-01-01T00:00:00.000Z");
+
+    // Fleet --no-github returns full portfolio JSON shape including leases and failover.
+    const fleetOut = parseJsonStdout<{
+      maxConcurrent: number;
+      activeDeliveries: number;
+      availableSlots: number;
+      workspaces: unknown[];
+      leases: { portBlocks: unknown[]; exclusive: unknown[] };
+      failover: { active: unknown[]; exhausted: boolean; wakeAt: string | null };
+    }>(runCli(root, ["fleet", "--no-github"], { stateHome }));
+    expect(typeof fleetOut.maxConcurrent).toBe("number");
+    expect(fleetOut.activeDeliveries).toBe(0);
+    expect(fleetOut.availableSlots).toBe(fleetOut.maxConcurrent);
+    expect(Array.isArray(fleetOut.workspaces)).toBe(true);
+    expect(fleetOut.leases.portBlocks).toHaveLength(1);
+    expect(fleetOut.leases.exclusive).toHaveLength(1);
+    expect(fleetOut.failover.active).toHaveLength(1);
+
+    const clearAll = parseJsonStdout<{ cleared: number; provider: string | null }>(
+      runCli(root, ["failover", "clear", "--all"], { stateHome }),
+    );
+    expect(clearAll).toEqual({ cleared: 1, provider: null });
+
+    const releaseAll = parseJsonStdout<{ released: boolean; count: number; target: string }>(
+      runCli(root, ["lease", "release", "all"], { stateHome }),
+    );
+    expect(releaseAll).toEqual({ released: true, count: 2, target: "all" });
+
+    const listAfterRelease = parseJsonStdout<{ portBlocks: unknown[]; exclusive: unknown[] }>(
+      runCli(root, ["lease", "list"], { stateHome }),
+    );
+    expect(listAfterRelease).toEqual({ portBlocks: [], exclusive: [] });
+  });
 });

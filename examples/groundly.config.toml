@@ -42,6 +42,11 @@ surfaces = ["browser", "benchmark"]
 allowed_app_bundle_ids = []
 emulators = []
 ports_per_worktree = 10
+# port_range_start = 18000
+# port_range_end = 29999
+
+# [concurrency]
+# max_deliveries = 3
 
 [hooks]
 pre_plan_check = []

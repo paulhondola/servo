@@ -1,0 +1,312 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  listOrcaPorts,
+  listOrcaWorkers,
+  resolveOrcaCommand,
+  type OrcaRunner,
+} from "../src/adapters/orca.ts";
+
+let tempRoots: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempRoots.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempRoots) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  tempRoots = [];
+});
+
+describe("resolveOrcaCommand", () => {
+  test("returns trimmed ORCA_CLI_COMMAND when set, otherwise 'orca'", () => {
+    const saved = process.env.ORCA_CLI_COMMAND;
+    try {
+      delete process.env.ORCA_CLI_COMMAND;
+      expect(resolveOrcaCommand()).toBe("orca");
+
+      process.env.ORCA_CLI_COMMAND = "   ";
+      expect(resolveOrcaCommand()).toBe("orca");
+
+      process.env.ORCA_CLI_COMMAND = "  /opt/bin/orca-dev  ";
+      expect(resolveOrcaCommand()).toBe("/opt/bin/orca-dev");
+    } finally {
+      if (saved === undefined) {
+        delete process.env.ORCA_CLI_COMMAND;
+      } else {
+        process.env.ORCA_CLI_COMMAND = saved;
+      }
+    }
+  });
+});
+
+describe("listOrcaPorts", () => {
+  test("invokes ports --all --json and deduplicates, sorts, and filters valid ports", () => {
+    let seenArgs: readonly string[] = [];
+    const runner: OrcaRunner = (args) => {
+      seenArgs = args;
+      return {
+        ok: true,
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            ports: [
+              { port: 18005 },
+              { port: 18001 },
+              { port: 18005 },
+              { port: 0 },
+              { port: 65536 },
+              { port: 18002.5 },
+              { port: "18003" },
+              { port: 65535 },
+              { port: 1 },
+              null,
+              {},
+            ],
+          },
+        }),
+        stderr: "",
+      };
+    };
+
+    const result = listOrcaPorts({ runner });
+    expect(seenArgs).toEqual(["ports", "--all", "--json"]);
+    expect(result).toEqual({
+      available: true,
+      ports: [1, 18001, 18005, 65535],
+    });
+  });
+
+  test("degrades cleanly when runner fails, returns invalid JSON, envelope ok: false, or unavailableReason", () => {
+    const failedRunner: OrcaRunner = () => ({
+      ok: false,
+      stdout: "",
+      stderr: "connection refused",
+      error: "ENOENT",
+    });
+    const failed = listOrcaPorts({ runner: failedRunner });
+    expect(failed.available).toBe(false);
+    expect(failed.ports).toEqual([]);
+    expect(failed.warning).toBeTruthy();
+
+    const invalidJsonRunner: OrcaRunner = () => ({
+      ok: true,
+      stdout: "{not json",
+      stderr: "",
+    });
+    const invalidJson = listOrcaPorts({ runner: invalidJsonRunner });
+    expect(invalidJson.available).toBe(false);
+    expect(invalidJson.ports).toEqual([]);
+    expect(invalidJson.warning).toBeTruthy();
+
+    const notOkEnvelopeRunner: OrcaRunner = () => ({
+      ok: true,
+      stdout: JSON.stringify({ ok: false, error: "daemon offline" }),
+      stderr: "",
+    });
+    const notOkEnvelope = listOrcaPorts({ runner: notOkEnvelopeRunner });
+    expect(notOkEnvelope.available).toBe(false);
+    expect(notOkEnvelope.ports).toEqual([]);
+    expect(notOkEnvelope.warning).toBeTruthy();
+
+    const missingOkEnvelopeRunner: OrcaRunner = () => ({
+      ok: true,
+      stdout: JSON.stringify({ result: { ports: [{ port: 18001 }] } }),
+      stderr: "",
+    });
+    const missingOk = listOrcaPorts({ runner: missingOkEnvelopeRunner });
+    expect(missingOk.available).toBe(false);
+    expect(missingOk.ports).toEqual([]);
+    expect(missingOk.warning).toContain("missing ok: true");
+
+    const unavailableRunner: OrcaRunner = () => ({
+      ok: true,
+      stdout: JSON.stringify({
+        ok: true,
+        result: {
+          unavailableReason: "port watcher disabled",
+          ports: [{ port: 18001 }],
+        },
+      }),
+      stderr: "",
+    });
+    const unavailable = listOrcaPorts({ runner: unavailableRunner });
+    expect(unavailable.available).toBe(false);
+    expect(unavailable.ports).toEqual([]);
+    expect(unavailable.warning).toContain("port watcher disabled");
+  });
+});
+
+describe("listOrcaWorkers", () => {
+  test("invokes orchestration worker-list --json, normalizes workspaces, and computes active flags", () => {
+    const existingDir = makeTempDir("servo-orca-wt-");
+    const expectedReal = realpathSync(existingDir);
+    const missingDir = "/tmp/does-not-exist-servo-orca-worker-xyz";
+
+    let seenArgs: readonly string[] = [];
+    const runner: OrcaRunner = (args) => {
+      seenArgs = args;
+      return {
+        ok: true,
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            workers: [
+              {
+                dispatchId: "d-1",
+                taskId: "t-1",
+                state: "running",
+                liveness: "running",
+                workspace: `repo-abc::${existingDir}`,
+                host: "local",
+              },
+              {
+                dispatchId: "d-2",
+                taskId: null,
+                state: "succeeded",
+                liveness: "exited",
+                workspace: `repo-abc::${missingDir}`,
+                host: "local",
+              },
+              {
+                dispatchId: "d-3",
+                taskId: "t-3",
+                state: "failed",
+                liveness: "RUNNING",
+                workspace: existingDir,
+                host: null,
+              },
+              {
+                dispatchId: "d-4",
+                taskId: "t-4",
+                state: "stopped",
+                liveness: null,
+                workspace: null,
+                host: null,
+              },
+              {
+                dispatchId: "d-5",
+                taskId: "t-5",
+                state: "cancelled",
+                liveness: "stopped",
+                workspace: "",
+                host: "remote",
+              },
+              {
+                dispatchId: "d-6",
+                taskId: "t-6",
+                state: "abandoned",
+                liveness: "exited",
+                workspace: missingDir,
+                host: "local",
+              },
+            ],
+          },
+        }),
+        stderr: "",
+      };
+    };
+
+    const result = listOrcaWorkers({ runner });
+    expect(seenArgs).toEqual(["orchestration", "worker-list", "--json"]);
+    expect(result).toEqual({
+      available: true,
+      workers: [
+        {
+          dispatchId: "d-1",
+          taskId: "t-1",
+          state: "running",
+          liveness: "running",
+          workspacePath: expectedReal,
+          host: "local",
+          active: true,
+        },
+        {
+          dispatchId: "d-2",
+          taskId: null,
+          state: "succeeded",
+          liveness: "exited",
+          workspacePath: missingDir,
+          host: "local",
+          active: false,
+        },
+        {
+          dispatchId: "d-3",
+          taskId: "t-3",
+          state: "failed",
+          liveness: "RUNNING",
+          workspacePath: expectedReal,
+          host: null,
+          active: true,
+        },
+        {
+          dispatchId: "d-4",
+          taskId: "t-4",
+          state: "stopped",
+          liveness: null,
+          workspacePath: null,
+          host: null,
+          active: false,
+        },
+        {
+          dispatchId: "d-5",
+          taskId: "t-5",
+          state: "cancelled",
+          liveness: "stopped",
+          workspacePath: null,
+          host: "remote",
+          active: false,
+        },
+        {
+          dispatchId: "d-6",
+          taskId: "t-6",
+          state: "abandoned",
+          liveness: "exited",
+          workspacePath: missingDir,
+          host: "local",
+          active: false,
+        },
+      ],
+    });
+  });
+
+  test("degrades cleanly on runner failure or malformed JSON", () => {
+    const failedRunner: OrcaRunner = () => ({
+      ok: false,
+      stdout: "",
+      stderr: "command not found",
+      error: "ENOENT",
+    });
+    const failed = listOrcaWorkers({ runner: failedRunner });
+    expect(failed.available).toBe(false);
+    expect(failed.workers).toEqual([]);
+    expect(failed.warning).toBeTruthy();
+
+    const malformedRunner: OrcaRunner = () => ({
+      ok: true,
+      stdout: "not-json",
+      stderr: "",
+    });
+    const malformed = listOrcaWorkers({ runner: malformedRunner });
+    expect(malformed.available).toBe(false);
+    expect(malformed.workers).toEqual([]);
+    expect(malformed.warning).toBeTruthy();
+
+    const notOkRunner: OrcaRunner = () => ({
+      ok: true,
+      stdout: JSON.stringify({ ok: false, error: "server unavailable" }),
+      stderr: "",
+    });
+    const notOk = listOrcaWorkers({ runner: notOkRunner });
+    expect(notOk.available).toBe(false);
+    expect(notOk.workers).toEqual([]);
+    expect(notOk.warning).toContain("server unavailable");
+  });
+});

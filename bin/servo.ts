@@ -20,11 +20,20 @@ import {
   type Activity,
   type WriteGuard,
 } from "../src/core/claim.ts";
-import { loadBaseConfig, type BoardStatusKey } from "../src/core/config.ts";
+import { getAgentContext, getHelpPayload, overviewUsage } from "../src/core/cli-schema.ts";
+import { loadBaseConfig, type BoardStatusKey, type ServoConfig } from "../src/core/config.ts";
 import { gatherContext } from "../src/core/context.ts";
+import { clearFailover, failoverStatus, setFailover } from "../src/core/failover.ts";
+import { gatherFleet } from "../src/core/fleet.ts";
 import { land, update } from "../src/core/land.ts";
 import { parsePlan, parseSpec } from "../src/core/plan.ts";
 import { prepare, summarizePrepareOutcome } from "../src/core/prepare.ts";
+import {
+  acquireLease,
+  listLeases,
+  recoverStaleLeases,
+  releaseLease,
+} from "../src/core/resources.ts";
 import { review } from "../src/core/review.ts";
 import {
   bindItem,
@@ -262,6 +271,155 @@ function parseContextArgs(args: string[]): { areas: string[]; noGithub: boolean 
     throw new Error(`Unknown option for context: ${arg}. ${usage}`);
   }
   return { areas, noGithub };
+}
+
+function tryGitRoot(cwd: string): string | null {
+  try {
+    const top = git(cwd, "rev-parse", "--show-toplevel").trim();
+    return top.length > 0 ? top : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseLeaseAcquireArgs(args: string[]): {
+  resource: string;
+  ttlSeconds?: number;
+  probe: boolean;
+} {
+  const usage = "Usage: servo lease acquire <resource> [--ttl <seconds>] [--no-probe].";
+  let resource: string | undefined;
+  let ttlSeconds: number | undefined;
+  let probe = true;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--ttl") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && /^\d+$/.test(value), usage);
+      const parsed = Number.parseInt(value, 10);
+      requireCondition(parsed >= 1, "TTL must be a positive integer number of seconds.");
+      ttlSeconds = parsed;
+      i += 1;
+      continue;
+    }
+    if (arg === "--no-probe") {
+      probe = false;
+      continue;
+    }
+    requireCondition(!arg.startsWith("--"), `Unknown option for lease acquire: ${arg}. ${usage}`);
+    requireCondition(resource === undefined, usage);
+    resource = arg;
+  }
+  requireCondition(resource !== undefined && resource.length > 0, usage);
+  return {
+    resource,
+    ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+    probe,
+  };
+}
+
+function parseLeaseListArgs(args: string[]): { all: boolean } {
+  const usage = "Usage: servo lease list [--all].";
+  let all = false;
+  for (const arg of args) {
+    if (arg === "--all") {
+      all = true;
+      continue;
+    }
+    throw new Error(`Unknown option for lease list: ${arg}. ${usage}`);
+  }
+  return { all };
+}
+
+function parseLeaseRecoverArgs(args: string[]): {
+  target: string;
+  force: boolean;
+  expiredOnly: boolean;
+} {
+  const usage = "Usage: servo lease recover [<resource|all>] [--expired-only] [--force].";
+  let target: string | undefined;
+  let force = false;
+  let expiredOnly = false;
+  for (const arg of args) {
+    if (arg === "--force") {
+      force = true;
+      continue;
+    }
+    if (arg === "--expired-only") {
+      expiredOnly = true;
+      continue;
+    }
+    requireCondition(!arg.startsWith("--"), `Unknown option for lease recover: ${arg}. ${usage}`);
+    requireCondition(target === undefined, usage);
+    target = arg;
+  }
+  return { target: target ?? "all", force, expiredOnly };
+}
+
+function parseFailoverSetArgs(args: string[]): {
+  provider: string;
+  until: string;
+  reason?: string;
+} {
+  const usage = "Usage: servo failover set <provider> --until <iso> [--reason <text>].";
+  let provider: string | undefined;
+  let until: string | undefined;
+  let reason: string | undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--until") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0 && !value.startsWith("--"), usage);
+      until = value;
+      i += 1;
+      continue;
+    }
+    if (arg === "--reason") {
+      const value = args[i + 1];
+      requireCondition(value !== undefined && value.length > 0, usage);
+      reason = value;
+      i += 1;
+      continue;
+    }
+    requireCondition(!arg.startsWith("--"), `Unknown option for failover set: ${arg}. ${usage}`);
+    requireCondition(provider === undefined, usage);
+    provider = arg;
+  }
+  requireCondition(provider !== undefined && until !== undefined, usage);
+  return { provider, until, ...(reason !== undefined ? { reason } : {}) };
+}
+
+function parseFailoverClearArgs(args: string[]): { provider?: string } {
+  const usage = "Usage: servo failover clear [<provider> | --all].";
+  let provider: string | undefined;
+  let clearAll = false;
+  for (const arg of args) {
+    if (arg === "--all") {
+      clearAll = true;
+      continue;
+    }
+    requireCondition(!arg.startsWith("--"), `Unknown option for failover clear: ${arg}. ${usage}`);
+    requireCondition(provider === undefined, usage);
+    provider = arg;
+  }
+  requireCondition(
+    !(provider !== undefined && clearAll),
+    "Cannot combine <provider> and --all for failover clear.",
+  );
+  return provider !== undefined ? { provider } : {};
+}
+
+function parseFleetArgs(args: string[]): { noGithub: boolean } {
+  const usage = "Usage: servo fleet [--no-github].";
+  let noGithub = false;
+  for (const arg of args) {
+    if (arg === "--no-github") {
+      noGithub = true;
+      continue;
+    }
+    throw new Error(`Unknown option for fleet: ${arg}. ${usage}`);
+  }
+  return { noGithub };
 }
 
 function printJson(value: unknown): void {
@@ -806,10 +964,17 @@ async function runGreenFlag(root: string, rest: string[]): Promise<unknown> {
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const [command, ...rest] = argv;
-  requireCondition(
-    command !== undefined && command.length > 0,
-    "Usage: servo <setup|init|workspace|skills|claim|plan|greenflag|start|status|context|item|board|issue|prepare|task|fix|note|round|ci|review|ready|update|land> [...].",
-  );
+  requireCondition(command !== undefined && command.length > 0, overviewUsage());
+
+  if (command === "--help" || command === "-h") {
+    printJson(getHelpPayload());
+    return;
+  }
+
+  if (rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")) {
+    printJson(getHelpPayload(command));
+    return;
+  }
 
   if (command === "setup") {
     const { binDir, skillDirs } = parseSetupArgs(rest);
@@ -818,7 +983,93 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (command === "agent-context") {
+    requireCondition(rest.length === 0, "Usage: servo agent-context.");
+    printJson(getAgentContext());
+    return;
+  }
+
+  if (command === "help") {
+    requireCondition(rest.length <= 1, "Usage: servo help [<command>].");
+    printJson(getHelpPayload(rest[0]));
+    return;
+  }
+
   const token = process.env.SERVO_CLAIM ?? "";
+
+  if (command === "failover") {
+    const [sub, ...args] = rest;
+    if (sub === "set") {
+      const { provider, until, reason } = parseFailoverSetArgs(args);
+      const maybeRoot = tryGitRoot(process.cwd());
+      printJson(
+        setFailover(provider, {
+          until,
+          ...(reason !== undefined ? { reason } : {}),
+          ...(maybeRoot !== null ? { root: maybeRoot, claimToken: token } : {}),
+        }),
+      );
+      return;
+    }
+    if (sub === "clear") {
+      const { provider } = parseFailoverClearArgs(args);
+      printJson(clearFailover(provider));
+      return;
+    }
+    if (sub === "status" && args.length === 0) {
+      const maybeRoot = tryGitRoot(process.cwd());
+      let config: ServoConfig | undefined;
+      if (maybeRoot !== null) {
+        const currentRun = load(maybeRoot);
+        config = loadBaseConfig(maybeRoot, currentRun?.base, currentRun?.allowedRuleFiles);
+      }
+      printJson(failoverStatus(config !== undefined ? { config } : undefined));
+      return;
+    }
+    throw new Error(
+      "Usage: servo failover <set <provider> --until <iso> [--reason <text>]|clear [<provider> | --all]|status>.",
+    );
+  }
+
+  if (command === "lease") {
+    const [sub, ...args] = rest;
+    if (sub === "acquire") {
+      const { resource, ttlSeconds, probe } = parseLeaseAcquireArgs(args);
+      const root = git(process.cwd(), "rev-parse", "--show-toplevel").trim();
+      printJson(
+        acquireLease(root, resource, {
+          ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+          probe,
+        }),
+      );
+      return;
+    }
+    if (sub === "release" && args.length === 1 && !args[0]!.startsWith("--")) {
+      const root = git(process.cwd(), "rev-parse", "--show-toplevel").trim();
+      printJson(releaseLease(root, args[0]!));
+      return;
+    }
+    if (sub === "list") {
+      const { all } = parseLeaseListArgs(args);
+      const maybeRoot = tryGitRoot(process.cwd());
+      requireCondition(
+        maybeRoot !== null || all,
+        "Outside a git repository, pass --all to list all leases.",
+      );
+      printJson(listLeases(maybeRoot, { all }));
+      return;
+    }
+    if (sub === "recover") {
+      const { target, force, expiredOnly } = parseLeaseRecoverArgs(args);
+      const maybeRoot = tryGitRoot(process.cwd());
+      printJson(recoverStaleLeases(maybeRoot, target, { force, expiredOnly }));
+      return;
+    }
+    throw new Error(
+      "Usage: servo lease <acquire <resource> [--ttl <seconds>] [--no-probe]|release <resource|all>|list [--all]|recover [<resource|all>] [--expired-only] [--force]>.",
+    );
+  }
+
   const root = git(process.cwd(), "rev-parse", "--show-toplevel").trim();
 
   switch (command) {
@@ -1163,6 +1414,12 @@ async function main(): Promise<void> {
     case "land": {
       requireCondition(rest.length === 0, "Usage: servo land.");
       printJson(runGuarded(root, token, argv, () => land(root)));
+      return;
+    }
+
+    case "fleet": {
+      const { noGithub } = parseFleetArgs(rest);
+      printJson(gatherFleet(root, { noGithub }));
       return;
     }
 
