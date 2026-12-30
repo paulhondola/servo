@@ -5,7 +5,6 @@
   <p>Human-directed planning upfront. Deterministic Bun guardrails and Orca-supervised autonomous delivery downstream.</p>
 
   <p>
-    <img src="https://img.shields.io/badge/status-M1%E2%80%93M5%20implemented-2ea043?style=flat-square" alt="Status: M1–M5 implemented" />
     <img src="https://img.shields.io/badge/bun-%3E%3D%201.5-f9f1e1?style=flat-square&logo=bun&logoColor=14151a" alt="Bun >= 1.5" />
     <img src="https://img.shields.io/badge/dependencies-zero-1f6feb?style=flat-square" alt="Zero runtime dependencies" />
     <a href="https://orca.dev"><img src="https://img.shields.io/badge/runtime-Orca--native-24272c?style=flat-square" alt="Orca-native" /></a>
