@@ -20,14 +20,15 @@
 - Prompts, skills and `bot/SOUL.md` contain nothing specific to Groundly and no `{{…}}`.
 - Comments state intent, never history.
 - A card is written `<key>, #<number>`.
+- `servo` on this Mac runs from this checkout, so no Servo delivery may run here while the branch is being built.
 
 ## Review Focus
 
-1. **A card without its number** (`--card bundle-fixes`) on a shared spec: `servo start` refuses and shows the full form, because the board and the PR need the number. Task 2.
-2. **An ordinary list that looks like cards:** "1. `score-sum`: …" under a design heading, in a code block, or "1. `len(t) >= 100`: …" doesn't make a spec shared, so a normal spec still starts without a card. Task 2.
-3. **The same card written differently:** ``**Card:** `agent-choice`, [#115](https://github.com/…/issues/115)`` in a plan equals `agent-choice, #115` in the workspace. Task 2.
-4. **A spec link with an anchor** (`….md#acceptance-must`) finds the file. Task 1.
-5. **A second `workspace register --card` during a run:** the run refuses to continue instead of building another card with the first card's plan. Task 2.
+1. **A card on an ordinary spec.** Every tracked card is registered, so most briefs name one, but the items of a one-card spec carry no keys. The whole list then counts, instead of nothing. Task 3.
+2. **A card without its number** (`--card bundle-fixes`) on a shared spec: `servo start` refuses and shows the full form, because the board and the PR need the number. Task 2.
+3. **An ordinary list that looks like cards:** "1. `score-sum`: …" under a design heading, in a code block, or "1. `len(t) >= 100`: …" doesn't make a spec shared, so a normal spec still starts without a card. Task 2.
+4. **The same card written differently:** ``**Card:** `agent-choice`, [#115](https://github.com/…/issues/115)`` in a plan equals `agent-choice, #115` in the workspace. Task 2.
+5. **Two cards of one spec whose planners name the plan after the spec:** each plan is named after its branch, so the second card doesn't edit the first card's merged plan. Task 3.
 
 ---
 
@@ -94,7 +95,7 @@ git commit -m "feat(board): accept a GitHub link to a component's shared spec"
 
 **Files:**
 
-- Modify: `src/core/plan.ts` (new `cardKeys`), `src/adapters/board.ts` (`parseCardKey`, new `sameCard`), `src/core/workspace.ts` (`registerCurrentWorkspace`), `src/core/run.ts` (`Run`, `start`, `registerPhasePlan`, `runCardNumber`)
+- Modify: `src/core/plan.ts` (new `cardKeys`), `src/adapters/board.ts` (`parseCardKey`, new `sameCard`), `src/core/workspace.ts` (`registerCurrentWorkspace`), `src/core/run.ts` (`Run`, `start`, `registerPhasePlan`, `runCardNumber`), `docs/spec.md` §4.1 stage 1
 - Test: `test/plan-hooks.test.ts`, `test/board.test.ts`, `test/workspace-claim.test.ts`, `test/run.test.ts`, `test/issue.test.ts`
 
 **Interfaces:**
@@ -188,15 +189,19 @@ Where it is used:
 - `registerPhasePlan`: call it right after `checkPlan(plan)`, before `bindWorkspacePlan`, with `activeRun?.card ?? workspace?.card`, and save the result with the run.
 - `runCardNumber`: `run.card` is the last candidate after the two headers.
 
-- [ ] **Step 6: Run the tests**
+- [ ] **Step 6: Say so in `docs/spec.md` §4.1 stage 1**
+
+Item 2 registers with `--spec` and `--card "<key>, #<number>"`. Item 6 says that `servo start` refuses a shared spec without one of its cards, and a header or plan that names another card.
+
+- [ ] **Step 7: Run the tests**
 
 Run: the command of step 3.
 Expected: all pass.
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 8: Commit**
 
 ```bash
-git add src test
+git add src test docs/spec.md
 git commit -m "feat(run): pin one card of a shared spec to its run"
 ```
 
@@ -206,7 +211,7 @@ git commit -m "feat(run): pin one card of a shared spec to its run"
 
 **Files:**
 
-- Modify: `src/core/prepare.ts` (`formatCommonContext`), `prompts/planner.md:17,28`, `prompts/plan-checker.md:13,22`, `prompts/implementer.md:11`, `prompts/review-protocol.md:52-62`, `prompts/reviewers/requirements.md:8`
+- Modify: `src/core/prepare.ts` (`formatCommonContext`), `prompts/planner.md:17,28`, `prompts/plan-checker.md:13,22`, `prompts/implementer.md:11`, `prompts/review-protocol.md:52-62`, `prompts/reviewers/requirements.md:8`, `docs/spec.md` §4.1 stage 1
 - Test: `test/prepare.test.ts`, `test/prompts-skills.test.ts`, `test/cli-e2e.test.ts`
 
 **Interfaces:**
@@ -217,7 +222,7 @@ git commit -m "feat(run): pin one card of a shared spec to its run"
 - [ ] **Step 1: Write the failing tests**
 
 - `test/prepare.test.ts`: a helper `expectCard(manifest)` checks that the pinned context of every dispatch in `manifest.batches.flat()` contains `- **Card:** search-box, #42`. Save the run with that `card` in the existing tests that prepare `plan`, `check-plan`, `task`, `review`, `fix-ci`, `fix-review` and `resolve`, and call the helper on each manifest. In the test that starts with "review fixes:", whose run has no card, the pinned context of `check-plan` contains no `**Card:**`.
-- `test/prompts-skills.test.ts`: `planner.md`, `plan-checker.md`, `implementer.md`, `review-protocol.md` and `reviewers/requirements.md` each contain `pinned context names a card`, and none matches `/header (contains|includes|names) `\*\*Card/`.
+- `test/prompts-skills.test.ts`: `planner.md`, `plan-checker.md`, `review-protocol.md` and `reviewers/requirements.md` each contain `pinned context names a card and the spec's acceptance items carry card keys`. The first three also contain `Otherwise the full list counts`. `planner.md` contains `YYYY-MM-DD-<slug>.md`.
 - `test/cli-e2e.test.ts`: "two cards of one shared spec each get their own brief". Two linked worktrees run `workspace register --spec docs/specs/shared.md --card "card-a, #11"` (and `card-b, #12`), then `greenflag docs/specs/shared.md --chat`, `claim acquire deliver`, `start` and `prepare plan`. The second brief contains `- **Card:** card-b, #12` and not `card-a, #11`. A third worktree registered without `--spec` gets exit code `1` from `greenflag docs/specs/shared.md --chat`, with `Open this spec in its phase workspace` on stderr.
 
 - [ ] **Step 2: Run them and see them fail**
@@ -227,7 +232,11 @@ Expected: failures on the missing `**Card:**` line and the missing prompt text. 
 
 - [ ] **Step 3: Print the card and change the prompts**
 
-`formatCommonContext` adds the line when `run.card` is set. `formatHeadersSummary` stays as it is. In the five prompts, the condition becomes "If the pinned context names a card (`**Card:**`)", and the rules that follow it keep their meaning. `planner.md:28` says the plan's `**Card:**` header repeats the pinned context's card exactly.
+- `formatCommonContext` adds the line when `run.card` is set. `formatHeadersSummary` stays as it is.
+- The condition in the four prompts becomes "If the pinned context names a card and the spec's acceptance items carry card keys". The rules that follow it stay. `Otherwise the full list counts` ends the passage. `implementer.md:11` only changes "when `**Card:**` is set" to the same condition.
+- `planner.md:28`: the plan's `**Card:**` header repeats the pinned card exactly.
+- `planner.md`, where the plan is written: name it `YYYY-MM-DD-<slug>.md`, where `<slug>` is the branch without its `<kind>/`. Nothing names the file today, and `servo plan bind` accepts an edit of a plan that another card merged.
+- `docs/spec.md` §4.1 stage 1 item 6: every brief names the card.
 
 - [ ] **Step 4: Run the tests**
 
@@ -237,7 +246,7 @@ Expected: all pass.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/core/prepare.ts prompts test
+git add src/core/prepare.ts prompts test docs/spec.md
 git commit -m "feat(prepare): name the card in every brief"
 ```
 
@@ -247,7 +256,7 @@ git commit -m "feat(prepare): name the card in every brief"
 
 **Files:**
 
-- Modify: `skills/servo-phase/SKILL.md` (§1 step 5, "Multi-Card Component Shortcut" step 2), `skills/servo-deliver/SKILL.md` (§1 step 3, `publish` row), `src/core/cli-schema.ts:77-79`, `bin/servo.ts` (three usage strings), `README.md` ("`servo` Orca Bot Setup"), `docs/spec.md` §4.1 stage 1
+- Modify: `skills/servo-phase/SKILL.md` (§1 step 5, "Multi-Card Component Shortcut" step 2), `skills/servo-deliver/SKILL.md` (§1 step 3, `publish` row), `src/core/cli-schema.ts:77-79`, `bin/servo.ts` (three usage strings), `README.md` ("`servo` Orca Bot Setup"), `bot/SOUL.md`
 - Test: `test/prompts-skills.test.ts`, `test/cli-schema.test.ts`
 
 **Interfaces:**
@@ -255,22 +264,27 @@ git commit -m "feat(prepare): name the card in every brief"
 - Consumes: the refusals of Task 2.
 - Produces: nothing in code.
 
-- [ ] **Step 1: Write the failing tests**
+- [ ] **Step 1: Try the link on the live bot**
+
+`bot/SOUL.md` is already on `main`, so this doesn't wait for the branch. Keep the 87-byte placeholder as `SOUL.md.orig`, run `ln -sf ~/Developer/servo/bot/SOUL.md ~/.orca/bots/servo/SOUL.md`, and ask the Servo bot in a new chat which three tiers it works under. If it can't name them, or Orca has replaced the link with a file, restore the placeholder. The README then keeps its copy instruction, the `ln -sf` assertion below goes away, and the report to Paul says so.
+
+- [ ] **Step 2: Write the failing tests**
 
 - `servo-phase/SKILL.md` contains `servo workspace register <kind>/<card-key> --spec <spec-path> --card "<card-key>, #<number>"`.
-- `servo-deliver/SKILL.md` contains `only this card's`.
+- `servo-deliver/SKILL.md` contains `only this card's items`.
 - The schema's usage and flag for `workspace register` contain `--card "<key>, #<number>"`.
-- `README.md` contains `ln -s` and `SOUL.md`, and not `copy/sync`.
+- `README.md` contains `ln -sf` and not `copy/sync`.
+- `bot/SOUL.md` contains `never edit this file`.
 
-- [ ] **Step 2: Run them and see them fail**
+- [ ] **Step 3: Run them and see them fail**
 
 Run: `bun test test/prompts-skills.test.ts test/cli-schema.test.ts`
 Expected: the new assertions fail.
 
-- [ ] **Step 3: Change the texts**
+- [ ] **Step 4: Change the texts**
 
 - `servo-phase` §1 step 5: a tracked card is registered with `--card "<key>, #<number>"`. Shortcut step 2: a child card needs no spec of its own. It gets a worktree registered with the command above, then goes straight to §6. `--spec` is required there, because other cards hold the same spec.
-- `servo-deliver` §1 step 3: when `servo start` says that a spec has items for several cards, register the card and start again. `publish` row: `Later` and `Human-Only` items are only this card's when the run has a card.
+- `servo-deliver` §1 step 3: when `servo start` says that a spec has items for several cards, register the card and start again. `publish` row: `Later` and `Human-Only` tiers count only this card's items when the run has a card and the items carry card keys.
 - `cli-schema.ts` and the usage strings in `bin/servo.ts`: `--card "<key>, #<number>"`.
 - `README.md`: replace "copy/sync" with a link, so that the bot always reads the current playbook:
 
@@ -278,17 +292,17 @@ Expected: the new assertions fail.
   ln -sf <botSoulPath> ~/.orca/bots/servo/SOUL.md
   ```
 
-- `docs/spec.md` §4.1 stage 1: item 2 names `--spec` and `--card`; item 6 says that `servo start` refuses a shared spec without one of its cards, and that every brief names the card.
+- `bot/SOUL.md` §1: Orca tells every bot to update its `SOUL.md` when its owner changes how it works. Through the link, that would edit this repository. One line says: "This playbook is a tracked file of the servo repository: never edit this file from a Bot chat. Propose the change to the owner as a pull request."
 
-- [ ] **Step 4: Run every check**
+- [ ] **Step 5: Run every check**
 
 Run: `bun run format:check && bun run lint && bun run check && bun run build`, then `bun test`
 Expected: all pass. The full test run takes over three minutes, so start it in the background.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
-git add skills src/core/cli-schema.ts bin/servo.ts README.md docs/spec.md test
+git add skills src/core/cli-schema.ts bin/servo.ts README.md bot/SOUL.md test
 git commit -m "docs: register cards of a shared spec and link the bot's playbook"
 ```
 
@@ -298,7 +312,7 @@ git commit -m "docs: register cards of a shared spec and link the bot's playbook
 
 These need the real repositories and Orca, so the session that finishes the branch does them, not a task's worker.
 
-- [ ] In `~/Developer/groundly`, `servo board check 119` returns `"ok": true` and `component.specPath` is `docs/superpowers/specs/2026-12-26-v2-backup-and-sharing-design.md`. It only reads, and `servo` on this Mac runs from this checkout, so it works before the merge. For the same reason, no Servo delivery may run on this Mac while the branch is being built.
+- [ ] In `~/Developer/groundly`, `servo board check 119` returns `"ok": true` and `component.specPath` is `docs/superpowers/specs/2026-12-26-v2-backup-and-sharing-design.md`. Also check #111, #116 and #120: none may be refused for a missing spec link, though another reason, such as an open blocker, is fine. The command only reads.
 - [ ] The planner's brief names one card: prepare one for `bundle-fixes, #119` in a throwaway clone of Groundly with its own `SERVO_STATE_HOME`, then delete both.
 - [ ] Open the PR. Paul merges it.
-- [ ] After the merge, replace the 87-byte placeholder `~/.orca/bots/servo/SOUL.md` with the link from the README. In a new chat, ask the Servo bot which three tiers it works under. If it can't name them, Orca doesn't follow links: copy the file instead and correct `README.md`.
+- [ ] Put this checkout back on an updated `main`. Both `servo` and the bot's playbook read whatever is checked out here.
