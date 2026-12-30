@@ -70,6 +70,41 @@ function normalizeRoot(path: string): string {
   }
 }
 
+function readRegularHeadFile(root: string, path: string): string | null {
+  if (path.length === 0 || path.startsWith("/") || path.includes("\\") || path.includes("\0")) {
+    return null;
+  }
+  const segments = path.split("/");
+  if (segments.some((seg) => seg.length === 0 || seg === "." || seg === "..")) {
+    return null;
+  }
+  for (let i = 0; i < segments.length; i++) {
+    const prefix = segments.slice(0, i + 1).join("/");
+    const isLeaf = i === segments.length - 1;
+    let entry: string;
+    try {
+      entry = git(root, "ls-tree", "HEAD", "--", prefix).trim();
+    } catch {
+      return null;
+    }
+    if (entry.length === 0) {
+      return null;
+    }
+    const mode = entry.split(/\s+/, 1)[0];
+    if (mode === "120000") {
+      return null;
+    }
+    if (isLeaf ? mode !== "100644" && mode !== "100755" : mode !== "040000") {
+      return null;
+    }
+  }
+  try {
+    return git(root, "show", `HEAD:${path}`);
+  } catch {
+    return null;
+  }
+}
+
 function readWorkspaceLandsAfter(ws: PhaseWorkspace): string[] {
   const sources: { path: string; kind: "spec" | "plan" }[] = [];
   if (ws.spec) {
@@ -81,10 +116,8 @@ function readWorkspaceLandsAfter(ws: PhaseWorkspace): string[] {
   const seen = new Set<string>();
   const entries: string[] = [];
   for (const source of sources) {
-    let content: string;
-    try {
-      content = git(ws.root, "show", `HEAD:${source.path}`);
-    } catch {
+    const content = readRegularHeadFile(ws.root, source.path);
+    if (content === null) {
       continue;
     }
     const headers =

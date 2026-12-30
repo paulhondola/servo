@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -361,5 +361,22 @@ describe("gatherFleet", () => {
     const badEntry = overview.workspaces.find((ws) => ws.phase === "bad");
     expect(goodEntry?.error).toBeUndefined();
     expect(badEntry?.error).toBeTruthy();
+  });
+
+  test("does not create writer.sqlite when inspecting an unclaimed workspace", () => {
+    const repo = createRepo("readonly-app");
+    const wt = createWorktree(repo, "unclaimed", "feat/unclaimed");
+    registerCurrentWorkspace(wt, { mode: "full" });
+    const writerDb = join(stateDirectory(wt), "writer.sqlite");
+    expect(existsSync(writerDb)).toBe(false);
+
+    const overview = gatherFleet(repo, {
+      noGithub: true,
+      orcaRunner: okOrca(),
+    });
+
+    expect(overview.workspaces).toHaveLength(1);
+    expect(overview.workspaces[0]?.claim).toBeNull();
+    expect(existsSync(writerDb)).toBe(false);
   });
 });
