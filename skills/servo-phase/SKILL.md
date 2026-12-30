@@ -39,6 +39,7 @@ Follow the guide's exact flags. Never guess unsupported Orca CLI syntax.
    servo workspace register <kind>/<slug>
    servo claim acquire phase <session-id>
    ```
+   When tracking a board card, add `--card "<key>, #<number>"` to `register`.
    Keep the returned claim token in `SERVO_CLAIM` for every guarded `servo` command in this session.
    When tracking a board card, move it to `In progress` (non-blocking):
    ```text
@@ -123,6 +124,11 @@ When planning a Component issue with multiple child cards (`subIssues > 1`), com
    servo board link-spec <component> <spec-path>
    ```
 2. Release the `phase` claim (`servo claim release`) if not already released and remove the temporary planning worktree (`orca worktree rm <name>`). Each child card can then be planned and delivered independently.
+3. A child card needs no spec of its own. Create its worktree as in step 1.4, then register it for the shared spec and go straight to the Green Flag handoff (section 6):
+   ```text
+   servo workspace register <kind>/<card-key> --spec <spec-path> --card "<card-key>, #<number>"
+   ```
+   `--spec` is required, because other cards' worktrees hold the same spec. `servo start` refuses a shared spec without one of its cards.
 
 ## 6. Hand Off for Local TTY Green Flag
 

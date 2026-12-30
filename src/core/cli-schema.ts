@@ -74,9 +74,10 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
     subcommands: [
       {
         name: "register",
-        usage: "servo workspace register [<kind>/<phase>] [--fast] [--spec <path>] [--card <key>]",
+        usage:
+          'servo workspace register [<kind>/<phase>] [--fast] [--spec <path>] [--card "<key>, #<number>"]',
         summary: "Register the current linked git worktree as a phase workspace.",
-        flags: ["--fast", "--spec <path>", "--card <key>"],
+        flags: ["--fast", "--spec <path>", '--card "<key>, #<number>"'],
       },
       {
         name: "current",
