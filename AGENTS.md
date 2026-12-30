@@ -14,8 +14,8 @@ Source of truth: `docs/spec.md` (and milestone specs in `docs/specs/`). Violatin
   1. Standalone `servo` CLI (`bin/servo.ts`, `src/core/`, `src/adapters/`) + portable assets (`prompts/`, `skills/`, `bot/SOUL.md`).
   2. Per-repo contract (`.servo/config.toml` + optional hooks/briefs). Any repo without `.servo/config.toml` must work out of the box with lean universal defaults.
   3. Orca local Mac runtime (`orca worktree`, `orca orchestration`, `orca automations`, `orca bot`, `orca browser`, `orca computer`, `orca emulator`, `orca ports`, `orca search`).
-- **No Orca CLI wrapping in TypeScript:** `servo` TypeScript code owns deterministic state, invariant gates, SQLite ledgers, and `--spec-file` rendering (`prepare`). Never hardcode or wrap `orca` CLI flag syntax in `src/`; skills and `bot/SOUL.md` invoke `orca` directly.
-- **Module separation:** `src/core/` owns state machines, policies, and SQLite ledgers; `src/adapters/` owns external process/IO boundaries (`git`, `gh`, repo hooks); `bin/servo.ts` is a thin CLI entrypoint.
+- **Strict Orca CLI boundary in TypeScript:** `servo` TypeScript code owns deterministic state, invariant gates, SQLite ledgers, and `--spec-file` rendering (`prepare`). Never invoke mutating Orca lifecycle commands (`worktree`, `worker-start`, `automations`, `bot`, `browser`, `computer`, `emulator`) in `src/` — skills and `bot/SOUL.md` invoke those directly. Only strictly **read-only**, fail-safe runtime queries that Orca already owns (`orca ports --all --json`, `orca orchestration worker-list --json`, and M5 transcript reads) are permitted inside `src/adapters/orca.ts` (honoring `ORCA_CLI_COMMAND ?? "orca"`, with injectable test runners and graceful offline degradation).
+- **Module separation:** `src/core/` owns state machines, policies, and SQLite ledgers; `src/adapters/` owns external process/IO boundaries (`git`, `gh`, read-only `orca`, repo hooks); `bin/servo.ts` is a thin CLI entrypoint.
 - **CLI contract:** Structured JSON on stdout; single-line refusal message on stderr with exit code `1`. Never mix human prose into stdout JSON.
 
 ## Trust Boundaries & Security Invariants

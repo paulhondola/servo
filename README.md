@@ -145,7 +145,7 @@ flowchart LR
 
 ## How `servo` Uses Orca
 
-`servo` splits into three strict layers: a thin deterministic CLI, a per-repo contract, and [**Orca**](https://orca.dev) as the local Mac execution runtime. The `servo` CLI never hardcodes `orca` flags in TypeScript; instead, canonical skills and the thin `bot/SOUL.md` playbook invoke Orca's native CLI directly.
+`servo` splits into three strict layers: a thin deterministic CLI, a per-repo contract, and [**Orca**](https://orca.dev) as the local Mac execution runtime. Canonical skills and `bot/SOUL.md` invoke Orca's mutating lifecycle CLI directly, while a narrow read-only adapter (`src/adapters/orca.ts`) queries live Orca ports, worker liveness, and retro transcripts without duplicating Orca state.
 
 ```mermaid
 flowchart TB
@@ -267,5 +267,5 @@ Full design details live in [docs/spec.md](docs/spec.md).
 | **M1**    | Generalized Core CLI on Bun, `.servo/config.toml`, Spec-level Green Flag, `--fast`, `servo setup` ([plan](docs/plans/2026-12-28-milestone-1-core-cli.md))                                                                                 | **Implemented** |
 | **M2**    | Canonical `prompts/`, `src/core/skills.ts` (4-layer skill enforcement), `servo prepare`, global Orca skills ([design](docs/specs/2026-12-28-milestone-2-design.md) · [plan](docs/plans/2026-12-28-milestone-2-prompts-skills-prepare.md)) | **Implemented** |
 | **M3**    | `servo` Orca Bot (`bot/SOUL.md`), `watch-pr`, opt-in GitHub Projects v2 board & scrubbed `later` issues                                                                                                                                   | **Implemented** |
-| **M4**    | Orca-native `/wave`, `resources.sqlite` local Mac leases, automatic Claude → Antigravity quota failover                                                                                                                                   | Planned         |
+| **M4**    | 3-tier parallel delivery (Project Head + per-phase Bot chats), `resources.sqlite` leases, Claude → Antigravity failover, `servo fleet` & `agent-context` ([design](docs/specs/2026-12-30-milestone-4-design.md))                          | Designed        |
 | **M5**    | Two-tier `/retro`, `telemetry.sqlite` + `servo stats`, transcript skill-attestation audit                                                                                                                                                 | Planned         |
