@@ -182,8 +182,11 @@ Deterministic verification that skills injected by `servo prepare` (Layer 1) and
 
 1. **Correlate `<slug>.jsonl` events:**
    - Collect every `prepare` event's dispatches (`{ step, head, role, agent, model, specFile, requiredSkills: [{ name, path }], recommendedSkills }`).
-   - Match each prepared dispatch to its `dispatchId` via `run.dispatches` / `["dispatch", "record", ...]` events by exact `specFile` first, falling back to latest matching `(step, role)` if `specFile` was omitted.
-   - Collect claimed `skills_applied` from `review` coverage entries (matching `(role, head)`) and from task commit trailers / task history entries (matching `implementer` + task commit range via `parseSkillTrailers` from `src/core/skills.ts`).
+   - Match each prepared dispatch to its `dispatchId` via `run.dispatches` / `["dispatch", "record", ...]` events by exact `specFile` first, falling back to latest matching `(step, role)` if `specFile` was omitted. Re-preparing at one head reuses the spec path, so prefer the dispatch recorded before the next brief of that step and role.
+   - Tie each claim to the one dispatch that made it; never merge claims across a run:
+     - `task` / `fix`: `skillsApplied` of the accept event, else the commit trailers in that event's own range (previous run head to new head, via `parseSkillTrailers` from `src/core/skills.ts`). The claim belongs to the `implementer` (`task`) or `ci-fixer` / `review-fixer` (`fix`) brief prepared at the previous run head. Refused events claim nothing.
+     - `review`: each coverage entry's `skills_applied` belongs to the reviewer prepared for that role and head since the role's last report. A report resubmitted without a new brief replaces the earlier claims.
+     - If several recorded dispatches fit, no brief was prepared at that head, or the commits can't be read, the claim is untied: `claimedStatus` is `null`, and the cause goes in `warnings` and, unless the row already has one, the dispatch's `reason`.
 2. **Inspect worker transcripts via `src/adapters/orca.ts`:**
    - For each dispatch that has at least one `required` or `recommended` skill:
      - If no `dispatchId` is linked, emit `transcript_unavailable` with reason `"no recorded dispatchId"`.
@@ -206,6 +209,7 @@ Deterministic verification that skills injected by `servo prepare` (Layer 1) and
 | Yes       | None / omitted                         | Yes                  | No                         | `missed_required`                                                         |
 | Yes       | None / omitted                         | Yes                  | Yes                        | `verified`                                                                |
 | No        | None / omitted                         | Yes                  | No                         | `missed_recommended` _(excluded from failure counts; reported in detail)_ |
+| Yes/No    | Untied (see step 1)                    | Yes                  | No                         | `transcript_unavailable`                                                  |
 
 4. **Output JSON:**
    ```json
