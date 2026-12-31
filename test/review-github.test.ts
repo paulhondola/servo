@@ -16,7 +16,17 @@ import { git, head } from "../src/adapters/git.ts";
 import { recordApproval } from "../src/core/approvals.ts";
 import { CORE_REVIEWERS, FULL_REVIEWERS } from "../src/core/config.ts";
 import { review } from "../src/core/review.ts";
-import { fix, load, registerPhasePlan, save, start, task, type Review } from "../src/core/run.ts";
+import {
+  fix,
+  load,
+  registerPhasePlan,
+  save,
+  start,
+  status,
+  task,
+  type Finding,
+  type Review,
+} from "../src/core/run.ts";
 
 const tempRoots: string[] = [];
 let savedPath: string | undefined;
@@ -350,6 +360,7 @@ describe("review gate", () => {
         findings: [
           {
             severity: "blocker",
+            addedBug: false,
             role: "testing",
             where: "src/feature.ts:1",
             problem: "Missing unit test for edge case",
@@ -357,6 +368,7 @@ describe("review gate", () => {
           },
           {
             severity: "blocker",
+            addedBug: false,
             role: "security",
             where: "src/feature.ts:2",
             problem: "Token logged in debug output",
@@ -365,6 +377,7 @@ describe("review gate", () => {
           },
           {
             severity: "blocker",
+            addedBug: false,
             role: "correctness",
             where: "src/feature.ts:3",
             problem: "Truncates fractional cents",
@@ -373,6 +386,7 @@ describe("review gate", () => {
           },
           {
             severity: "blocker",
+            addedBug: false,
             role: "requirements",
             where: "src/feature.ts:4",
             problem: "Missing CSV export option",
@@ -381,6 +395,7 @@ describe("review gate", () => {
           },
           {
             severity: "advice",
+            addedBug: false,
             role: "testing",
             where: "src/feature.ts:1",
             problem: "Consider parameterized cases",
@@ -451,12 +466,14 @@ describe("review gate", () => {
         findings: [
           {
             severity: "advice",
+            addedBug: false,
             role: "correctness",
             where: "src/feature.ts:3",
             problem: "Truncates fractional cents",
           },
           {
             severity: "blocker",
+            addedBug: false,
             role: "requirements",
             where: "src/feature.ts:4",
             problem: "Missing CSV export option",
@@ -554,6 +571,7 @@ describe("review gate", () => {
           findings: [
             {
               severity: "blocker",
+              addedBug: false,
               role: "security",
               where: "src/a.ts:1",
               problem: "Unknown invariant",
@@ -575,6 +593,7 @@ describe("review gate", () => {
           findings: [
             {
               severity: "blocker",
+              addedBug: false,
               role: "security",
               where: "src/a.ts:1",
               problem: "Mixed none and invariant",
@@ -596,6 +615,7 @@ describe("review gate", () => {
           findings: [
             {
               severity: "blocker",
+              addedBug: false,
               role: "testing",
               where: "src/a.ts:1",
               problem: "Deferred with wrong repo",
@@ -618,6 +638,7 @@ describe("review gate", () => {
           findings: [
             {
               severity: "blocker",
+              addedBug: false,
               role: "testing",
               where: "src/a.ts:1",
               problem: "Deferred must break none",
@@ -639,6 +660,7 @@ describe("review gate", () => {
         findings: [
           {
             severity: "blocker",
+            addedBug: false,
             role: "testing",
             where: "src/a.ts:1",
             problem: "Follow-up test cleanup",
@@ -647,6 +669,7 @@ describe("review gate", () => {
           },
           {
             severity: "blocker",
+            addedBug: false,
             role: "security",
             where: "src/a.ts:2",
             problem: "Cross-tenant leak",
@@ -658,6 +681,53 @@ describe("review gate", () => {
     );
     expect(ok.blockers).toHaveLength(1);
     expect(ok.blockers[0]?.role).toBe("security");
+  });
+
+  test("a bug the change adds must be fixed: it can't be advice, deferred, or left unclassified", async () => {
+    const { root } = createRepoWithOrigin();
+    const { doneHead, mergeBase } = startFastRun(root);
+    const pr = makePr({ headRefOid: doneHead });
+    const submit = (finding: Pick<Finding, "severity"> & Partial<Finding>) =>
+      review(
+        root,
+        {
+          head: doneHead,
+          mergeBase,
+          coverage: makeCoverage(CORE_REVIEWERS, doneHead),
+          findings: [
+            {
+              role: "correctness",
+              where: "src/a.ts:1",
+              problem: "Export hides the cause",
+              ...finding,
+            },
+          ],
+        },
+        pr,
+      );
+
+    expect(() => submit({ severity: "advice" })).toThrow(/addedBug/);
+    expect(() => submit({ severity: "advice", addedBug: true })).toThrow(/must be a blocker/i);
+    expect(() =>
+      submit({
+        severity: "blocker",
+        breaks: ["none"],
+        addedBug: true,
+        deferred: "https://github.com/acme/demo/issues/9",
+      }),
+    ).toThrow(/can't be deferred/i);
+
+    const result = submit({ severity: "blocker", breaks: ["none"], addedBug: true });
+    expect(result.blockers).toHaveLength(1);
+    expect(load(root)!.review?.findings[0]?.addedBug).toBe(true);
+    save(root, {
+      ...load(root)!,
+      pr: { url: pr.url, number: pr.number },
+      ci: { head: doneHead, result: "passed", runId: 1, attempt: 1 },
+    });
+    expect(status(root, () => pr)?.next.step).toBe("fix-review");
+
+    expect(submit({ severity: "advice", addedBug: false }).blockers).toEqual([]);
   });
 
   test("review, ci, and ready require run.planBlob bound and planReviewed when reviewPlan is set", async () => {
@@ -872,6 +942,7 @@ describe("github adapter", () => {
         findings: [
           {
             severity: "blocker",
+            addedBug: false,
             role: "testing",
             where: "src/feature.ts:1",
             problem: "Broken assertion",

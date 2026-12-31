@@ -21,7 +21,7 @@ import {
   type PrepareManifest,
   type AgentSpec,
 } from "../src/core/prepare.ts";
-import { save, start, type PullRequestLike, type Review } from "../src/core/run.ts";
+import { load, round, save, start, type PullRequestLike, type Review } from "../src/core/run.ts";
 import { stateDirectory } from "../src/core/workspace.ts";
 
 let tempRoots: string[] = [];
@@ -291,6 +291,45 @@ describe("prepare", () => {
       expect(content).toContain(draftSha);
       expect(content).toContain("docs/plans/sample.md");
     }
+
+    // A round opened on this head doesn't narrow a check of the same head.
+    round(root, "plan");
+    expect(
+      prepare(root, { step: "check-plan" })
+        .batches.flat()
+        .map(({ scope, since }) => ({ scope, since })),
+    ).toEqual([
+      { scope: "plan", since: null },
+      { scope: "plan", since: null },
+    ]);
+
+    // Once the planner corrects the checked draft, checkers get only what changed since then.
+    const correctedSha = commitFile(
+      root,
+      "docs/plans/sample.md",
+      samplePlan("### Task 1: Build core\n- [ ] Write the corrected test and implement\n"),
+      "docs: correct the draft plan",
+    );
+    const recheck = prepare(root, { step: "check-plan" });
+    expect(recheck.head).toBe(correctedSha);
+    for (const dispatch of recheck.batches.flat()) {
+      expect(dispatch.scope).toBe("since");
+      expect(dispatch.since).toBe(draftSha);
+      expect(readFileSync(dispatch.specFile, "utf8")).toContain(`- **since:** \`${draftSha}\``);
+    }
+
+    // A spec approved after that round makes the earlier check worthless.
+    const beforeRespec = load(root)!;
+    commitFile(root, "docs/specs/sample.md", `${sampleSpec()}\nOne more rule.\n`, "docs: respec");
+    const newBlob = git(root, "rev-parse", "HEAD:docs/specs/sample.md").trim();
+    save(root, { ...beforeRespec, specBlob: newBlob });
+    expect(
+      prepare(root, { step: "check-plan" })
+        .batches.flat()
+        .map(({ scope }) => scope),
+    ).toEqual(["plan", "plan"]);
+    git(root, "reset", "--hard", correctedSha);
+    save(root, beforeRespec);
 
     // Dirty checkout refuses check-plan.
     writeFile(join(root, "dirty.txt"), "uncommitted\n");

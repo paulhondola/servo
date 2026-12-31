@@ -138,6 +138,19 @@ function validateFinding(
     "Every review finding must include a non-empty problem description.",
   );
 
+  requireCondition(
+    typeof record.addedBug === "boolean",
+    "Every review finding must set addedBug to true or false.",
+  );
+  requireCondition(
+    !record.addedBug || record.severity === "blocker",
+    "A bug the change adds must be a blocker, not advice.",
+  );
+  requireCondition(
+    !record.addedBug || record.deferred === undefined,
+    "A bug the change adds can't be deferred; fix it before merging.",
+  );
+
   if (record.waived !== undefined) {
     requireCondition(record.severity === "blocker", "Only blocker findings can be waived.");
     requireCondition(
@@ -199,6 +212,7 @@ function validateFinding(
     role: record.role,
     where: record.where,
     problem: record.problem,
+    addedBug: record.addedBug,
     ...(record.waived !== undefined ? { waived: record.waived as string } : {}),
     ...(breaks !== undefined ? { breaks } : {}),
     ...(record.deferred !== undefined ? { deferred: record.deferred as string } : {}),

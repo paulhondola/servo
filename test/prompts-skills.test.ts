@@ -155,6 +155,21 @@ describe("prompts/ canonical provider-neutral library", () => {
     expect(readPrompt("prompts/planner.md")).toContain("YYYY-MM-DD-<slug>.md");
   });
 
+  test("planners decide without building, rechecks stay narrow, and added bugs block", () => {
+    const planner = readPrompt("prompts/planner.md");
+    expect(planner).toMatch(/Do not build the change to plan it/);
+    expect(planner).toMatch(/one named fact/);
+    expect(readPrompt("prompts/plan-checker.md")).toMatch(/`since` is a commit/);
+    const protocol = readPrompt("prompts/review-protocol.md");
+    expect(protocol).toContain("`addedBug`");
+    expect(protocol).toMatch(/can't be deferred/);
+    expect(protocol).toMatch(/A plan that lists it as an accepted limit is not enough/);
+    const deliver = readPrompt("skills/servo-deliver/SKILL.md");
+    expect(deliver).toMatch(/`addedBug` is `true`/);
+    expect(deliver).toMatch(/every checker in the batch has reported/);
+    expect(readPrompt("bot/SOUL.md")).toMatch(/`pending` with `earlyReview: true`/);
+  });
+
   test("prompts/plan-checker.md documents defect kinds, Human-Only criteria, and **Shared code:**", () => {
     const content = readPrompt("prompts/plan-checker.md");
     expect(content).toContain("contradicted");

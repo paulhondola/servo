@@ -864,6 +864,7 @@ describe("serialized land:<repoRoot> lock lifecycle", () => {
         findings: [
           {
             severity: "blocker",
+            addedBug: false,
             role: "security",
             where: "src/phase-a.ts:1",
             problem: "needs sign-off",

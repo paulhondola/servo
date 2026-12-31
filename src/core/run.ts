@@ -55,6 +55,8 @@ export interface Finding {
   problem: string;
   waived?: string;
   breaks?: string[];
+  /** The change adds or worsens this bug, so it must be fixed before merging. */
+  addedBug?: boolean;
   deferred?: string;
 }
 
