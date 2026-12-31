@@ -84,10 +84,12 @@ export const FOUR = [
   card(14, "card-d"),
 ];
 
-export function setup(options: { slots?: number; cards?: BoardCard[]; approved?: boolean } = {}) {
-  const { slots = 2, cards = FOUR, approved = true } = options;
+export function setup(
+  options: { slots?: number; cards?: BoardCard[]; approved?: boolean; config?: string } = {},
+) {
+  const { slots = 2, cards = FOUR, approved = true, config = "" } = options;
   const root = createRepo({
-    ".servo/config.toml": `${BOARD_CONFIG}\n[concurrency]\nmax_deliveries = ${slots}\n`,
+    ".servo/config.toml": `${BOARD_CONFIG}\n[concurrency]\nmax_deliveries = ${slots}\n${config}`,
     [SPEC]: sharedSpec("card-a", "card-b", "card-c", "card-d"),
   });
   const link = `**Spec:** ${SPEC}`;
@@ -95,7 +97,7 @@ export function setup(options: { slots?: number; cards?: BoardCard[]; approved?:
   const gh = installBoard(board);
   const scope = () => componentScope(root, 7, loadBaseConfig(root));
   const approve = () => recordComponentDecision(root, scope(), { source: "tty", isTty: true });
-  if (approved && cards.length > 0) {
+  if (approved && cards.some((entry) => entry.parent === 7)) {
     approve();
   }
   // The checks have run without a gap for a day.

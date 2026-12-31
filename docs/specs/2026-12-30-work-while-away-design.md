@@ -38,7 +38,7 @@ Waiting is the largest part. Splitting work inside a card would save at most 1.1
 
 These come later, each with its own design, in this order:
 
-1. Bundling small bugs into one PR that merges by itself, from the first one on. Only issues that Paul or Servo wrote count.
+1. Small bug fixes by themselves have [their own design](2026-12-31-small-fixes-design.md).
 2. Checks after a merge (smoke test and weekly use of the real product).
 3. One retro per component instead of one per card.
 4. Two `page` cards at once in Groundly.

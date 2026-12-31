@@ -17,6 +17,11 @@ const VALID_STATUS_KEYS: readonly BoardStatusKey[] = [
 
 type GraphQlVarValue = string | number | boolean;
 
+/** Something new that nobody has decided on. */
+const IDEA_LABEL = "idea";
+/** A bug that turned out not to be small, or that leaves a decision open. */
+const NEEDS_PLANNING_LABEL = "needs-planning";
+
 interface GraphQlErrorEntry {
   message?: unknown;
 }
@@ -1097,13 +1102,88 @@ export function readyCards(
       skip,
     });
   }
-  // Priority options sort by name, so "P0" comes before "P1" and a card without one comes last.
-  return cards.sort(
-    (a, b) =>
-      Number(a.priority === null) - Number(b.priority === null) ||
-      (a.priority ?? "").localeCompare(b.priority ?? "") ||
-      a.number - b.number,
+  return cards.sort(byPriority);
+}
+
+/** Priority options sort by name, so "P0" comes before "P1" and a card without one comes last. */
+function byPriority(
+  a: Pick<ReadyCard, "number" | "priority">,
+  b: Pick<ReadyCard, "number" | "priority">,
+): number {
+  return (
+    Number(a.priority === null) - Number(b.priority === null) ||
+    (a.priority ?? "").localeCompare(b.priority ?? "") ||
+    a.number - b.number
   );
+}
+
+/** An issue that Servo may fix without a plan of the owner's. */
+export interface Bug {
+  number: number;
+  title: string;
+}
+
+/**
+ * Up to `[fixes].max_issues` open bugs of the board's owner, by priority and number, without those in
+ * `busy`. Anyone can open an issue in a public repository, so nobody else's counts.
+ */
+export function fixableBugs(root: string, config: ServoConfig, busy: ReadonlySet<number>): Bug[] {
+  const { bugLabel, laterLabel, board } = config.github;
+  const { owner } = requireBoardConfig(config);
+  const issues = JSON.parse(
+    gh(
+      root,
+      "issue",
+      "list",
+      "--state",
+      "open",
+      "--label",
+      bugLabel,
+      "--author",
+      owner,
+      "--limit",
+      "100",
+      "--json",
+      "number,title,labels,author",
+    ),
+  ) as (Bug & { labels: { name: string }[]; author: { login: string } })[];
+  const excluded = [laterLabel, IDEA_LABEL, NEEDS_PLANNING_LABEL, ...board.exclusiveLabels];
+  const candidates = issues.filter(({ number, labels, author }) => {
+    const names = labels.map(({ name }) => name);
+    return (
+      author.login.toLowerCase() === owner.toLowerCase() &&
+      !busy.has(number) &&
+      !excluded.some((label) => hasLabel(names, label))
+    );
+  });
+  if (candidates.length === 0) {
+    return [];
+  }
+  const slug = resolveRepoSlug(root);
+  const snapshot = loadProjectSnapshot(root, config, slug, { requireAll: true });
+  const itemOf = ({ number }: Bug) => snapshot.itemsByNumber.get(number);
+  const bugs: Bug[] = [];
+  for (const bug of candidates.sort((a, b) =>
+    byPriority(
+      { number: a.number, priority: itemOf(a)?.priority ?? null },
+      { number: b.number, priority: itemOf(b)?.priority ?? null },
+    ),
+  )) {
+    if (bugs.length === config.fixes.maxIssues) {
+      break;
+    }
+    if (itemOf(bug)?.statusName?.toLowerCase() === board.statuses.inProgress.toLowerCase()) {
+      continue;
+    }
+    const issue = fetchIssue(root, slug, bug.number);
+    try {
+      judgeCard(config, issue, snapshot);
+    } catch {
+      continue;
+    }
+    bugs.push({ number: bug.number, title: bug.title.replace(/\s+/g, " ").trim() });
+  }
+  return bugs;
 }
 
 /** Run the strict fail-closed pre-flight board gate for a card issue before opening a worktree. */

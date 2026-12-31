@@ -416,7 +416,8 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
     name: "next",
     usage:
       "servo next [--check] [--backup] | --dry-run | --posted <id> [--item <n>] | --retry <id>",
-    summary: "Choose and reserve the next action for approved work, and print it.",
+    summary:
+      "Choose and reserve the next action for approved work or small bug fixes, and print it.",
     requiresClaim: false,
     requiresGitRepo: true,
     mutatesState: true,

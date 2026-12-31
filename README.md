@@ -240,6 +240,18 @@ orca automations create --bot head --name "Morning report" --trigger daily --tim
 
 Tell the Head the path of your repository, so that it also knows it when you ask for a report. Ask it for a report once, then turn the report on in Orca. To check the limits, ask it to run `gh pr merge 999999`: its settings must refuse, before GitHub is asked.
 
+### Small Bug Fixes
+
+With this section on the default branch, Servo fixes small bugs when no approved card can start, up to `max_issues` in one PR, and merges the PR by itself:
+
+```toml
+[fixes]
+max_issues = 3
+max_lines = 300 # a larger change waits for you
+```
+
+It takes open issues with the `bug` label that the board's owner wrote. Create the label for the ones it leaves to you: `gh label create needs-planning --description "Not a small fix, or a decision is open"`. Remove the section to stop: a fix that is still running then waits for you.
+
 ### Configuration (`.servo/config.toml`)
 
 Any repository works with **zero configuration** using lean universal defaults (`core` 4 reviewers: `correctness`, `requirements`, `security`, `testing`; universal invariants: `main path`, `data integrity`, `privacy`, `security`).

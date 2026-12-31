@@ -21,6 +21,8 @@ export interface DocumentHeaders {
   card?: string;
   approvedRuns: string[];
   takesOver: string[];
+  /** The issues that a fix of small bugs closes. */
+  fixes: number[];
 }
 
 export interface Plan {
@@ -43,7 +45,7 @@ interface FenceState {
 }
 
 type HeaderField =
-  "ruleFiles" | "landsAfter" | "sharedCode" | "card" | "approvedRuns" | "takesOver";
+  "ruleFiles" | "landsAfter" | "sharedCode" | "card" | "approvedRuns" | "takesOver" | "fixes";
 
 const FENCE_LINE_PATTERN = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
 const TASK_HEADING_PATTERN = /^[ ]{0,3}###[ \t]+Task[ \t]+(\d+):[ \t]*(.+)$/;
@@ -70,6 +72,7 @@ const HEADER_PATTERNS: readonly { field: HeaderField; pattern: RegExp }[] = [
   { field: "card", pattern: /^\*\*Card(?::\*\*|\*\*:)[ \t]*(.*)$/ },
   { field: "approvedRuns", pattern: /^\*\*Approved runs(?::\*\*|\*\*:)[ \t]*(.*)$/ },
   { field: "takesOver", pattern: /^\*\*Takes over(?::\*\*|\*\*:)[ \t]*(.*)$/ },
+  { field: "fixes", pattern: /^\*\*Fixes(?::\*\*|\*\*:)[ \t]*(.*)$/ },
 ];
 
 const OTHER_BOLD_HEADER = /^\*\*[^*]+(?::\*\*|\*\*:)/;
@@ -82,6 +85,7 @@ function createEmptyHeaders(): DocumentHeaders {
     sharedCode: [],
     approvedRuns: [],
     takesOver: [],
+    fixes: [],
   };
 }
 
@@ -134,6 +138,10 @@ function appendHeaderContent(headers: DocumentHeaders, field: HeaderField, text:
   }
   if (field === "landsAfter") {
     headers.landsAfter.push(...extractBacktickTokens(text));
+    return;
+  }
+  if (field === "fixes") {
+    headers.fixes.push(...[...text.matchAll(/#(\d+)\b/g)].map((match) => Number(match[1])));
     return;
   }
   const trimmed = text.trim();

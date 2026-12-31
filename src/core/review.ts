@@ -1,6 +1,6 @@
 import { git, head, isAncestor, isClean, requireCondition } from "../adapters/git.ts";
 import { findPr, type PullRequest } from "../adapters/github.ts";
-import { loadBaseConfig, type ServoConfig } from "./config.ts";
+import { CORE_REVIEWERS, loadBaseConfig, type ServoConfig } from "./config.ts";
 import {
   loadActive,
   openBlockers,
@@ -39,6 +39,9 @@ export function requiredRoles(
 ): string[] {
   if (run.landing?.hold) {
     return [...new Set([...config.reviewers.holdRoles, ...openBlockerRoles])];
+  }
+  if (!run.review?.head && run.fixes) {
+    return [...CORE_REVIEWERS];
   }
   if (!run.review?.head) {
     return [...new Set([...config.reviewers.activeCore, ...config.reviewers.extra])];

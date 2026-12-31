@@ -31,7 +31,7 @@ import {
   openDifferences,
   ownerOk,
   pendingTask,
-  runCardNumber,
+  runCards,
   runLandsAfter,
   runTakesOver,
   save,
@@ -188,6 +188,30 @@ function checkMerge(
     conflicts.length === 0,
     `Pre-land hook reported unresolved conflicts: ${conflicts.join(", ")}.`,
   );
+}
+
+/** Why a fix of small bugs needs the owner, or `null`. Only the default branch as it is now counts. */
+function fixHold(root: string, run: Run): string | null {
+  if (!run.fixes) {
+    return null;
+  }
+  const { fixes, defaultBranch } = loadBaseConfig(root);
+  if (fixes.maxIssues === 0) {
+    return `[fixes] is off on ${defaultBranch}`;
+  }
+  const range = [run.base, run.head, "--", ".", `:(exclude)${run.plan}`];
+  // Git counts no lines of a binary file, so its size is unknown.
+  const lines = git(root, "diff", "--numstat", "--no-renames", ...range)
+    .split("\n")
+    .filter(Boolean)
+    .flatMap((row) => row.split("\t", 2).map((count) => (count === "-" ? Infinity : Number(count))))
+    .reduce((sum, count) => sum + count, 0);
+  if (lines <= fixes.maxLines) {
+    return null;
+  }
+  return Number.isFinite(lines)
+    ? `the change has ${lines} lines, more than a small fix (${fixes.maxLines})`
+    : "the change has a binary file, so it is no small fix";
 }
 
 /** Remember from now on if only the owner can clear the conflict with `target`. */
@@ -531,13 +555,13 @@ function runPostMergeSideEffects(
 ): { board?: BoardSyncResult; takeover?: TakeoverResult } {
   let board: BoardSyncResult | undefined;
   if (config.github.board.enabled) {
-    const card = runCardNumber(root, run);
-    if (card !== null) {
+    for (const card of runCards(root, run)) {
+      let synced: BoardSyncResult;
       try {
-        board = boardSync(root, card, "done", { unblock: true, config });
+        synced = boardSync(root, card, "done", { unblock: true, config });
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
-        board = {
+        synced = {
           enabled: true,
           ok: false,
           card,
@@ -547,6 +571,15 @@ function runPostMergeSideEffects(
           warnings: [`Board sync warning: ${message}`],
         };
       }
+      board = board
+        ? {
+            ...board,
+            ok: board.ok && synced.ok,
+            updated: [...board.updated, ...synced.updated],
+            unblocked: [...board.unblocked, ...synced.unblocked],
+            warnings: [...board.warnings, ...synced.warnings],
+          }
+        : synced;
     }
   }
 
@@ -673,14 +706,15 @@ export function land(root: string): LandResult {
 
   const conflict = conflictHold(run);
   const waived = hasWaivedBlocker(run);
+  const unfit = fixHold(root, run);
   const blockers = run.review ? openBlockers(run.review) : [];
   const agreed = ownerOk(run, run.head);
-  if (!landing.hold && !agreed && (conflict || waived || blockers.length > 0)) {
+  if (!landing.hold && !agreed && (conflict || waived || unfit || blockers.length > 0)) {
     save(root, {
       ...run,
       landing: {
         ...landing,
-        hold: conflict ?? (waived ? "a blocker was waived" : BLOCKER_HOLD),
+        hold: conflict ?? (waived ? "a blocker was waived" : (unfit ?? BLOCKER_HOLD)),
       },
     });
     return returnStatus(requireStatus(root));
@@ -734,7 +768,8 @@ export function land(root: string): LandResult {
   const artifactPath = run.mode === "full" ? run.spec! : run.plan!;
   const artifactBlob = run.mode === "full" ? run.specBlob! : run.planBlob!;
   const approval = findApproval(root, run.branch, artifactPath, artifactBlob, run.mode, run.card);
-  if (approval?.autoMerge !== true && !agreed) {
+  // `fixHold` has checked the permission of a fix.
+  if (!run.fixes && approval?.autoMerge !== true && !agreed) {
     save(root, {
       ...run,
       landing: {
@@ -809,6 +844,7 @@ export function landAsk(root: string): Ask {
     run.autoMerge ? "" : "approval did not grant auto-merge",
     conflictHold(run) ?? "",
     waived.length > 0 ? "a blocker was waived" : "",
+    fixHold(root, run) ?? "",
     next.reason,
   ]);
   const code = askCode([

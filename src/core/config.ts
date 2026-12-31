@@ -69,6 +69,14 @@ export interface ServoConcurrencyConfig {
   maxDeliveries: number;
 }
 
+/** Small bugs that Servo fixes and merges without an approval of each. Read only from the repository. */
+export interface ServoFixesConfig {
+  /** Bugs in one PR. `0` turns fixes off. */
+  maxIssues: number;
+  /** A larger change waits for the owner. */
+  maxLines: number;
+}
+
 export interface ServoHooksConfig {
   prePlanCheck: readonly string[];
   preReady: readonly string[];
@@ -124,6 +132,7 @@ export interface ServoConfig {
   agents: ServoAgentsConfig;
   verification: ServoVerificationConfig;
   concurrency: ServoConcurrencyConfig;
+  fixes: ServoFixesConfig;
   hooks: ServoHooksConfig;
   skills: ServoSkillsConfig;
   github: ServoGithubConfig;
@@ -189,6 +198,10 @@ export const DEFAULT_CONFIG: Omit<ServoConfig, "name"> = deepFreeze({
   },
   concurrency: {
     maxDeliveries: 3,
+  },
+  fixes: {
+    maxIssues: 0,
+    maxLines: 300,
   },
   hooks: {
     prePlanCheck: [],
@@ -685,7 +698,8 @@ function initBaseWithDefaults(resolvedRoot: string): ServoConfig {
 
   const defaultsLayer = readOptionalTomlFile(stateHome(), "defaults.toml", "defaults.toml");
   if (defaultsLayer !== null) {
-    config = applyLayer(config, defaultsLayer);
+    // Only the repository itself can let Servo merge fixes without an approval.
+    config = { ...applyLayer(config, defaultsLayer), fixes: config.fixes };
   }
   return config;
 }
@@ -706,6 +720,7 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
   const rawAgents = readOptionalTable(raw, "agents");
   const rawVerification = readOptionalTable(raw, "verification");
   const rawConcurrency = readOptionalTable(raw, "concurrency");
+  const rawFixes = readOptionalTable(raw, "fixes");
   const rawHooks = readOptionalTable(raw, "hooks");
   const rawSkills = readOptionalTable(raw, "skills");
   const rawGithub = readOptionalTable(raw, "github");
@@ -853,6 +868,13 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
         base.concurrency.maxDeliveries,
         "concurrency.max_deliveries",
       ),
+    },
+    fixes: {
+      maxIssues:
+        rawFixes.max_issues === 0
+          ? 0
+          : readPositiveInt(rawFixes, "max_issues", base.fixes.maxIssues, "fixes.max_issues"),
+      maxLines: readPositiveInt(rawFixes, "max_lines", base.fixes.maxLines, "fixes.max_lines"),
     },
     hooks: {
       prePlanCheck: readStringArray(

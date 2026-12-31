@@ -48,6 +48,11 @@ ports_per_worktree = 10
 # [concurrency]
 # max_deliveries = 3
 
+# Small bugs that Servo fixes and merges by itself. Without this section it doesn't.
+# [fixes]
+# max_issues = 3
+# max_lines = 300
+
 [hooks]
 pre_plan_check = []
 pre_ready = []

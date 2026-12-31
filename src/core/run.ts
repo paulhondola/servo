@@ -24,9 +24,9 @@ import {
 } from "../adapters/git.ts";
 import { parseCardKey, sameCard } from "../adapters/board.ts";
 import { runHooks } from "../adapters/hooks.ts";
-import { requireApproval } from "./approvals.ts";
+import { findApproval, requireApproval } from "./approvals.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
-import { endWaiting, reservedStart, settleStart } from "./queue.ts";
+import { endWaiting, FIX_KEY, reservedFix, reservedStart, settleStart } from "./queue.ts";
 import { cardKeys, parsePlan, parseSpec, type DocumentHeaders, type Plan } from "./plan.ts";
 import {
   matchesUiGlobs,
@@ -40,6 +40,7 @@ import {
   phaseWorkspace,
   stateDirectory,
   workspaceRoots,
+  worktreesByBranch,
   type DeliveryMode,
 } from "./workspace.ts";
 
@@ -144,6 +145,8 @@ export interface Run {
   landing?: Landing;
   update?: Resolving;
   resolved?: string[];
+  /** The small bugs that this run fixes with the permission of `[fixes]` instead of an approval. */
+  fixes?: number[];
   /** Why only the owner can clear a conflict of this run, whether or not it is resolved yet. */
   ownerConflict?: string;
   dispatches?: RecordedDispatch[];
@@ -185,6 +188,7 @@ export interface Status {
   pr: PullRequestLike | null;
   landing?: Landing;
   resolved?: string[];
+  fixes?: number[];
   deferred?: Finding[];
 }
 
@@ -491,6 +495,46 @@ function requireStartApproval(
     );
   }
   return approval;
+}
+
+/** Refuse a plan that names a file which another worktree of the repository is changing. */
+function requireFreeFiles(root: string, text: string, defaultBranch: string): void {
+  const own = realpathSync(root);
+  for (const [name, worktree] of worktreesByBranch(root)) {
+    if (!existsSync(worktree) || realpathSync(worktree) === own) {
+      continue;
+    }
+    const changed = [
+      git(worktree, "diff", "--name-only", "--no-renames", "-z", `origin/${defaultBranch}...HEAD`),
+      git(worktree, "diff", "--name-only", "--no-renames", "-z", "HEAD"),
+      git(worktree, "ls-files", "--others", "--exclude-standard", "-z"),
+    ].flatMap((list) => list.split("\0").filter(Boolean));
+    const file = changed.find((path) => text.includes(path));
+    requireCondition(
+      file === undefined,
+      `The plan names ${file}, which the worktree of ${name} is changing.`,
+    );
+  }
+}
+
+/** The bugs that a plan may fix without an approval, because the default branch allows it and Servo reserved them. */
+function permittedFixes(root: string, text: string, card: string, defaultBranch: string): number[] {
+  const { fixes, ruleFiles } = parsePlan(text).headers;
+  requireCondition(
+    loadBaseConfig(root).fixes.maxIssues > 0,
+    `Servo may not start fixes by itself: [fixes].max_issues is 0 on origin/${defaultBranch}.`,
+  );
+  const reserved = reservedFix(root, card);
+  requireCondition(reserved.length > 0, `There is no reserved fix for "${card}".`);
+  requireCondition(fixes.length > 0, "The plan names no bugs; add **Fixes:** #<number>.");
+  const other = fixes.find((number) => !reserved.includes(number));
+  requireCondition(other === undefined, `Bug #${other} isn't in the reserved fix.`);
+  requireCondition(
+    ruleFiles.length === 0,
+    `A fix may not change a rule file: ${ruleFiles.join(", ")}.`,
+  );
+  requireFreeFiles(root, text, defaultBranch);
+  return fixes;
 }
 
 function needsAcceptance(root: string, run: Run, defaultBranch: string): string | null {
@@ -982,6 +1026,12 @@ function readHeadersAt(
   } catch {
     return null;
   }
+}
+
+/** The issues that `run` works on: the bugs of a fix, or else its card. */
+export function runCards(root: string, run: Run): number[] {
+  const card = runCardNumber(root, run);
+  return run.fixes ?? (card === null ? [] : [card]);
 }
 
 /** Extract the first `#<number>` from the card in `run`'s pinned spec or its plan at `run.head`, else from `run.card`. */
@@ -1578,14 +1628,16 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
 
   fetchMain(root, defaultBranch);
   const artifactBlob = git(root, "rev-parse", `HEAD:${effectivePath}`).trim();
-  const approval = requireStartApproval(
-    root,
-    effectivePath,
-    artifactBlob,
-    inferredMode,
-    card,
-    defaultBranch,
-  );
+  const fixes =
+    inferredMode === "fast" &&
+    card !== undefined &&
+    parseCardKey(card) === FIX_KEY &&
+    findApproval(root, workBranch, effectivePath, artifactBlob, "fast") === null
+      ? permittedFixes(root, content, card, defaultBranch)
+      : undefined;
+  const approval = fixes
+    ? { allowedRuleFiles: [], autoMerge: true, reviewPlan: false }
+    : requireStartApproval(root, effectivePath, artifactBlob, inferredMode, card, defaultBranch);
   const base = git(root, "rev-parse", defaultRef);
   requireCondition(
     isAncestor(root, base, "HEAD"),
@@ -1610,6 +1662,7 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
   const origin = {
     ...(resolved.length > 0 ? { resolved, ownerConflict: OUTSIDE } : {}),
     ...(card !== undefined ? { card } : {}),
+    ...(fixes ? { fixes } : {}),
     ...(reservedStart(root, card) ? { queued: true as const } : {}),
   };
   // The reservation holds the slot until the run exists.
@@ -1995,6 +2048,7 @@ export function status(
     pr,
     ...(run.landing ? { landing: run.landing } : {}),
     ...(run.resolved ? { resolved: run.resolved } : {}),
+    ...(run.fixes ? { fixes: run.fixes } : {}),
     ...(deferred.length > 0 ? { deferred } : {}),
   });
   if (run.done) {

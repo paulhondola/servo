@@ -40,7 +40,7 @@ Next wave       <card> · <card>: <why these>
 Roadmap         <n> of <n> component cards done
                 <component> <n>/<n> · <component> <n>/<n>
 Stuck           <n> cards wait for <card> (<label>)
-                <n> cards need planning
+                <n> cards and bugs need planning
 Needs you       nothing
 Checks for you  <n> open
 Went wrong      <source or job>: <what happened>
@@ -50,6 +50,7 @@ Servo last looked for work at <hh:mm>
 - Leave out a part that has nothing in it, except **Needs you**. Group skipped cards by their reason, and name them only if there are three or fewer.
 - **Next** is what either of the two jobs would do now, in plain words: start or resume a card, or ask for an approval. `none` is "nothing".
 - **Next wave** is there only if at most one card of the wave in `memory/wave.md` is still open, or there is no wave and a slot is free. It is a proposal in one or two lines (§3), and nothing changes until the owner answers.
+- **Stuck** also counts the open bugs with the label `needs-planning`. Servo left them out of its small fixes, and a comment on each says why (`gh issue list --label needs-planning --state open`).
 - **Needs you** lists:
   - each component that a skipped card names in "It waits for the owner's approval of component #<n>". Say that it waits for approval. `servo next` itself names only one, and none once its question is posted.
   - each waiting card whose `answeredAt` is `null` and whose `rests` is `false`, with its question. The others need no answer now.

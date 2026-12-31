@@ -28,6 +28,8 @@ const REFUSED = [
   "servo next --retry",
   "orca orchestration send",
   "orca orchestration worker-start",
+  "orca automations create",
+  "orca automations edit",
   "orca automations run",
 ];
 

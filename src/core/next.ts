@@ -1,6 +1,12 @@
 import type { Database } from "bun:sqlite";
 
-import { readyCards, type ReadyCard } from "../adapters/board.ts";
+import {
+  fixableBugs,
+  parseCardKey,
+  readyCards,
+  type Bug,
+  type ReadyCard,
+} from "../adapters/board.ts";
 import { fetchMain, requireCondition } from "../adapters/git.ts";
 import { listOrcaWorkers, readOrcaItem, type OrcaRunner } from "../adapters/orca.ts";
 import { componentCode, componentState, findApproval, repoKey } from "./approvals.ts";
@@ -12,6 +18,9 @@ import {
   absentSince,
   cardNumber,
   clockFrom,
+  FIX_KEY,
+  FIX_PREFIX,
+  fixBugs,
   forgetTries,
   isLive,
   loadQueue,
@@ -55,6 +64,13 @@ export type Action =
       worktree: string | null;
     })
   | (Reserved & {
+      action: "fix";
+      card: string;
+      bugs: Bug[];
+      branch: string;
+      worktree: string | null;
+    })
+  | (Reserved & {
       action: "resume";
       card: string | null;
       item: string | null;
@@ -85,6 +101,8 @@ export interface Facts {
   config: ServoConfig;
   /** The cards that may start. */
   cards: ReadyCard[];
+  /** Small bugs that one fix may take, if the repository allows fixes. */
+  bugs: Bug[];
   /** The cards of unfinished runs. */
   running: ReadyCard[];
   liveWorktrees: ReadonlySet<string>;
@@ -185,11 +203,16 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
   const begun = queue.actions.filter(
     (action) =>
       action.kind === "start" &&
+      fixBugs(action).length === 0 &&
       action.card !== null &&
       action.settledAt === null &&
       (unstarted.has(action.card) || now.getTime() - Date.parse(action.reservedAt) < DAY_MS),
   );
   const cards = readyCards(root, config, [...runCards, ...begun.map((action) => action.card!)]);
+
+  const planned = cards.flatMap((card) => (card.scope ? card.number : []));
+  const bugs =
+    config.fixes.maxIssues > 0 ? fixableBugs(root, config, new Set([...runCards, ...planned])) : [];
 
   const approvals = new Map<number, string>();
   for (const scope of new Set(cards.flatMap((card) => card.scope ?? []))) {
@@ -217,6 +240,7 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
     now,
     config,
     cards: cards.filter((card) => !runCards.has(card.number)),
+    bugs,
     running: cards.filter((card) => runCards.has(card.number)),
     liveWorktrees: new Set(
       workers.workers.flatMap((worker) => (worker.active ? (worker.workspacePath ?? []) : [])),
@@ -310,6 +334,28 @@ function candidates(
   const kind = config.branchKinds.includes("feat") ? "feat" : config.branchKinds[0]!;
 
   const byBranch = worktreesByBranch(root);
+  /** The worktree that an earlier try left for the card or fix `number`, if any. */
+  const worktreeFor = (
+    number: number,
+    branch: string,
+  ): { worktree: string | null } | { why: string } => {
+    const registered = unstarted.get(number)?.worktree;
+    const leftover = registered === undefined ? byBranch.get(branch) : undefined;
+    // Only a worktree that an earlier try made is Servo's to use.
+    if (
+      leftover !== undefined &&
+      !queue.actions.some((action) => action.kind === "start" && action.card === number)
+    ) {
+      return {
+        why: `Its branch ${branch} is checked out in a worktree that isn't registered for it.`,
+      };
+    }
+    const worktree = registered ?? leftover ?? null;
+    const activity = worktree === null ? undefined : currentClaim(worktree)?.activity;
+    return activity !== undefined && activity !== "deliver"
+      ? { why: `Its worktree is in use for "${activity}".` }
+      : { worktree };
+  };
   const records = new Map<number, Candidate>();
   const asks = new Map<number, Candidate>();
   const starts: Candidate[] = [];
@@ -325,7 +371,9 @@ function candidates(
       skipped.push({ card: name, why });
     };
     if (!scope || !named) {
-      skip(card.skip ?? "needs planning");
+      if (!facts.bugs.some((bug) => bug.number === number)) {
+        skip(card.skip ?? "needs planning");
+      }
       continue;
     }
     const branch = unstarted.get(number)?.branch ?? `${kind}/${named.key}`;
@@ -368,22 +416,12 @@ function candidates(
       continue;
     }
     const key = `start:#${number}`;
-    const registered = unstarted.get(number)?.worktree;
-    const leftover = registered === undefined ? byBranch.get(branch) : undefined;
-    // Only a worktree that an earlier try made is Servo's to use.
-    if (
-      leftover !== undefined &&
-      !queue.actions.some((action) => action.kind === "start" && action.card === number)
-    ) {
-      skip(`Its branch ${branch} is checked out in a worktree that isn't registered for it.`);
+    const place = worktreeFor(number, branch);
+    if ("why" in place) {
+      skip(place.why);
       continue;
     }
-    const worktree = registered ?? leftover ?? null;
-    const activity = worktree === null ? undefined : currentClaim(worktree)?.activity;
-    if (activity !== undefined && activity !== "deliver") {
-      skip(`Its worktree is in use for "${activity}".`);
-      continue;
-    }
+    const { worktree } = place;
     const start: Candidate = {
       kind: "start",
       key,
@@ -431,6 +469,43 @@ function candidates(
     }
   }
 
+  // One fix at a time, and only when no card could take the slot.
+  const fixes: Candidate[] = [];
+  const [first] = facts.bugs;
+  const fixing =
+    runs.some((run) => run.card !== null && parseCardKey(run.card) === FIX_KEY) ||
+    queue.actions.some((action) => fixBugs(action).length > 0 && isLive(action, now));
+  if (first && !fixing && slotIsFree && starts.length === 0 && unanswered < MAX_UNANSWERED) {
+    const name = `${FIX_KEY}, #${first.number}`;
+    const branch = `${config.branchKinds.includes("fix") ? "fix" : kind}/bugs-${first.number}`;
+    const place = worktreeFor(first.number, branch);
+    const key = `${FIX_PREFIX}${facts.bugs.map((bug) => bug.number).join(",")}`;
+    // Tries start from zero every day, so a fix that fails never asks the owner anything.
+    const mark = now.toISOString().slice(0, 10);
+    if ("why" in place) {
+      skipped.push({ card: name, why: place.why });
+    } else if (triesOf(queue, key, mark, now).failed >= 2) {
+      skipped.push({ card: name, why: "Two tries to start it failed today." });
+    } else {
+      const { worktree } = place;
+      fixes.push({
+        kind: "start",
+        key,
+        mark,
+        card: first.number,
+        worktree,
+        action: (tried) => ({
+          ...tried,
+          action: "fix",
+          card: name,
+          bugs: facts.bugs,
+          branch,
+          worktree,
+        }),
+      });
+    }
+  }
+
   const stuck = [...answered, ...stalled, ...stuckStarts]
     .filter((candidate) => {
       const { live, failed } = triesOf(queue, candidate.key, candidate.mark, now);
@@ -462,6 +537,7 @@ function candidates(
       ...records.values(),
       ...asks.values(),
       ...starts,
+      ...fixes,
     ],
     skipped,
   };

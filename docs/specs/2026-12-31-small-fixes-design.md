@@ -40,7 +40,7 @@ A fix run may change no rule file at all, declared or not.
 
 ## 4. How it runs
 
-1. **`servo next`** has a new last action, `fix`, after "start a card". It names the issues and the branch, and reserves them like a card. The usual two tries apply.
+1. **`servo next`** has a new last action, `fix`, after "start a card". It names the issues and the branch, and reserves them like a card. It gets two tries a day, and a fix that didn't start never asks Paul anything.
 2. **The chat** opens the worktree and reads each issue. A bug that isn't small, can't be reproduced on this Mac or leaves a decision open is dropped: the chat adds the label `needs-planning` and a comment that says why. The Head reports those.
 3. **The plan** is a `/servo-fast` plan with one task per bug. Each task starts with a test that fails because of the bug.
 4. **`servo start`** accepts the plan without a stored approval when the branch is reserved for a fix, `[fixes]` is on, every bug of the plan is in the reservation, and it declares no rule file. It refuses when a file that the plan names is changed in another open worktree.

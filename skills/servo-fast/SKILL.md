@@ -50,6 +50,7 @@ Write a crisp mini-plan under `paths.plansDir` (default `docs/plans/YYYY-MM-DD-<
   - `**Lands after:** <phase>, <phase>` if another open phase must land first.
   - `**Shared code:** <path> <symbol> with <phase>; <phase> lands second` if overlapping an open worktree or PR.
   - `**Card:** <key>, #<issue>` when linked to an issue.
+  - `**Fixes:** #<n>, #<n>` only in a fix that `servo next` reserved.
 - Do not include publishing, CI, review, or merge as plan tasks — `/servo-deliver` handles those.
 
 ## 3. Validate, Commit, and Release Claim

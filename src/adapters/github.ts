@@ -12,6 +12,7 @@ import {
   openDifferences,
   pendingTask,
   runCardNumber,
+  runCards,
   save,
   type Finding,
   type Landing,
@@ -868,8 +869,7 @@ export async function ready(
 
   if (config.github.board.enabled) {
     const latest = load(root) ?? run;
-    const card = runCardNumber(root, latest);
-    if (card !== null) {
+    for (const card of runCards(root, latest)) {
       try {
         const sync = boardSync(root, card, "inReview", { config });
         warnings.push(...sync.warnings);
