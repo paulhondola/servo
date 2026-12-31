@@ -9,19 +9,23 @@ import {
   ownMerge,
   requireCondition,
 } from "../adapters/git.ts";
+import type { OrcaRunner } from "../adapters/orca.ts";
 import { findPr, tickTakesOver, type TakeoverResult } from "../adapters/github.ts";
 import { runHooks, type HookContext } from "../adapters/hooks.ts";
-import { findApproval } from "./approvals.ts";
+import { findApproval, repoKey } from "./approvals.ts";
+import { askCode, ownerAnswer, type Ask } from "./ask.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
 import { parsePlan } from "./plan.ts";
 import { acquireLease, releaseOwnLease } from "./resources.ts";
 import {
+  blobAt,
   approvedPlan,
   checkFiles,
   loadActive,
   mergedMain,
   openBlockers,
   openDifferences,
+  ownerOk,
   pendingTask,
   runCardNumber,
   runLandsAfter,
@@ -31,6 +35,7 @@ import {
   type Landing,
   type Run,
   type Status,
+  specStands,
 } from "./run.ts";
 
 export interface LandResult extends Status {
@@ -86,18 +91,11 @@ function runPreLand(root: string, config: ServoConfig, context: HookContext): st
   return conflicts;
 }
 
-function blobAt(root: string, rev: string, filePath: string): string | null {
-  try {
-    return git(root, "rev-parse", `${rev}:${filePath}`).trim();
-  } catch {
-    return null;
-  }
-}
-
 function verifyArtifactsUnchanged(
   root: string,
   run: Run,
   target: string,
+  config: ServoConfig,
   checkPlanUnchanged: boolean,
 ): void {
   if (run.mode === "full") {
@@ -105,9 +103,8 @@ function verifyArtifactsUnchanged(
       Boolean(run.spec && run.specBlob),
       "Full-mode run is missing its approved spec binding.",
     );
-    const afterSpecBlob = blobAt(root, "HEAD", run.spec!);
     requireCondition(
-      afterSpecBlob === run.specBlob,
+      specStands(root, run, config.defaultBranch),
       `Merging ${target} changed the approved spec file ${run.spec}.`,
     );
   }
@@ -165,7 +162,7 @@ function verifyMergeCommit(
   }
 
   checkFiles(root, target, run.allowedRuleFiles, config);
-  verifyArtifactsUnchanged(root, run, target, options.checkPlanUnchanged);
+  verifyArtifactsUnchanged(root, run, target, config, options.checkPlanUnchanged);
 
   return [];
 }
@@ -572,6 +569,9 @@ export function land(root: string): LandResult {
         : landing.hold
           ? { hold: landing.hold }
           : {}),
+      ...(!resolving && landing.ok?.head === run.head
+        ? { ok: { ...landing.ok, head: mergeHead } }
+        : {}),
     };
     save(root, {
       ...run,
@@ -604,7 +604,8 @@ export function land(root: string): LandResult {
   const resolved = (run.resolved?.length ?? 0) > 0;
   const waived = hasWaivedBlocker(run);
   const blockers = run.review ? openBlockers(run.review) : [];
-  if (!landing.hold && (resolved || waived || blockers.length > 0)) {
+  const agreed = ownerOk(run, run.head);
+  if (!landing.hold && !agreed && (resolved || waived || blockers.length > 0)) {
     save(root, {
       ...run,
       landing: {
@@ -648,14 +649,14 @@ export function land(root: string): LandResult {
   if (run.ci?.head !== run.head || run.ci.result !== "passed") {
     return returnStatus(requireStatus(root));
   }
-  if (landing.hold) {
+  if (landing.hold && !agreed) {
     return returnStatus(requireStatus(root));
   }
   if (landing.reviewed !== run.head) {
     return returnStatus(requireStatus(root));
   }
 
-  if (!run.autoMerge) {
+  if (!run.autoMerge && !agreed) {
     save(root, {
       ...run,
       landing: { ...landing, hold: "approval did not grant auto-merge" },
@@ -666,8 +667,8 @@ export function land(root: string): LandResult {
   const artifactLabel = run.mode === "full" ? "spec" : "plan";
   const artifactPath = run.mode === "full" ? run.spec! : run.plan!;
   const artifactBlob = run.mode === "full" ? run.specBlob! : run.planBlob!;
-  const approval = findApproval(root, run.branch, artifactPath, artifactBlob, run.mode);
-  if (approval?.autoMerge !== true) {
+  const approval = findApproval(root, run.branch, artifactPath, artifactBlob, run.mode, run.card);
+  if (approval?.autoMerge !== true && !agreed) {
     save(root, {
       ...run,
       landing: {
@@ -680,7 +681,7 @@ export function land(root: string): LandResult {
 
   if (run.mode === "full") {
     requireCondition(
-      blobAt(root, "HEAD", run.spec!) === run.specBlob,
+      specStands(root, run, defaultBranch),
       "The spec changed since it was approved.",
     );
   }
@@ -718,4 +719,69 @@ export function land(root: string): LandResult {
   releaseOwnLandLease(root);
   const sideEffects = runPostMergeSideEffects(root, doneRun, config);
   return { ...requireStatus(root, () => after), ...sideEffects };
+}
+
+/** Return the question about merging the held PR at its reviewed commit. */
+export function landAsk(root: string): Ask {
+  const current = requireStatus(root);
+  const { next, pr } = current;
+  requireCondition(
+    next.step === "held" && pr !== null,
+    `The PR isn't held; the next step is "${next.step}".`,
+  );
+  const count = next.blockers.length;
+  requireCondition(
+    count === 0,
+    `The PR has ${count} open ${count === 1 ? "blocker" : "blockers"}. Fix or waive ${count === 1 ? "it" : "them"} first.`,
+  );
+  const run = loadActive(root);
+  const waived = (run.review?.findings ?? []).filter(
+    (finding) => finding.severity === "blocker" && finding.waived,
+  );
+  // Every reason, because `land` stores only the first that applies.
+  const reasons = dedupe([
+    run.autoMerge ? "" : "approval did not grant auto-merge",
+    run.resolved?.length ? "conflict resolved by an agent" : "",
+    waived.length > 0 ? "a blocker was waived" : "",
+    next.reason,
+  ]);
+  const code = askCode([
+    "land",
+    repoKey(root),
+    pr.number,
+    run.head,
+    reasons,
+    waived.map(({ problem, waived: why }) => [problem, why]),
+  ]);
+  return {
+    code,
+    comment: [
+      `${pr.url} is ready, but Servo didn't merge it by itself.`,
+      "",
+      `Reason: ${reasons.join("; ")}`,
+      `Reviewed commit: ${run.head.slice(0, 8)}`,
+      ...waived.map((finding) => `Waived blocker: ${finding.problem} (${finding.waived})`),
+    ].join("\n"),
+    question: `Merge PR #${pr.number}, version ${code}?`,
+    options: [
+      { label: "Merge", detail: "Servo merges it now if every check still passes" },
+      { label: "Not now", detail: "The PR stays open and held" },
+    ],
+  };
+}
+
+/** Verify the owner's answer about the held PR's current commit, and land it if they agreed. */
+export function landAnswer(
+  root: string,
+  itemId: string,
+  options?: { runner?: OrcaRunner },
+): LandResult {
+  const { label, item, questionEvent, answerEvent } = ownerAnswer(itemId, landAsk(root), options);
+  if (label !== "Merge") {
+    return requireStatus(root);
+  }
+  const run = loadActive(root);
+  const ok = { head: run.head, item, questionEvent, answerEvent };
+  save(root, { ...run, landing: { ...run.landing!, ok } });
+  return land(root);
 }

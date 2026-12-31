@@ -1,7 +1,9 @@
 import { isAbsolute, posix } from "node:path";
 
 import { gh, ghWithInput, git, requireCondition } from "./git.ts";
+import type { ComponentPins } from "../core/approvals.ts";
 import { loadConfig, type BoardStatusKey, type ServoConfig } from "../core/config.ts";
+import { cardKeys, parseSpec } from "../core/plan.ts";
 
 const GRAPHQL_FEATURES_HEADER = "GraphQL-Features: sub_issues,issue_dependencies";
 const MAX_PROJECT_ITEM_PAGES = 5;
@@ -145,6 +147,13 @@ export interface BoardCheckResult {
   exclusiveOk?: true;
 }
 
+/** What an approval of a component covers, as GitHub and the default branch have it now. */
+export interface ComponentScope extends ComponentPins {
+  title: string;
+  specUrl: string;
+  cards: { number: number; key: string; done: boolean }[];
+}
+
 export interface BoardSyncResult {
   enabled: boolean;
   ok: boolean;
@@ -189,6 +198,23 @@ query($owner: String!, $name: String!, $number: Int!) {
       subIssues(first: 100) { totalCount nodes { id number state } }
       blockedBy(first: 50) { nodes { number state url } }
       blocking(first: 50) { nodes { id number state } }
+    }
+  }
+}`;
+
+const COMPONENT_QUERY = `
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      number
+      title
+      body
+      labels(first: 50) { nodes { name } }
+      comments(first: 50) { nodes { body } }
+      subIssues(first: 100) {
+        totalCount
+        nodes { number title state body labels(first: 50) { nodes { name } } }
+      }
     }
   }
 }`;
@@ -639,9 +665,39 @@ function extractSharedSpecPath(
   );
 }
 
+/** Read a component's linked shared spec from the default branch. */
+function readSharedSpec(
+  root: string,
+  cfg: ServoConfig,
+  slug: { owner: string; name: string },
+  parent: Pick<ParentIssueNode, "number" | "body" | "comments">,
+): { specPath: string; content: string } {
+  const bodyTexts: string[] = [];
+  if (typeof parent.body === "string" && parent.body.length > 0) {
+    bodyTexts.push(parent.body);
+  }
+  const commentTexts: string[] = [];
+  for (const comment of parent.comments?.nodes ?? []) {
+    if (typeof comment?.body === "string" && comment.body.length > 0) {
+      commentTexts.push(comment.body);
+    }
+  }
+  const rawSpecPath = extractSharedSpecPath(
+    bodyTexts,
+    commentTexts,
+    cfg.paths.specsDir,
+    `https://github.com/${slug.owner}/${slug.name}/blob/${cfg.defaultBranch}/`,
+  );
+  requireCondition(
+    rawSpecPath !== null,
+    `Multi-card component #${parent.number} has no linked shared spec in its body or comments.`,
+  );
+  return verifyOriginRegularFile(root, cfg.defaultBranch, rawSpecPath, cfg.paths.specsDir);
+}
+
 function deriveCardKey(
   cardInput: string | number,
-  issue: IssueNode,
+  issue: Pick<IssueNode, "title" | "body">,
   overrideKey?: string,
 ): string | null {
   if (overrideKey !== undefined && overrideKey.trim().length > 0) {
@@ -795,6 +851,83 @@ export function addSubIssue(
   }
 }
 
+/**
+ * Read which cards, spec version and rule files an approval of `component` covers. Finished cards
+ * stay listed, so a merge doesn't change the version. Follow-up issues have the key of the card they
+ * came from and are never cards.
+ */
+export function componentScope(
+  root: string,
+  component: number,
+  config: ServoConfig,
+): ComponentScope {
+  requireCondition(
+    config.github.board.enabled,
+    "Approving a component needs [github.board] to be enabled.",
+  );
+  const slug = resolveRepoSlug(root);
+  const data = graphql<{
+    repository?: {
+      issue?:
+        | (Omit<ParentIssueNode, "subIssues"> & {
+            subIssues: { totalCount: number; nodes: IssueNode[] };
+          })
+        | null;
+    } | null;
+  }>(root, COMPONENT_QUERY, { owner: slug.owner, name: slug.name, number: component });
+  const parent = data.repository?.issue;
+  requireCondition(parent, `GitHub issue #${component} was not found.`);
+  const { componentLabel } = config.github.board;
+  requireCondition(
+    hasLabel(extractLabelNames(parent.labels), componentLabel),
+    `Issue #${component} doesn't have the label "${componentLabel}".`,
+  );
+  const issues = parent.subIssues.nodes;
+  requireCondition(
+    issues.length === parent.subIssues.totalCount,
+    `Component #${component} has more sub-issues than Servo can read.`,
+  );
+
+  const { specPath, content } = readSharedSpec(root, config, slug, parent);
+  const keys = new Set(cardKeys(content));
+  requireCondition(
+    keys.size > 0,
+    `The spec ${specPath} names no cards, so approve its branch instead: servo greenflag <spec>.`,
+  );
+  const cards: ComponentScope["cards"] = [];
+  for (const issue of issues) {
+    const key = deriveCardKey(issue.number, issue);
+    if (
+      key === null ||
+      !keys.has(key) ||
+      hasLabel(extractLabelNames(issue.labels), config.github.laterLabel)
+    ) {
+      continue;
+    }
+    const twin = cards.find((card) => card.key === key);
+    requireCondition(
+      !twin,
+      `#${twin?.number} and #${issue.number} both have the card key "${key}".`,
+    );
+    cards.push({ number: issue.number, key, done: issue.state.toUpperCase() !== "OPEN" });
+  }
+  requireCondition(
+    cards.some((card) => !card.done),
+    `Component #${component} has no open card that ${specPath} names.`,
+  );
+
+  const ref = `origin/${config.defaultBranch}`;
+  return {
+    component,
+    title: parent.title.replace(/\s+/g, " ").trim(),
+    specPath,
+    specBlob: git(root, "rev-parse", `${ref}:${specPath}`).trim(),
+    specUrl: `https://github.com/${slug.owner}/${slug.name}/blob/${git(root, "rev-parse", ref).trim()}/${specPath}`,
+    cards,
+    ruleFiles: parseSpec(content).headers.ruleFiles,
+  };
+}
+
 /** Run the strict fail-closed pre-flight board gate for a card issue before opening a worktree. */
 export function boardCheck(
   root: string,
@@ -871,32 +1004,7 @@ export function boardCheck(
     const cardCount = parent.subIssues?.totalCount ?? parent.subIssues?.nodes?.length ?? 0;
     component = { number: parent.number, title: parent.title, cardCount };
     if (cardCount > 1) {
-      const bodyTexts: string[] = [];
-      if (typeof parent.body === "string" && parent.body.length > 0) {
-        bodyTexts.push(parent.body);
-      }
-      const commentTexts: string[] = [];
-      for (const comment of parent.comments?.nodes ?? []) {
-        if (typeof comment?.body === "string" && comment.body.length > 0) {
-          commentTexts.push(comment.body);
-        }
-      }
-      const rawSpecPath = extractSharedSpecPath(
-        bodyTexts,
-        commentTexts,
-        cfg.paths.specsDir,
-        `https://github.com/${slug.owner}/${slug.name}/blob/${cfg.defaultBranch}/`,
-      );
-      requireCondition(
-        rawSpecPath !== null,
-        `Multi-card component #${parent.number} has no linked shared spec in its body or comments.`,
-      );
-      const verified = verifyOriginRegularFile(
-        root,
-        cfg.defaultBranch,
-        rawSpecPath,
-        cfg.paths.specsDir,
-      );
+      const verified = readSharedSpec(root, cfg, slug, parent);
       const cardKey = deriveCardKey(cardInput, issue, options?.key);
       requireCondition(
         cardKey !== null,

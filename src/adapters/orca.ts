@@ -4,6 +4,7 @@ const DEFAULT_TIMEOUT_MS = 5_000;
 const DEFAULT_QUERY_TIMEOUT_MS = 10_000;
 const DEFAULT_TRANSCRIPT_LIMIT = 1_000;
 const DEFAULT_TRANSCRIPT_MAX_PAGES = 10;
+const MAX_ITEM_PAGES = 100;
 const DEFAULT_SEARCH_LIMIT = 20;
 const MAX_LOCAL_TRANSCRIPT_BYTES = 32 * 1024 * 1024;
 const USER_PROMPT_ROLES = new Set(["user", "human", "system", "developer"]);
@@ -49,6 +50,18 @@ export interface OrcaWorkersResult {
   workers: OrcaWorkerSummary[];
   warning?: string;
 }
+
+/** One entry of a bot item. A field that Orca didn't send in the expected form is `null` or empty. */
+export interface OrcaItemEvent {
+  id: string;
+  actor: string | null;
+  text: string | null;
+  answers: string | null;
+  questions: { prompt: string; labels: string[] }[];
+}
+
+export type OrcaItemResult =
+  { available: true; events: OrcaItemEvent[] } | { available: false; warning: string };
 
 export interface OrcaTranscriptEntry {
   untrusted: true;
@@ -287,6 +300,64 @@ export function listOrcaWorkers(options?: {
     available: true,
     workers,
   };
+}
+
+function parseItemEvent(raw: unknown): OrcaItemEvent {
+  const entry = isRecord(raw) ? raw : {};
+  const actor = isRecord(entry.actor) ? entry.actor : {};
+  const data = isRecord(entry.data) ? entry.data : {};
+  const ask = isRecord(data.ask) ? data.ask : {};
+  const questions = Array.isArray(ask.questions) ? ask.questions : [];
+  return {
+    id: typeof entry.id === "string" ? entry.id : "",
+    actor: typeof actor.kind === "string" ? actor.kind : null,
+    text: typeof data.text === "string" ? data.text : null,
+    answers: typeof data.answers === "string" ? data.answers : null,
+    questions: questions.map((question: unknown) => {
+      const { prompt, options } = isRecord(question) ? question : {};
+      return {
+        prompt: typeof prompt === "string" ? prompt : "",
+        labels: (Array.isArray(options) ? options : []).map((option: unknown) =>
+          isRecord(option) && typeof option.label === "string" ? option.label : "",
+        ),
+      };
+    }),
+  };
+}
+
+/** Read every event of a bot item (`orca bot item show <id> --json`). A partial history is unavailable. */
+export function readOrcaItem(itemId: string, options?: { runner?: OrcaRunner }): OrcaItemResult {
+  if (!/^\d+$/.test(itemId)) {
+    return { available: false, warning: `Invalid Orca item id "${itemId}"; expected a number.` };
+  }
+  const runner = options?.runner ?? defaultOrcaRunner;
+  const events: OrcaItemEvent[] = [];
+  const seen = new Set<string>();
+  let after: string[] = [];
+  for (let page = 0; page < MAX_ITEM_PAGES; page += 1) {
+    const envelope = parseOrcaEnvelope(
+      runner(["bot", "item", "show", itemId, ...after, "--json"]),
+      `item ${itemId}`,
+    );
+    if (!envelope.ok) {
+      return { available: false, warning: envelope.warning };
+    }
+    const { events: rawEvents, nextCursor } = envelope.result;
+    if (!Array.isArray(rawEvents)) {
+      return { available: false, warning: `Orca item ${itemId} returned no event list.` };
+    }
+    events.push(...rawEvents.map(parseItemEvent));
+    // Orca leaves the cursor out on the last page.
+    if (nextCursor === undefined || nextCursor === null) {
+      return { available: true, events };
+    }
+    if (typeof nextCursor !== "string" || !/^\w+$/.test(nextCursor) || seen.has(nextCursor)) {
+      return { available: false, warning: `Orca item ${itemId} returned an unusable page cursor.` };
+    }
+    seen.add(nextCursor);
+    after = ["--after", nextCursor];
+  }
+  return { available: false, warning: `Orca item ${itemId} has more pages than Servo reads.` };
 }
 
 function positiveInt(value: number | undefined, fallback: number): number {

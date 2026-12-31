@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { git, head } from "../src/adapters/git.ts";
-import { recordApproval } from "../src/core/approvals.ts";
+import { recordApproval, recordComponentDecision } from "../src/core/approvals.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { update } from "../src/core/land.ts";
 import {
@@ -926,6 +926,80 @@ describe("one card of a shared spec per run", () => {
       );
       expect(load(wt)).toBeNull();
     }
+  });
+
+  function approveComponent(root: string): void {
+    recordComponentDecision(
+      root,
+      {
+        component: 7,
+        specPath: SHARED,
+        specBlob: git(root, "rev-parse", `origin/main:${SHARED}`).trim(),
+        cards: [{ number: 11, key: "card-a" }],
+        ruleFiles: ["AGENTS.md"],
+      },
+      { source: "tty", isTty: true },
+    );
+  }
+
+  function unapprovedWorktree(root: string, key: string, card: string): string {
+    const wt = join(makeTempDir("servo-card-"), key);
+    git(root, "worktree", "add", "--no-track", "-b", `feat/${key}`, wt, "origin/main");
+    registerCurrentWorkspace(wt, { mode: "full", spec: SHARED, card });
+    return wt;
+  }
+
+  test("a component approval starts a listed card", () => {
+    const root = createRepoWithSpec();
+    approveComponent(root);
+    const run = start(unapprovedWorktree(root, "card-a", "card-a, #11"), SHARED);
+    expect(run.autoMerge).toBe(true);
+    expect(run.allowedRuleFiles).toEqual(["AGENTS.md"]);
+
+    const other = unapprovedWorktree(root, "card-b", "card-b, #12");
+    expect(() => start(other, SHARED)).toThrow(/No green-flag approval covers/);
+    expect(load(other)).toBeNull();
+  });
+
+  test("a branch can't start on an older approved version", () => {
+    const root = createRepoWithSpec();
+    approveComponent(root);
+    commitFile(root, SHARED, `${SHARED_SPEC}Newer.\n`, "newer spec");
+    git(root, "push", "origin", "main");
+    const wt = unapprovedWorktree(root, "card-a", "card-a, #11");
+    expect(() => start(wt, SHARED)).toThrow(/No green-flag approval covers/);
+    commitFile(wt, SHARED, SHARED_SPEC, "restore the approved version");
+    expect(() => start(wt, SHARED)).toThrow(/differs from origin\/main/);
+    expect(load(wt)).toBeNull();
+  });
+
+  /** Start card-a, bind its plan, and leave a newer spec version on origin/main. */
+  function startedCardWithNewerSpec(): string {
+    const root = createRepoWithSpec();
+    const wt = cardWorktree(root, "card-a", "card-a, #11");
+    start(wt, SHARED);
+    const planPath = "docs/plans/card-a.md";
+    registerPhasePlan(wt, planPath, commitFile(wt, planPath, planMarkdown(), "add plan"));
+    commitFile(root, SHARED, `${SHARED_SPEC}3. \`card-b\`: three.\n`, "newer spec");
+    git(root, "push", "origin", "main");
+    return wt;
+  }
+
+  test("a card whose own commit changed an inherited spec is refused", () => {
+    const wt = startedCardWithNewerSpec();
+    commitFile(wt, SHARED, `${SHARED_SPEC}Mine.\n`, "edit spec");
+    expect(() => task(wt, 1)).toThrow(/spec changed/i);
+  });
+
+  test("start --accept keeps the pinned version after main changed the spec", () => {
+    const wt = startedCardWithNewerSpec();
+    const pinned = load(wt)!.specBlob;
+    git(wt, "fetch", "origin", "main");
+    git(wt, "merge", "--no-edit", "origin/main");
+    const run = start(wt, SHARED, { accept: true });
+    expect(git(wt, "rev-parse", `HEAD:${SHARED}`).trim()).not.toBe(pinned!);
+    expect(run.specBlob).toBe(pinned);
+    expect(run.head).toBe(head(wt));
   });
 
   test("a spec for one card starts without a registered card", () => {

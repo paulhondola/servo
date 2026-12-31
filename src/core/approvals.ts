@@ -2,7 +2,9 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
+import { parseCardKey } from "../adapters/board.ts";
 import { branch, git, head, requireCondition } from "../adapters/git.ts";
+import { askCode, askDigest, type OwnerAnswer } from "./ask.ts";
 import { stateHome } from "./config.ts";
 import { commonGitDir, type DeliveryMode } from "./workspace.ts";
 
@@ -20,6 +22,28 @@ export interface ApprovalRecord {
   grantedAt: string;
 }
 
+/** Everything that an approval of a component covers. */
+export interface ComponentPins {
+  component: number;
+  specPath: string;
+  specBlob: string;
+  cards: { number: number; key: string }[];
+  ruleFiles: string[];
+}
+
+/** An approval of a component's shared spec, valid for the cards it lists. */
+export interface ComponentApproval {
+  component: number;
+  specBlob: string;
+  autoMerge: true;
+  reviewPlan: false;
+  allowedRuleFiles: string[];
+  source: "tty" | "phone";
+  grantedAt: string;
+}
+
+export type ComponentState = "asked" | "declined" | "approved";
+
 const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS approvals (
     repo_root TEXT NOT NULL,
@@ -34,6 +58,25 @@ const SCHEMA_SQL = `
     source TEXT NOT NULL CHECK (source IN ('tty', 'chat')),
     granted_at TEXT NOT NULL,
     PRIMARY KEY (repo_root, branch, artifact_path, artifact_blob, mode)
+  )
+`;
+
+const COMPONENT_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS component_approvals (
+    repo_root TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    component INTEGER NOT NULL,
+    spec_path TEXT NOT NULL,
+    spec_blob TEXT NOT NULL,
+    cards TEXT NOT NULL,
+    rule_files TEXT NOT NULL,
+    state TEXT NOT NULL,
+    source TEXT,
+    item TEXT,
+    question_event TEXT,
+    answer_event TEXT,
+    decided_at TEXT,
+    PRIMARY KEY (repo_root, digest)
   )
 `;
 
@@ -115,6 +158,7 @@ function withWritableDb<T>(operation: (db: Database) => T): T {
   try {
     db.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE;");
     db.exec(SCHEMA_SQL);
+    db.exec(COMPONENT_SCHEMA_SQL);
     const result = operation(db);
     db.exec("COMMIT");
     return result;
@@ -130,7 +174,11 @@ function withWritableDb<T>(operation: (db: Database) => T): T {
   }
 }
 
-function withReadableDb<T>(operation: (db: Database) => T, fallback: T): T {
+function withReadableDb<T>(
+  name: "approvals" | "component_approvals",
+  operation: (db: Database) => T,
+  fallback: T,
+): T {
   const path = approvalsDbPath();
   if (!existsSync(path)) {
     return fallback;
@@ -139,8 +187,8 @@ function withReadableDb<T>(operation: (db: Database) => T, fallback: T): T {
   try {
     db.exec("PRAGMA busy_timeout = 5000;");
     const table = db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'approvals'")
-      .get();
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(name);
     if (!table) {
       return fallback;
     }
@@ -255,37 +303,54 @@ export function recordApproval(input: {
   });
 }
 
-/** Find a stored approval matching `(repoKey(root), branchName, artifactPath, artifactBlob, mode)`, or `null`. */
+/** Find the branch's own approval of the exact artifact version, or else a component's that lists `card`. */
 export function findApproval(
   root: string,
   branchName: string,
   artifactPath: string,
   artifactBlob: string,
   mode: DeliveryMode,
-): ApprovalRecord | null {
+  card?: string,
+): ApprovalRecord | ComponentApproval | null {
   const validatedBranch = requireNonEmpty(branchName, "Branch name");
   const validatedArtifactPath = requireNonEmpty(artifactPath, "Artifact path");
   const validatedArtifactBlob = requireNonEmpty(artifactBlob, "Artifact blob");
   const validatedMode = validateMode(mode);
   const repoRoot = repoKey(root);
 
-  return withReadableDb((db) => {
-    const row = db
-      .prepare(
-        `SELECT ${SELECT_COLUMNS}
+  const own = withReadableDb(
+    "approvals",
+    (db) => {
+      const row = db
+        .prepare(
+          `SELECT ${SELECT_COLUMNS}
          FROM approvals
          WHERE repo_root = ? AND branch = ? AND artifact_path = ? AND artifact_blob = ? AND mode = ?`,
-      )
-      .get(
-        repoRoot,
-        validatedBranch,
-        validatedArtifactPath,
-        validatedArtifactBlob,
-        validatedMode,
-      ) as Record<string, unknown> | null;
+        )
+        .get(
+          repoRoot,
+          validatedBranch,
+          validatedArtifactPath,
+          validatedArtifactBlob,
+          validatedMode,
+        ) as Record<string, unknown> | null;
 
-    return row ? toApprovalRecord(row) : null;
-  }, null);
+      return row ? toApprovalRecord(row) : null;
+    },
+    null,
+  );
+  if (own || validatedMode !== "full" || card === undefined) {
+    return own;
+  }
+  const key = parseCardKey(card);
+  const number = Number(/#(\d+)\b/.exec(card)?.[1]);
+  return (
+    approvedComponents(root, "spec_path = ? AND spec_blob = ?", [
+      validatedArtifactPath,
+      validatedArtifactBlob,
+    ]).find(({ cards }) => cards.some((entry) => entry.key === key && entry.number === number))
+      ?.approval ?? null
+  );
 }
 
 /** Find the most recently recorded approval for `(repoKey(root), branchName)`, or `null`. */
@@ -293,19 +358,23 @@ export function findLatestBranchApproval(root: string, branchName: string): Appr
   const validatedBranch = requireNonEmpty(branchName, "Branch name");
   const repoRoot = repoKey(root);
 
-  return withReadableDb((db) => {
-    const row = db
-      .prepare(
-        `SELECT ${SELECT_COLUMNS}
+  return withReadableDb(
+    "approvals",
+    (db) => {
+      const row = db
+        .prepare(
+          `SELECT ${SELECT_COLUMNS}
          FROM approvals
          WHERE repo_root = ? AND branch = ?
          ORDER BY granted_at DESC, rowid DESC
          LIMIT 1`,
-      )
-      .get(repoRoot, validatedBranch) as Record<string, unknown> | null;
+        )
+        .get(repoRoot, validatedBranch) as Record<string, unknown> | null;
 
-    return row ? toApprovalRecord(row) : null;
-  }, null);
+      return row ? toApprovalRecord(row) : null;
+    },
+    null,
+  );
 }
 
 /** Return the matching approval record or throw a plain-English refusal error. */
@@ -315,8 +384,9 @@ export function requireApproval(
   artifactPath: string,
   artifactBlob: string,
   mode: DeliveryMode,
-): ApprovalRecord {
-  const record = findApproval(root, branchName, artifactPath, artifactBlob, mode);
+  card?: string,
+): ApprovalRecord | ComponentApproval {
+  const record = findApproval(root, branchName, artifactPath, artifactBlob, mode, card);
   requireCondition(
     record !== null,
     `No green-flag approval covers "${artifactPath}" (${mode}) at blob ${artifactBlob} on branch "${branchName}".`,
@@ -339,4 +409,167 @@ export function revokeApproval(root: string, branchName: string, artifactPath: s
       "DELETE FROM approvals WHERE repo_root = ? AND branch = ? AND artifact_path = ?",
     ).run(repoRoot, validatedBranch, validatedArtifactPath);
   });
+}
+
+function pinnedParts(root: string, pins: ComponentPins): unknown[] {
+  return [
+    "component",
+    repoKey(root),
+    pins.component,
+    pins.specPath,
+    pins.specBlob,
+    pins.cards.toSorted((a, b) => a.number - b.number).map(({ number, key }) => [number, key]),
+    normalizeAllowedRuleFiles(pins.ruleFiles),
+  ];
+}
+
+/** Return the code of a question about `pins`. It changes with everything the approval covers. */
+export function componentCode(root: string, pins: ComponentPins): string {
+  return askCode(pinnedParts(root, pins));
+}
+
+function parseCards(raw: unknown): ComponentPins["cards"] {
+  const parsed: unknown = JSON.parse(String(raw));
+  requireCondition(
+    Array.isArray(parsed) &&
+      parsed.every((card) => typeof card?.number === "number" && typeof card?.key === "string"),
+    "Stored component cards must be a JSON array of numbers and keys.",
+  );
+  return parsed;
+}
+
+/** List approved versions, newest first. */
+function approvedComponents(
+  root: string,
+  where: "spec_path = ? AND spec_blob = ?" | "component = ? AND spec_path = ?",
+  values: [string | number, string],
+): { cards: ComponentPins["cards"]; approval: ComponentApproval }[] {
+  const repoRoot = repoKey(root);
+  return withReadableDb(
+    "component_approvals",
+    (db) => {
+      const rows = db
+        .prepare(
+          `SELECT * FROM component_approvals
+           WHERE repo_root = ? AND state = 'approved' AND ${where}
+           ORDER BY decided_at DESC, rowid DESC`,
+        )
+        .all(repoRoot, ...values) as Record<string, unknown>[];
+      return rows.map((row) => {
+        const source = row.source;
+        requireCondition(
+          source === "tty" || source === "phone",
+          `Stored component approval source "${String(source)}" is invalid; expected "tty" or "phone".`,
+        );
+        return {
+          cards: parseCards(row.cards),
+          approval: {
+            component: Number(row.component),
+            specBlob: String(row.spec_blob),
+            autoMerge: true,
+            reviewPlan: false,
+            allowedRuleFiles: parseAllowedRuleFiles(row.rule_files),
+            source,
+            grantedAt: String(row.decided_at),
+          },
+        };
+      });
+    },
+    [],
+  );
+}
+
+/** Return what is recorded for exactly this version of the component, or `null` if it was never asked. */
+export function componentState(root: string, pins: ComponentPins): ComponentState | null {
+  const values = [repoKey(root), askDigest(pinnedParts(root, pins))] as const;
+  return withReadableDb(
+    "component_approvals",
+    (db) => {
+      const row = db
+        .prepare("SELECT state FROM component_approvals WHERE repo_root = ? AND digest = ?")
+        .get(...values) as Record<string, unknown> | null;
+      const state = row?.state ?? null;
+      requireCondition(
+        state === null || state === "asked" || state === "declined" || state === "approved",
+        `Stored component approval state "${String(state)}" is invalid.`,
+      );
+      return state;
+    },
+    null,
+  );
+}
+
+/** Find the newest approved version of the component's spec, or `null`. */
+export function lastComponentApproval(
+  root: string,
+  component: number,
+  specPath: string,
+): ComponentApproval | null {
+  const where = "component = ? AND spec_path = ?";
+  return approvedComponents(root, where, [component, specPath])[0]?.approval ?? null;
+}
+
+function writeComponent(
+  root: string,
+  pins: ComponentPins,
+  state: ComponentState,
+  source: ComponentApproval["source"] | null,
+  answer: OwnerAnswer | null,
+): void {
+  const row = [
+    repoKey(root),
+    askDigest(pinnedParts(root, pins)),
+    pins.component,
+    pins.specPath,
+    pins.specBlob,
+    JSON.stringify(pins.cards.map(({ number, key }) => ({ number, key }))),
+    JSON.stringify(normalizeAllowedRuleFiles(pins.ruleFiles)),
+    state,
+    source,
+    answer?.item ?? null,
+    answer?.questionEvent ?? null,
+    answer?.answerEvent ?? null,
+    source === null ? null : new Date().toISOString(),
+  ];
+  // An approval replaces any state, "Not now" only a question, and a question nothing.
+  const replaces = { approved: "TRUE", declined: "state = 'asked'", asked: "FALSE" }[state];
+  withWritableDb((db) => {
+    db.prepare(
+      `INSERT INTO component_approvals VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(repo_root, digest) DO UPDATE SET
+         state = excluded.state,
+         source = excluded.source,
+         item = excluded.item,
+         question_event = excluded.question_event,
+         answer_event = excluded.answer_event,
+         decided_at = excluded.decided_at
+       WHERE ${replaces}`,
+    ).run(...row);
+  });
+}
+
+/** Record that the owner was asked about this version. A decision that exists stays. */
+export function recordComponentAsked(root: string, pins: ComponentPins): void {
+  writeComponent(root, pins, "asked", null, null);
+}
+
+/** Record the owner's decision and return the state that now holds. "Not now" never removes an approval. */
+export function recordComponentDecision(
+  root: string,
+  pins: ComponentPins,
+  decision:
+    | { source: "tty"; isTty?: boolean }
+    | { source: "phone"; approved: boolean; answer: OwnerAnswer },
+): "declined" | "approved" {
+  if (decision.source === "tty") {
+    requireCondition(
+      decision.isTty ?? Boolean(process.stdin.isTTY && process.stdout.isTTY),
+      "Interactive TTY confirmation is required to grant auto-merge.",
+    );
+    writeComponent(root, pins, "approved", "tty", null);
+  } else {
+    const state = decision.approved ? "approved" : "declined";
+    writeComponent(root, pins, state, "phone", decision.answer);
+  }
+  return componentState(root, pins) === "approved" ? "approved" : "declined";
 }

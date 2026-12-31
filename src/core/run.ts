@@ -81,6 +81,8 @@ export interface Landing {
   fixed: ("ci" | "review")[];
   hold?: string;
   resolving?: { target: string; conflicts: string[] };
+  /** The owner agreed to merge the held PR at `head`. */
+  ok?: { head: string; item: string; questionEvent: string; answerEvent: string };
 }
 
 export interface RecordedDispatch {
@@ -337,6 +339,36 @@ function readCommittedPlan(root: string, path: string): Plan {
   return parsePlan(readCommittedFile(root, path, "plan"));
 }
 
+/** Return the blob of `filePath` at `rev`, or `null` if it has none. */
+export function blobAt(root: string, rev: string, filePath: string): string | null {
+  try {
+    return git(root, "rev-parse", `${rev}:${filePath}`).trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The card's own commits left its spec alone. A card that inherited its spec from the default branch
+ * follows that branch's newer versions, and may not put an older one back over them.
+ */
+export function specStands(root: string, run: Run, defaultBranch: string): boolean {
+  if (!run.spec || !run.specBlob) {
+    return false;
+  }
+  const blobAtBase = (rev: string): string | null => {
+    try {
+      const base = git(root, "merge-base", `origin/${defaultBranch}`, rev).trim();
+      return blobAt(root, base, run.spec!);
+    } catch {
+      return null;
+    }
+  };
+  const current = blobAt(root, "HEAD", run.spec);
+  const inherited = blobAtBase(run.start) === run.specBlob;
+  return current !== null && current === (inherited ? blobAtBase("HEAD") : run.specBlob);
+}
+
 function checkSpecUnchanged(root: string, run: Run): void {
   if (run.mode !== "full") {
     return;
@@ -346,8 +378,8 @@ function checkSpecUnchanged(root: string, run: Run): void {
     "Full-mode run is missing its approved spec binding.",
   );
   readCommittedFile(root, run.spec!, "spec");
-  const currentBlob = git(root, "rev-parse", `HEAD:${run.spec}`).trim();
-  requireCondition(currentBlob === run.specBlob, "The spec changed since it was approved.");
+  const { defaultBranch } = loadBaseConfig(root, run.base, run.allowedRuleFiles);
+  requireCondition(specStands(root, run, defaultBranch), "The spec changed since it was approved.");
 }
 
 function checkPlanRuleSubset(plan: Plan, allowedRuleFiles: readonly string[]): void {
@@ -359,6 +391,26 @@ function checkPlanRuleSubset(plan: Plan, allowedRuleFiles: readonly string[]): v
   );
 }
 
+/** Require an approval of the exact artifact. A component's covers only the default branch's own version. */
+function requireStartApproval(
+  root: string,
+  path: string,
+  blob: string,
+  mode: DeliveryMode,
+  card: string | undefined,
+  defaultBranch: string,
+): ReturnType<typeof requireApproval> {
+  const approval = requireApproval(root, branch(root), path, blob, mode, card);
+  if ("component" in approval) {
+    const base = git(root, "merge-base", `origin/${defaultBranch}`, "HEAD").trim();
+    requireCondition(
+      blobAt(root, "HEAD", path) === blobAt(root, base, path),
+      `The approval of component #${approval.component} covers ${path} from the default branch, and this branch's version differs from origin/${defaultBranch}.`,
+    );
+  }
+  return approval;
+}
+
 function needsAcceptance(root: string, run: Run, defaultBranch: string): string | null {
   if (run.mode === "full" && run.spec && run.specBlob) {
     try {
@@ -366,8 +418,7 @@ function needsAcceptance(root: string, run: Run, defaultBranch: string): string 
     } catch (error) {
       return (error as Error).message;
     }
-    const currentSpecBlob = git(root, "rev-parse", `HEAD:${run.spec}`).trim();
-    if (currentSpecBlob !== run.specBlob) {
+    if (!specStands(root, run, defaultBranch)) {
       return (
         "The spec changed since it was approved:\n" +
         git(root, "diff", run.specBlob, `HEAD:${run.spec}`)
@@ -840,28 +891,27 @@ export function approvedPlan(root: string, run: Run): Plan {
 
 function readHeadersAt(
   root: string,
-  revision: string,
-  path: string,
+  object: string,
   kind: "spec" | "plan",
 ): DocumentHeaders | null {
   try {
-    const content = git(root, "show", `${revision}:${path}`);
+    const content = git(root, "show", object);
     return kind === "spec" ? parseSpec(content).headers : parsePlan(content).headers;
   } catch {
     return null;
   }
 }
 
-/** Extract the first `#<number>` from the card in `run`'s committed spec or plan at `run.head`, else from `run.card`. */
+/** Extract the first `#<number>` from the card in `run`'s pinned spec or its plan at `run.head`, else from `run.card`. */
 export function runCardNumber(root: string, run: Run): number | null {
-  const candidates: { path: string; kind: "spec" | "plan" }[] = [];
+  const candidates: { object: string; kind: "spec" | "plan" }[] = [];
   if (run.mode === "full" && run.spec) {
-    candidates.push({ path: run.spec, kind: "spec" });
+    candidates.push({ object: run.specBlob ?? `${run.head}:${run.spec}`, kind: "spec" });
   }
   if (run.plan) {
-    candidates.push({ path: run.plan, kind: "plan" });
+    candidates.push({ object: `${run.head}:${run.plan}`, kind: "plan" });
   }
-  const cards = candidates.map(({ path, kind }) => readHeadersAt(root, run.head, path, kind)?.card);
+  const cards = candidates.map(({ object, kind }) => readHeadersAt(root, object, kind)?.card);
   for (const card of [...cards, run.card]) {
     if (!card) {
       continue;
@@ -900,7 +950,7 @@ export function runLandsAfter(root: string, run: Run): string[] {
     const headers = source.blob
       ? readHeadersFromBlob(root, source.blob, source.kind)
       : source.path
-        ? readHeadersAt(root, run.head, source.path, source.kind)
+        ? readHeadersAt(root, `${run.head}:${source.path}`, source.kind)
         : null;
     for (const raw of headers?.landsAfter ?? []) {
       const cleaned = raw.trim();
@@ -918,19 +968,19 @@ export function runLandsAfter(root: string, run: Run): string[] {
   return entries;
 }
 
-/** Collect deduplicated `headers.takesOver` entries from `run`'s committed spec and plan at `run.head`. */
+/** Collect deduplicated `headers.takesOver` entries from `run`'s pinned spec and its plan at `run.head`. */
 export function runTakesOver(root: string, run: Run): string[] {
-  const candidates: { path: string; kind: "spec" | "plan" }[] = [];
+  const candidates: { object: string; kind: "spec" | "plan" }[] = [];
   if (run.mode === "full" && run.spec) {
-    candidates.push({ path: run.spec, kind: "spec" });
+    candidates.push({ object: run.specBlob ?? `${run.head}:${run.spec}`, kind: "spec" });
   }
   if (run.plan) {
-    candidates.push({ path: run.plan, kind: "plan" });
+    candidates.push({ object: `${run.head}:${run.plan}`, kind: "plan" });
   }
   const seen = new Set<string>();
   const entries: string[] = [];
   for (const candidate of candidates) {
-    const list = readHeadersAt(root, run.head, candidate.path, candidate.kind)?.takesOver ?? [];
+    const list = readHeadersAt(root, candidate.object, candidate.kind)?.takesOver ?? [];
     for (const raw of list) {
       const cleaned = raw
         .trim()
@@ -1324,11 +1374,13 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
     }
     fetchMain(root, defaultBranch);
     const base = git(root, "merge-base", defaultRef, "HEAD");
-    const content = readCommittedFile(root, targetPath, kind);
+    const committed = readCommittedFile(root, targetPath, kind);
     assertRegularFile(root, targetPath, kind);
+    const pinned = specStands(root, current, defaultBranch) ? current.specBlob : undefined;
+    const content = pinned ? git(root, "cat-file", "blob", pinned) : committed;
     const card = cardFor(kind, targetPath, content, numberedCard(current.card, workspace?.card));
 
-    const targetBlob = git(root, "rev-parse", `HEAD:${targetPath}`).trim();
+    const targetBlob = pinned ?? git(root, "rev-parse", `HEAD:${targetPath}`).trim();
     let approvalBlob = targetBlob;
     let nextPlan = current.plan;
     let nextPlanBlob = current.planBlob;
@@ -1347,7 +1399,14 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
       nextPlanReviewed = true;
     }
 
-    const approval = requireApproval(root, workBranch, targetPath, approvalBlob, current.mode);
+    const approval = requireStartApproval(
+      root,
+      targetPath,
+      approvalBlob,
+      current.mode,
+      card,
+      defaultBranch,
+    );
 
     if (current.mode === "full" && current.plan) {
       const plan = readCommittedPlan(root, current.plan);
@@ -1438,7 +1497,14 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
 
   fetchMain(root, defaultBranch);
   const artifactBlob = git(root, "rev-parse", `HEAD:${effectivePath}`).trim();
-  const approval = requireApproval(root, workBranch, effectivePath, artifactBlob, inferredMode);
+  const approval = requireStartApproval(
+    root,
+    effectivePath,
+    artifactBlob,
+    inferredMode,
+    card,
+    defaultBranch,
+  );
   const base = git(root, "rev-parse", defaultRef);
   requireCondition(
     isAncestor(root, base, "HEAD"),
@@ -1707,6 +1773,13 @@ export function mergedMain(root: string, run: Run, defaultBranch?: string): stri
     : null;
 }
 
+/** The owner's OK covers `revision`, and no blocker is open. */
+export function ownerOk(run: Run, revision: string): boolean {
+  return (
+    run.landing?.ok?.head === revision && (!run.review || openBlockers(run.review).length === 0)
+  );
+}
+
 function nextAfterTasks(
   root: string,
   run: Run,
@@ -1771,6 +1844,9 @@ function nextAfterTasks(
     return undecided;
   }
   if (landing) {
+    if (landing.reviewed === revision && ownerOk(run, revision)) {
+      return { step: "land" };
+    }
     if (!landing.hold) {
       if (!run.autoMerge && landing.reviewed === revision) {
         return { step: "held", reason: "approval did not grant auto-merge", blockers: [] };

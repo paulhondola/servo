@@ -276,7 +276,7 @@ describe("skills/ global Orca skills", () => {
     expect(cliSkill).toContain("servo-retro");
     expect(cliSkill).toContain("servo-review");
     expect(cliSkill).toContain("SERVO_CLAIM");
-    expect(cliSkill).toContain("servo greenflag --yes");
+    expect(cliSkill).toContain("Agents never approve");
     expect(cliSkill).toContain("run.json");
     expect(cliSkill).toContain("telemetry.sqlite");
     expect(cliSkill).toContain("lessons/watch.jsonl");
@@ -399,7 +399,8 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
     expect(content).toContain("github.workflow_finished");
     expect(content).toContain("watch-pr");
     expect(content).toContain("untrusted");
-    expect(content).toContain("servo greenflag --yes");
+    expect(content).toContain("The only forms of `servo greenflag` you run");
+    expect(content).toContain('After "Not now", don\'t ask again for that commit');
     expect(content).toContain("gh pr merge");
     expect(content).toContain("git merge");
     expect(content).toContain("--admin");

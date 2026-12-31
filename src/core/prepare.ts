@@ -24,6 +24,7 @@ import { getActivePortBlock, type PortBlockRow } from "./resources.ts";
 import { auditRetro, resolveRetro, type RetroAuditResult, type RetroResolution } from "./retro.ts";
 import { requiredRoles, reviewScopeBase } from "./review.ts";
 import {
+  blobAt,
   loadActive,
   openBlockers,
   openDifferences,
@@ -463,6 +464,11 @@ function formatCommonContext(
     `- **since:** ${since ? `\`${since}\`` : "null"}`,
     `- **spec:** ${run.spec ? `\`${run.spec}\`` : "none"}`,
     `- **specBlob:** ${run.specBlob ? `\`${run.specBlob}\`` : "none"}`,
+    ...(run.spec && run.specBlob && blobAt(root, dispatchHead, run.spec) !== run.specBlob
+      ? [
+          `- **specNote:** \`${run.spec}\` in this checkout is a newer version, which this card doesn't follow. Wherever you are told to read the spec, read \`git cat-file blob ${run.specBlob}\` instead.`,
+        ]
+      : []),
     `- **plan:** ${run.plan ? `\`${run.plan}\`` : "none"}`,
     `- **planBlob:** ${run.planBlob ? `\`${run.planBlob}\`` : "none"}`,
     `- **invariants:** ${formatList(config.invariants)}`,

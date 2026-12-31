@@ -124,15 +124,16 @@ When planning a Component issue with multiple child cards (`subIssues > 1`), com
    servo board link-spec <component> <spec-path>
    ```
 2. Release the `phase` claim (`servo claim release`) if not already released and remove the temporary planning worktree (`orca worktree rm <name>`). Each child card can then be planned and delivered independently.
-3. A child card needs no spec of its own. Create its worktree as in step 1.4, then register it for the shared spec and go straight to the Green Flag handoff (section 6):
+3. A child card needs no spec of its own. Create its worktree as in step 1.4, then register it for the shared spec:
    ```text
    servo workspace register <kind>/<card-key> --spec <spec-path> --card "<card-key>, #<number>"
    ```
    `--spec` is required, because other cards' worktrees hold the same spec. `servo start` refuses a shared spec without one of its cards.
+4. The human approves all cards at once with `servo greenflag --component <component>` in a terminal, or on the phone through the `servo` Bot. A card of an approved component goes straight to `servo start`. Without that approval, hand it off for its own Green Flag (section 6).
 
 ## 6. Hand Off for Local TTY Green Flag
 
-Never run `servo greenflag --yes` or treat chat messages as auto-merge approval. Give the human:
+Never run `servo greenflag` for the human or treat chat messages as auto-merge approval. Give the human:
 
 - The absolute worktree path and branch `<kind>/<slug>`.
 - A short summary of the spec, declared `**Rule files changed:**`, `**Lands after:**`, and `Human-Only` checks.

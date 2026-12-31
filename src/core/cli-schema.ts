@@ -160,13 +160,17 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
   },
   {
     name: "greenflag",
-    usage: "servo greenflag <spec-or-plan> [--fast] [--review-plan] [--yes] [--chat]",
-    summary: "Record human approval for a committed spec (full mode) or plan (fast mode).",
+    usage:
+      "servo greenflag <spec-or-plan> [--fast] [--review-plan] [--chat] | --component <n> [--ask | --item <id>]",
+    summary:
+      "Record human approval for a committed spec (full mode), a plan (fast mode), or every listed card of a component.",
     requiresClaim: false,
     requiresGitRepo: true,
     mutatesState: true,
     notes: [
-      "Auto-merge requires an interactive local TTY (stdin & stdout are TTYs).",
+      "Auto-merge requires an interactive local TTY (stdin & stdout are TTYs), or the owner's verified answer to a component's question.",
+      "--component <n> --ask prints the comment, question and options for a Needs you card; post them unchanged.",
+      "--component <n> --item <id> reads the owner's answer from Orca and records it only if it answers the current version.",
       "With --chat, always stores autoMerge: false and pauses at held.",
     ],
   },
@@ -409,7 +413,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
   },
   {
     name: "land",
-    usage: "servo land",
+    usage: "servo land [--ask | --item <id>]",
     summary:
       "Verify Lands after dependencies, acquire per-repo land lock, and merge when approved.",
     requiresClaim: true,
@@ -417,7 +421,9 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
     mutatesState: true,
     notes: [
       "Automatically releases land:<repoRoot> on done, held, or ask.",
-      "Auto-merge requires a matching interactive TTY approval in approvals.sqlite.",
+      "Auto-merge requires a matching approval in approvals.sqlite.",
+      "--ask prints a question for a held PR and needs no claim; post it unchanged as a Needs you card.",
+      "--item <id> reads the owner's answer from Orca and merges the held PR at the commit it was asked about.",
     ],
   },
   {
@@ -608,7 +614,7 @@ export function getAgentContext(): AgentContextPayload {
       },
     },
     trustBoundaries: [
-      "Auto-merge requires an approvals.sqlite entry created in an interactive local TTY; --chat always stores autoMerge: false.",
+      "Auto-merge requires an approvals.sqlite entry created in an interactive local TTY, or by an owner's answer that Servo verified for a component's listed cards; --chat always stores autoMerge: false.",
       "Guarded state transitions require a valid SERVO_CLAIM token matching the current worktree claim.",
       "Delivery branches cannot modify servo itself or forbidden_delivery paths; rule-file edits must be declared in **Rule files changed:**.",
       "Never edit run.json, approvals.sqlite, resources.sqlite, telemetry.sqlite, or lessons/watch.jsonl directly; always use servo CLI commands.",

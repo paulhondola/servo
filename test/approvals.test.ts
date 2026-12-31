@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   existsSync,
@@ -13,12 +14,18 @@ import { dirname, join } from "node:path";
 
 import { git, head } from "../src/adapters/git.ts";
 import {
+  componentCode,
+  componentState,
   findApproval,
   findLatestBranchApproval,
+  lastComponentApproval,
   recordApproval,
+  recordComponentAsked,
+  recordComponentDecision,
   repoKey,
   requireApproval,
   revokeApproval,
+  type ComponentPins,
 } from "../src/core/approvals.ts";
 
 let tempRoots: string[] = [];
@@ -321,5 +328,144 @@ describe("approvals ledger", () => {
         source: "chat",
       }),
     ).toThrow(/detached/i);
+  });
+});
+
+describe("component approvals", () => {
+  const SPEC = "docs/specs/shared.md";
+  const PINS: ComponentPins = {
+    component: 7,
+    specPath: SPEC,
+    specBlob: "b".repeat(40),
+    cards: [
+      { number: 11, key: "card-a" },
+      { number: 12, key: "card-b" },
+    ],
+    ruleFiles: ["AGENTS.md"],
+  };
+  const answer = { label: "Approve", item: "3", questionEvent: "e35", answerEvent: "e39" };
+  const byPhone = (approved: boolean) => ({ source: "phone" as const, approved, answer });
+  const find = (root: string, card?: string) =>
+    findApproval(root, "feat/a", SPEC, PINS.specBlob, "full", card);
+
+  test("a component approval covers its listed cards and nothing else", () => {
+    const root = createRepo();
+    expect(recordComponentDecision(root, PINS, byPhone(true))).toBe("approved");
+
+    expect(find(root, "card-a, #11")).toMatchObject({
+      component: 7,
+      autoMerge: true,
+      reviewPlan: false,
+      allowedRuleFiles: ["AGENTS.md"],
+      source: "phone",
+    });
+    for (const card of ["card-c, #13", "card-a, #12", "card-a", "#11", undefined]) {
+      expect(find(root, card), String(card)).toBeNull();
+    }
+    const card = "card-a, #11";
+    expect(findApproval(root, "feat/a", SPEC, "c".repeat(40), "full", card)).toBeNull();
+    expect(findApproval(root, "feat/a", "docs/x.md", PINS.specBlob, "full", card)).toBeNull();
+    expect(findApproval(root, "feat/a", SPEC, PINS.specBlob, "fast", card)).toBeNull();
+    expect(findApproval(createRepo(), "feat/a", SPEC, PINS.specBlob, "full", card)).toBeNull();
+  });
+
+  test("a version that was only asked or declined approves nothing", () => {
+    const root = createRepo();
+    recordComponentAsked(root, PINS);
+    expect(componentState(root, PINS)).toBe("asked");
+    expect(find(root, "card-a, #11")).toBeNull();
+    expect(recordComponentDecision(root, PINS, byPhone(false))).toBe("declined");
+    expect(componentState(root, PINS)).toBe("declined");
+    expect(find(root, "card-a, #11")).toBeNull();
+    expect(lastComponentApproval(root, 7, SPEC)).toBeNull();
+  });
+
+  test("Not now never removes an approval, and an approval replaces Not now", () => {
+    const root = createRepo();
+    recordComponentDecision(root, PINS, byPhone(false));
+    expect(recordComponentDecision(root, PINS, { source: "tty", isTty: true })).toBe("approved");
+    expect(recordComponentDecision(root, PINS, byPhone(false))).toBe("approved");
+    expect(find(root, "card-a, #11")?.source).toBe("tty");
+  });
+
+  test("asking again leaves a declined or an approved version as it is", () => {
+    const root = createRepo();
+    for (const approved of [false, true]) {
+      const state = recordComponentDecision(root, PINS, byPhone(approved));
+      recordComponentAsked(root, PINS);
+      expect(componentState(root, PINS)).toBe(state);
+    }
+  });
+
+  test("the branch's own approval comes first", () => {
+    const root = createRepo();
+    git(root, "checkout", "-b", "feat/a");
+    const specBlob = commitFile(root, SPEC, "# Shared\n", "add spec");
+    const chat = { root, artifactPath: SPEC, mode: "full", autoMerge: false } as const;
+    recordApproval({ ...chat, source: "chat" });
+    recordComponentDecision(root, { ...PINS, specBlob }, byPhone(true));
+    const found = findApproval(root, "feat/a", SPEC, specBlob, "full", "card-a, #11");
+    expect(found?.autoMerge).toBe(false);
+  });
+
+  test("a terminal approval of a component needs a terminal", () => {
+    const root = createRepo();
+    expect(() => recordComponentDecision(root, PINS, { source: "tty", isTty: false })).toThrow(
+      /Interactive TTY confirmation is required/,
+    );
+    expect(componentState(root, PINS)).toBeNull();
+  });
+
+  test("a ledger from before component approvals still works", () => {
+    const root = createRepo();
+    const db = new Database(join(process.env.SERVO_STATE_HOME!, "approvals.sqlite"));
+    db.exec(`CREATE TABLE approvals (
+      repo_root TEXT NOT NULL, branch TEXT NOT NULL, artifact_path TEXT NOT NULL,
+      artifact_blob TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('full', 'fast')),
+      head_sha TEXT NOT NULL, auto_merge INTEGER NOT NULL, review_plan INTEGER NOT NULL,
+      allowed_rule_files TEXT NOT NULL,
+      source TEXT NOT NULL CHECK (source IN ('tty', 'chat')), granted_at TEXT NOT NULL,
+      PRIMARY KEY (repo_root, branch, artifact_path, artifact_blob, mode))`);
+    db.prepare("INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      ...[repoKey(root), "feat/old", SPEC, PINS.specBlob, "full", "head", 1, 0, "[]", "tty", "t"],
+    );
+    db.close();
+
+    const old = () => findApproval(root, "feat/old", SPEC, PINS.specBlob, "full", "card-a, #11");
+    expect(old()?.source).toBe("tty");
+    expect(find(root, "card-a, #11")).toBeNull();
+    expect(componentState(root, PINS)).toBeNull();
+    recordComponentDecision(root, PINS, byPhone(true));
+    expect(find(root, "card-a, #11")?.source).toBe("phone");
+    expect(old()?.source).toBe("tty");
+  });
+
+  test("a ledger that holds only component approvals is read", () => {
+    const root = createRepo();
+    recordComponentDecision(root, PINS, byPhone(true));
+    const db = new Database(join(process.env.SERVO_STATE_HOME!, "approvals.sqlite"));
+    // A row is stored under the whole hash, because two versions can share the short code.
+    expect(db.prepare("SELECT length(digest) AS n FROM component_approvals").get()).toEqual({
+      n: 64,
+    });
+    db.exec("DROP TABLE approvals");
+    db.close();
+    expect(find(root, "card-a, #11")?.autoMerge).toBe(true);
+  });
+
+  test("the code changes with each pinned value and not with the order of the cards", () => {
+    const root = createRepo();
+    const code = componentCode(root, PINS);
+    expect(componentCode(root, { ...PINS, cards: PINS.cards.toReversed() })).toBe(code);
+    const others: Partial<ComponentPins>[] = [
+      { component: 8 },
+      { specPath: "docs/specs/other.md" },
+      { specBlob: "c".repeat(40) },
+      { cards: [...PINS.cards, { number: 13, key: "card-c" }] },
+      { cards: [PINS.cards[0]!, { number: 12, key: "card-x" }] },
+      { ruleFiles: [] },
+    ];
+    const codes = others.map((change) => componentCode(root, { ...PINS, ...change }));
+    expect(new Set([code, ...codes, componentCode(createRepo(), PINS)]).size).toBe(8);
   });
 });

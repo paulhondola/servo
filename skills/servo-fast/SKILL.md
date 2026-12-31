@@ -68,7 +68,7 @@ Write a crisp mini-plan under `paths.plansDir` (default `docs/plans/YYYY-MM-DD-<
 
 ## 4. Hand Off for Local TTY Green Flag
 
-Never run `servo greenflag --yes` or treat chat text as auto-merge approval. Give the human:
+Never run `servo greenflag` for the human or treat chat text as auto-merge approval. Give the human:
 
 - The absolute worktree path, branch `<kind>/<slug>`, task count, declared `**Rule files changed:**`, and any `**Shared code:**` / `**Lands after:**` notes.
 - The exact command to run in their local interactive TTY inside that worktree:
