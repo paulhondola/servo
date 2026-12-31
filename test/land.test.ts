@@ -834,7 +834,7 @@ console.log(JSON.stringify({ ok: true }));`,
     expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
   });
 
-  test("land holds when a conflict was resolved during a landing merge", () => {
+  test("land asks for a review after a conflict was resolved during a landing merge", () => {
     const { root, origin } = createRepoWithOrigin();
     const { pr } = setupFastLanding(root);
     advanceOriginMain(
@@ -868,7 +868,7 @@ console.log(JSON.stringify({ ok: true }));`,
     expect(afterResolve.resolved).toContain(resolvedHead);
     expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
 
-    // Even after CI passes and PR head matches, landing stays held (needs re-review, never auto-merges).
+    // CI alone isn't enough: the hold reviewers must read the resolution first.
     fakeGh.updatePr({ headRefOid: resolvedHead });
     const current = load(root)!;
     save(root, {
@@ -877,40 +877,6 @@ console.log(JSON.stringify({ ok: true }));`,
     });
     const stillHeld = land(root);
     expect(stillHeld.next.step).toBe("review");
-    expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
-  });
-
-  test("land holds when a post-review fix landed during landing", () => {
-    const { root } = createRepoWithOrigin();
-    const { pr } = setupFastLanding(root);
-    const fixHead = commitFile(
-      root,
-      "src/feature.ts",
-      "export const value = 42;\n",
-      "post-review fix",
-    );
-    fix(root);
-    const afterFix = load(root)!;
-    expect(afterFix.landing?.hold).toMatch(/fixed after merging/i);
-
-    const mergeBase = git(root, "merge-base", "origin/main", fixHead).trim();
-    save(root, {
-      ...afterFix,
-      ci: { head: fixHead, result: "passed", runId: 104, attempt: 1 },
-    });
-    const fakeGh = installFakeGh({ ...pr, headRefOid: fixHead });
-    review(
-      root,
-      makeReviewReport(fixHead, mergeBase, ["correctness", "requirements", "testing"], []),
-      {
-        ...pr,
-        headRefOid: fixHead,
-      },
-    );
-
-    const res = land(root);
-    expect(res.next.step).toBe("held");
-    expect(res.landing?.hold).toMatch(/fixed after merging/i);
     expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
   });
 
@@ -1110,8 +1076,7 @@ console.log(JSON.stringify({ ok: true }));`,
     }
   }, 15_000);
 
-  test("ready and land hold PR when run.resolved contains a prior conflict resolution", async () => {
-    // ready() sets hold when run.resolved is non-empty.
+  test("ready accepts a conflict that its review has read, and land holds one nobody has", async () => {
     {
       const { root } = createRepoWithOrigin();
       const { doneHead, pr } = setupFastLanding(root);
@@ -1124,7 +1089,8 @@ console.log(JSON.stringify({ ok: true }));`,
       installFakeGh({ ...pr, isDraft: false, headRefOid: doneHead });
 
       const readyRes = await ready(root, { wait: async () => {} });
-      expect(readyRes.landing.hold).toBe("conflict resolved by an agent");
+      expect(readyRes.landing.hold).toBeUndefined();
+      expect(land(root).next.step).toBe("done");
     }
 
     // land() enforces hold when run.resolved is non-empty even if landing.hold was absent.
@@ -1469,5 +1435,394 @@ describe("the owner's OK for a held PR", () => {
       expect(servo(...args).stderr.toString(), args.join(" ")).toContain("Usage: servo land");
     }
     expect(mergeCalls(gh)).toHaveLength(0);
+  });
+});
+
+describe("what an agent changed while landing", () => {
+  const HOLD_ROLES = ["correctness", "requirements", "testing"];
+  const BLOCKER: Review["findings"][number] = {
+    severity: "blocker",
+    addedBug: true,
+    role: "correctness",
+    where: "src/feature.ts:1",
+    problem: "The merge lost a case",
+    breaks: ["main path"],
+  };
+
+  /** Let main change `path`, resolve the conflict as an agent does, and accept the merge. */
+  function resolveConflict(
+    root: string,
+    origin: string,
+    path = "src/feature.ts",
+    accept: (root: string) => unknown = land,
+  ): void {
+    const target = advanceOriginMain(
+      origin,
+      path,
+      `theirs after ${load(root)!.base}\n`,
+      "main changes the same file",
+    );
+    accept(root);
+    expect(status(root, findPr)?.next.step).toBe("resolve");
+    commitMerge(root, target, path);
+    accept(root);
+  }
+
+  /** Merge `target` and settle `path`, as an agent does. */
+  function commitMerge(root: string, target: string, path: string, text?: string): void {
+    try {
+      git(root, "merge", "--no-commit", "--no-ff", target);
+    } catch {
+      // The conflict is the point.
+    }
+    writeRel(root, path, text ?? "ours and theirs\n");
+    git(root, "add", path);
+    git(root, "commit", "--no-edit");
+  }
+
+  /** The PR waits for the owner, although every hold reviewer passes. */
+  function expectOwnerOnly(root: string, pr: FakePrState, reason: string): void {
+    const gh = installFakeGh(passReview(root, pr));
+    expect(land(root).next.step).toBe("held");
+    expect(landAsk(root).comment).toContain(reason);
+    expect(mergeCalls(gh)).toHaveLength(0);
+  }
+
+  /** Accept a rule file that the approval declared, as if it had been reviewed. */
+  function declareRuleEdit(root: string, pr: FakePrState): void {
+    commitFile(root, "AGENTS.md", "ours\n", "declared rule change");
+    const run = load(root)!;
+    save(root, {
+      ...run,
+      head: head(root),
+      allowedRuleFiles: ["AGENTS.md"],
+      landing: { ...run.landing!, reviewed: head(root) },
+    });
+    passCi(root);
+    installFakeGh({ ...pr, headRefOid: head(root) });
+  }
+
+  /** CI passes at HEAD, and `roles` report `findings`. */
+  function passReview(
+    root: string,
+    pr: FakePrState,
+    findings: Review["findings"] = [],
+    roles: readonly string[] = HOLD_ROLES,
+  ): FakePrState {
+    const next = { ...pr, headRefOid: head(root) };
+    passCi(root);
+    const mergeBase = git(root, "merge-base", "origin/main", "HEAD").trim();
+    review(root, makeReviewReport(head(root), mergeBase, roles, findings), next);
+    return next;
+  }
+
+  test("a resolved conflict merges once the hold reviewers find no blocker", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root);
+    installFakeGh(pr);
+    resolveConflict(root, origin);
+    const gh = installFakeGh(passReview(root, pr));
+    expect(status(root, findPr)?.next.step).toBe("land");
+    expect(land(root).next.step).toBe("done");
+    expect(mergeCalls(gh)).toHaveLength(1);
+  });
+
+  test("a blocker in the resolution is fixed and reviewed again before the merge", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root);
+    installFakeGh(pr);
+    resolveConflict(root, origin);
+    let gh = installFakeGh(passReview(root, pr, [BLOCKER]));
+    expect(land(root).next.step).toBe("fix-review");
+    expect(mergeCalls(gh)).toHaveLength(0);
+
+    commitFile(root, "src/feature.ts", "fixed\n", "keep the lost case");
+    fix(root);
+    passCi(root);
+    gh = installFakeGh({ ...pr, headRefOid: head(root) });
+    expect(land(root).next.step).toBe("review");
+    expect(mergeCalls(gh)).toHaveLength(0);
+    gh = installFakeGh(passReview(root, pr));
+    expect(land(root).next.step).toBe("done");
+    expect(mergeCalls(gh)).toHaveLength(1);
+  });
+
+  test("a fix made while landing merges after a clean review, and not before", () => {
+    const { root } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root);
+    commitFile(root, "src/feature.ts", "export const value = 42;\n", "post-review fix");
+    fix(root);
+    passCi(root);
+    let gh = installFakeGh({ ...pr, headRefOid: head(root) });
+    expect(land(root).next.step).toBe("review");
+    expect(mergeCalls(gh)).toHaveLength(0);
+    gh = installFakeGh(passReview(root, pr));
+    expect(land(root).next.step).toBe("done");
+    expect(mergeCalls(gh)).toHaveLength(1);
+  });
+
+  test("a later clean merge of main keeps the clearance", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root);
+    installFakeGh(pr);
+    resolveConflict(root, origin);
+    installFakeGh(passReview(root, pr));
+    advanceOriginMain(origin, "OTHER.md", "upstream\n", "advance main");
+    land(root);
+    passCi(root);
+    const gh = installFakeGh({ ...pr, headRefOid: head(root) });
+    expect(land(root).next.step).toBe("done");
+    expect(mergeCalls(gh)).toHaveLength(1);
+  });
+
+  test("a second conflict ends the clearance", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root);
+    installFakeGh(pr);
+    resolveConflict(root, origin);
+    installFakeGh(passReview(root, pr));
+    resolveConflict(root, origin);
+    passCi(root);
+    const gh = installFakeGh({ ...pr, headRefOid: head(root) });
+    expect(land(root).next.step).toBe("review");
+    expect(mergeCalls(gh)).toHaveLength(0);
+  });
+
+  test("a conflict in a protected file waits for the owner, though every reviewer passes", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root);
+    declareRuleEdit(root, pr);
+    resolveConflict(root, origin, "AGENTS.md");
+    const gh = installFakeGh(passReview(root, pr));
+    const held = land(root).next;
+    expect(held).toMatchObject({ step: "held", reason: expect.stringContaining("AGENTS.md") });
+    expect(landAsk(root).comment).toContain("protected file");
+    expect(mergeCalls(gh)).toHaveLength(0);
+  });
+
+  test("a conflict that a pre-land hook reported waits for the owner", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const hook = makeHookScript(
+      "versions.ts",
+      `const { resolving } = JSON.parse(await Bun.stdin.text());
+       console.log(JSON.stringify(resolving ? { ok: true } : { ok: false, conflicts: ["src/feature.ts"] }));`,
+    );
+    const { pr } = setupFastLanding(root, { configToml: `[hooks]\npre_land = ["${hook}"]\n` });
+    installFakeGh(pr);
+    resolveConflict(root, origin);
+    const gh = installFakeGh(passReview(root, pr));
+    expect(land(root).next).toMatchObject({
+      step: "held",
+      reason: expect.stringContaining("pre-land"),
+    });
+    expect(mergeCalls(gh)).toHaveLength(0);
+  });
+
+  test("a protected file that main deleted waits for the owner, even if the agent keeps it as it is", () => {
+    const { root, origin } = createRepoWithOrigin();
+    commitFile(root, "AGENTS.md", "rules\n", "add rules");
+    git(root, "push", "origin", "main");
+    const { pr } = setupFastLanding(root);
+    declareRuleEdit(root, pr);
+    const other = join(makeTempDir("servo-other-"), "clone");
+    git(root, "clone", "-q", origin, other);
+    git(other, "-c", "user.name=T", "-c", "user.email=t@example.com", "rm", "-q", "AGENTS.md");
+    git(
+      other,
+      "-c",
+      "user.name=T",
+      "-c",
+      "user.email=t@example.com",
+      "commit",
+      "-qm",
+      "drop rules",
+    );
+    git(other, "push", "-q", "origin", "main");
+    land(root);
+    commitMerge(root, git(root, "rev-parse", "origin/main").trim(), "AGENTS.md", "ours\n");
+    land(root);
+    expectOwnerOnly(root, pr, "protected file: AGENTS.md");
+  });
+
+  /** Reports the file `CLASH` of the checkout, or of the merged commit with `target`. */
+  const clashHook = (where: "checkout" | "target"): string =>
+    makeHookScript(
+      "clash.ts",
+      `const { root, target, resolving } = JSON.parse(await Bun.stdin.text());
+       const clash = ${
+         where === "checkout"
+           ? "await Bun.file(`${root}/CLASH`).exists()"
+           : "!resolving && Bun.spawnSync(['git', 'cat-file', '-e', `${target}:CLASH`], { cwd: root }).exitCode === 0"
+       };
+       console.log(JSON.stringify(clash ? { ok: false, conflicts: ["CLASH"] } : { ok: true }));`,
+    );
+
+  test("a clash that the hook finds only in the finished merge waits for the owner", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const configToml = `[hooks]\npre_land = ["${clashHook("checkout")}"]\n`;
+    const { pr } = setupFastLanding(root, { configToml });
+    installFakeGh(pr);
+    advanceOriginMain(origin, "CLASH", "7\n", "a second version 7");
+    const target = advanceOriginMain(origin, "src/feature.ts", "theirs\n", "the same file");
+    land(root);
+    commitMerge(root, target, "src/feature.ts");
+    expect(() => land(root)).toThrow("CLASH");
+    git(root, "rm", "-q", "CLASH");
+    git(root, "commit", "--amend", "--no-edit");
+    land(root);
+    expectOwnerOnly(root, pr, "pre-land hook reported: CLASH");
+  });
+
+  test("a clash in a newer main than the recorded conflict waits for the owner", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const configToml = `[hooks]\npre_land = ["${clashHook("target")}"]\n`;
+    const { pr } = setupFastLanding(root, { configToml });
+    installFakeGh(pr);
+    advanceOriginMain(origin, "src/feature.ts", "theirs\n", "the same file");
+    land(root);
+    expect(load(root)!.ownerConflict).toBeUndefined();
+    const newer = advanceOriginMain(origin, "CLASH", "7\n", "a second version 7");
+    git(root, "fetch", "-q", "origin");
+    commitMerge(root, newer, "src/feature.ts");
+    land(root);
+    expectOwnerOnly(root, pr, "pre-land hook reported: CLASH");
+  });
+
+  test("a clash settled by a fix instead of a merge still waits for the owner", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const hook = makeHookScript(
+      "versions.ts",
+      `const { root } = JSON.parse(await Bun.stdin.text());
+       const text = await Bun.file(root + "/src/feature.ts").text();
+       console.log(JSON.stringify(text.includes("7") ? { ok: false, conflicts: ["src/feature.ts"] } : { ok: true }));`,
+    );
+    const { pr } = setupFastLanding(root, { configToml: `[hooks]\npre_land = ["${hook}"]\n` });
+    commitFile(root, "src/feature.ts", "version 7\n", "our version");
+    const run = load(root)!;
+    save(root, {
+      ...run,
+      head: head(root),
+      landing: { ...run.landing!, reviewed: head(root) },
+    });
+    passCi(root);
+    installFakeGh({ ...pr, headRefOid: head(root) });
+    expect(land(root).next.step).toBe("resolve");
+    commitFile(root, "src/feature.ts", "version 8\n", "renumber");
+    fix(root);
+    advanceOriginMain(origin, "OTHER.md", "upstream\n", "advance main");
+    land(root);
+    expectOwnerOnly(root, pr, "pre-land hook reported: src/feature.ts");
+  });
+
+  test("a reviewer that failed has read nothing", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root);
+    installFakeGh(pr);
+    resolveConflict(root, origin);
+    const mergeBase = git(root, "merge-base", "origin/main", "HEAD").trim();
+    const report = makeReviewReport(head(root), mergeBase, HOLD_ROLES, []);
+    report.coverage[1]!.status = "failed";
+    const next = { ...pr, headRefOid: head(root) };
+    expect(() => review(root, report, next)).toThrow('requirements reported "failed"');
+  });
+
+  test("a role with an open blocker reads the next change too", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root);
+    installFakeGh(pr);
+    resolveConflict(root, origin);
+    const roles = [...HOLD_ROLES, "security"];
+    passReview(root, pr, [{ ...BLOCKER, role: "security" }], roles);
+    commitFile(root, "src/feature.ts", "fixed\n", "fix it");
+    fix(root);
+    expect(() => passReview(root, pr)).toThrow("missing required roles: security");
+    const gh = installFakeGh(passReview(root, pr, [], roles));
+    expect(land(root).next.step).toBe("done");
+    expect(mergeCalls(gh)).toHaveLength(1);
+  });
+
+  test("a blocker found while landing doesn't hold the PR after its fix and a clean review", () => {
+    const { root } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root, { findings: [BLOCKER] });
+    installFakeGh(pr);
+    expect(land(root).next.step).toBe("fix-review");
+    commitFile(root, "src/feature.ts", "fixed\n", "fix it");
+    fix(root);
+    const gh = installFakeGh(passReview(root, pr));
+    expect(land(root).next.step).toBe("done");
+    expect(mergeCalls(gh)).toHaveLength(1);
+  });
+
+  test("a conflict accepted at the first start waits for the owner", async () => {
+    const { root, origin } = createRepoWithOrigin();
+    git(root, "checkout", "-q", "-b", "feat/early");
+    commitFile(root, "src/early.ts", "ours\n", "ours");
+    commitFile(root, "docs/plans/early.md", makePlan(false), "add plan");
+    const target = advanceOriginMain(origin, "src/early.ts", "theirs\n", "theirs");
+    git(root, "fetch", "-q", "origin");
+    commitMerge(root, target, "src/early.ts");
+    recordApproval({
+      root,
+      artifactPath: "docs/plans/early.md",
+      mode: "fast",
+      autoMerge: true,
+      source: "tty",
+      isTty: true,
+    });
+    expect(() => start(root, "docs/plans/early.md")).toThrow("resolved a conflict");
+    start(root, "docs/plans/early.md", { accept: true });
+    expect(load(root)).toMatchObject({
+      resolved: [head(root)],
+      ownerConflict: expect.stringContaining("outside Servo's steps"),
+    });
+  });
+
+  test("a waived blocker still waits for the owner after the conflict is cleared", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const waived = { ...BLOCKER, addedBug: false, waived: "accepted" };
+    const { pr } = setupFastLanding(root, { findings: [waived] });
+    installFakeGh(pr);
+    land(root);
+    resolveConflict(root, origin);
+    const gh = installFakeGh(passReview(root, pr));
+    expect(land(root).next).toMatchObject({ step: "held", reason: "a blocker was waived" });
+    expect(mergeCalls(gh)).toHaveLength(0);
+  });
+
+  test("without hold reviewers a resolved conflict asks the owner, who can merge it", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root, { configToml: "[reviewers]\nhold_roles = []\n" });
+    installFakeGh(pr);
+    resolveConflict(root, origin);
+    passCi(root);
+    const gh = installFakeGh({ ...pr, headRefOid: head(root) });
+    expect(land(root).next.step).toBe("held");
+    expect(landAsk(root).comment).toContain("conflict resolved by an agent");
+    expect(mergeCalls(gh)).toHaveLength(0);
+  });
+
+  test("a conflict resolved before ready is reviewed again if the last review missed a hold role", async () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root);
+    save(root, { ...load(root)!, landing: undefined });
+    installFakeGh(pr);
+    const before = head(root);
+    resolveConflict(root, origin, "src/feature.ts", update);
+    const next = passReview(root, pr, [], CORE_REVIEWERS);
+    const run = load(root)!;
+    save(root, {
+      ...run,
+      review: {
+        ...run.review!,
+        coverage: run.review!.coverage.filter((entry) => entry.role !== "testing"),
+      },
+    });
+    installFakeGh(next);
+    const { landing } = await ready(root, { wait: async () => {} });
+    expect(landing).toMatchObject({ reviewed: before, hold: "conflict resolved by an agent" });
+    expect(status(root, findPr)?.next.step).toBe("review");
+    const gh = installFakeGh(passReview(root, pr));
+    expect(land(root).next.step).toBe("done");
+    expect(mergeCalls(gh)).toHaveLength(1);
   });
 });

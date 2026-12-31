@@ -1703,7 +1703,7 @@ function extractMechanicalMetrics(
   const outcome =
     archive.mergedBeforeReady === true
       ? "merged_before_ready"
-      : run.landing?.hold !== undefined || !run.autoMerge || (run.landing?.fixed.length ?? 0) > 0
+      : run.landing?.hold !== undefined || !run.autoMerge
         ? "held_merged"
         : "auto_merged";
 
