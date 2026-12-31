@@ -4,6 +4,7 @@ import { git } from "../adapters/git.ts";
 import { findPr } from "../adapters/github.ts";
 import { listOrcaWorkers, type OrcaRunner, type OrcaWorkerSummary } from "../adapters/orca.ts";
 import { repoKey } from "./approvals.ts";
+import { queueHealth, type QueueHealth } from "./check.ts";
 import { currentClaim, type Activity } from "./claim.ts";
 import { loadBaseConfig } from "./config.ts";
 import { deliveries, usedSlots } from "./deliveries.ts";
@@ -63,6 +64,8 @@ export interface FleetOverview {
     exclusive: ExclusiveLeaseRow[];
   };
   failover: FailoverStatus;
+  /** What `servo next` did in the last 24 hours, or `null` if a run can't be read. */
+  queue: QueueHealth | null;
   warnings: string[];
 }
 
@@ -289,10 +292,12 @@ export function gatherFleet(
   const maxConcurrent = config.concurrency.maxDeliveries;
   const activeDeliveries = workspaces.filter((ws) => ws.active).length;
   let availableSlots = 0;
+  let health: QueueHealth | null = null;
   try {
     const now = options?.now ?? new Date();
     const used = usedSlots(deliveries(root, queue), queue, { now });
     availableSlots = Math.max(0, maxConcurrent - used);
+    health = queueHealth(root, now);
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error);
     warnings.push(`Free slots are unknown, because a run can't be read: ${reason}`);
@@ -310,6 +315,7 @@ export function gatherFleet(
       exclusive: leases.exclusive,
     },
     failover,
+    queue: health,
     warnings,
   };
 }

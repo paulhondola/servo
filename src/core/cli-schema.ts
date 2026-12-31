@@ -412,7 +412,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
   },
   {
     name: "next",
-    usage: "servo next [--backup] | --dry-run | --posted <id> | --retry <id>",
+    usage: "servo next [--check] [--backup] | --dry-run | --posted <id> | --retry <id>",
     summary: "Choose and reserve the next action for approved work, and print it.",
     requiresClaim: false,
     requiresGitRepo: true,
@@ -420,6 +420,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
     notes: [
       "A reservation holds for 30 minutes. Do the action in that time, or it counts as a failed try.",
       "--backup is for the second job, on [agents].failover. It takes second tries, and every try while [agents].default is in cooldown.",
+      "--check is for a scheduled job's precheck: it exits 0 if a chat should start and 1 if not, prints JSON either way, and reserves nothing. After three failed checks in a row it exits 0, and servo next returns the reason as an error action.",
       "--dry-run shows both jobs' next action and why each other card waits. It reserves nothing.",
       "--posted <id> records that an action's question is on its card. --retry <id> gives a stuck card two new tries.",
     ],

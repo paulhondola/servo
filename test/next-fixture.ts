@@ -1,3 +1,6 @@
+import { chmodSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { componentScope } from "../src/adapters/board.ts";
 import type { OrcaRunner } from "../src/adapters/orca.ts";
 import { recordComponentDecision, repoKey } from "../src/core/approvals.ts";
@@ -9,6 +12,7 @@ import {
   BOARD_CONFIG,
   createRepo,
   installBoard,
+  makeTempDir,
   minutesBefore,
   NOW,
   sharedSpec,
@@ -115,3 +119,12 @@ export function checks(root: string, from: number, to: number, exhausted = 0): v
 
 export const cooldown = (provider: string): unknown =>
   setFailover(provider, { until: minutesBefore(-120).toISOString(), now: NOW });
+
+/** An `orca` executable without workers or items. */
+export function orcaCommand(): string {
+  const path = join(makeTempDir("servo-orca-"), "orca");
+  const result = '{"ok":true,"result":{"workers":[],"scope":{"source":"all"}}}';
+  writeFileSync(path, `#!/bin/sh\necho '${result}'\n`);
+  chmodSync(path, 0o755);
+  return path;
+}

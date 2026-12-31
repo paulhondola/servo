@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 
 import { recordComponentAsked, recordComponentDecision } from "../src/core/approvals.ts";
-import { previewNext, retryAction, settlePosted } from "../src/core/next.ts";
+import { previewNext } from "../src/core/check.ts";
+import { retryAction, settlePosted } from "../src/core/next.ts";
 import { park, unpark } from "../src/core/park.ts";
 import { loadQueue, settleStart } from "../src/core/queue.ts";
 import { load, save } from "../src/core/run.ts";
@@ -194,7 +195,9 @@ test("a preview shows both jobs, failed tries and waiting cards, and reserves no
   const preview = previewNext(root, facts());
   expect(preview.next.main).toMatchObject({ action: "start", card: "card-b, #12", id: null });
   expect(preview.next.backup).toMatchObject({ action: "start", card: "card-a, #11", try: 2 });
-  expect(preview.failedTries).toEqual([{ key: "start:#11", at: minutesBefore(40).toISOString() }]);
+  expect(preview.health.failedTries).toEqual([
+    { key: "start:#11", at: minutesBefore(40).toISOString() },
+  ]);
   expect(preview.waiting).toEqual([]);
   expect(loadQueue(root)).toEqual(before);
 });

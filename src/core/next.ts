@@ -15,7 +15,6 @@ import {
   readQueue,
   type Queue,
   type QueuedAction,
-  type WaitingCard,
 } from "./queue.ts";
 import { withWritableResourcesDb } from "./resources.ts";
 import { load } from "./run.ts";
@@ -93,13 +92,6 @@ export interface Choice {
   skipped: Skipped[];
 }
 
-export interface Preview {
-  next: Record<Job, Action>;
-  skipped: Skipped[];
-  waiting: WaitingCard[];
-  failedTries: { key: string; at: string }[];
-}
-
 /** One thing that could be done. Its tries belong to `(key, mark)`. */
 interface Candidate {
   kind: "start" | "resume" | "ask" | "stuck";
@@ -135,6 +127,14 @@ function answeredAt(item: string, runner?: OrcaRunner): { at: number | null } | 
     (event) => event.actor === "owner" && question && event.answers === question.id,
   );
   return { at: answer ? (answer.at ?? 0) : null };
+}
+
+/** Whether the agent of each job is in a provider cooldown. */
+export function coolingJobs(config: ServoConfig, now: Date): Record<Job, boolean> {
+  const { active } = failoverStatus({ config, now });
+  const cools = (spec: string): boolean =>
+    active.some((cooldown) => cooldown.provider === parseAgentSpec(spec).agent);
+  return { main: cools(config.agents.default), backup: cools(config.agents.failover) };
 }
 
 /** Ask GitHub, Orca and git for everything a choice needs. Any failure to read is thrown. */
@@ -181,9 +181,6 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
   );
   const cards = readyCards(root, config, [...runCards, ...begun.map((action) => action.card!)]);
 
-  const { active } = failoverStatus({ config, now });
-  const cools = (spec: string): boolean =>
-    active.some((cooldown) => cooldown.provider === parseAgentSpec(spec).agent);
   return {
     now,
     config,
@@ -194,7 +191,7 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
     ),
     answered,
     unreadable,
-    cooling: { main: cools(config.agents.default), backup: cools(config.agents.failover) },
+    cooling: coolingJobs(config, now),
     clockFrom: clockFrom(root, now),
   };
 }
@@ -458,19 +455,6 @@ export function failedTries(root: string, queue: Queue, now: Date): { key: strin
       return run !== undefined && (run.mark === action.mark || stillWaits);
     })
     .map((action) => ({ key: action.key, at: action.reservedAt }));
-}
-
-/** Show what each job would do now, and why every other card waits. Reserves nothing. */
-export function previewNext(root: string, facts: Facts): Preview {
-  const main = chooseNext(root, facts, { job: "main", reserve: false });
-  const backup = chooseNext(root, facts, { job: "backup", reserve: false });
-  const queue = loadQueue(root);
-  return {
-    next: { main: main.action, backup: backup.action },
-    skipped: main.skipped,
-    waiting: queue.waiting,
-    failedTries: failedTries(root, queue, facts.now),
-  };
 }
 
 function findAction(db: Database, repoRoot: string, id: number): QueuedAction {

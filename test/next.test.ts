@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 
 import { repoKey } from "../src/core/approvals.ts";
 import { retryAction, type Action } from "../src/core/next.ts";
@@ -11,13 +10,12 @@ import { load, save } from "../src/core/run.ts";
 import {
   createDelivery,
   freshState,
-  makeTempDir,
   minutesBefore,
   NOW,
   resetState,
   writeHistory,
 } from "./delivery-fixture.ts";
-import { answer, card, checks, FOUR, question, setup, SPEC } from "./next-fixture.ts";
+import { answer, card, checks, FOUR, orcaCommand, question, setup, SPEC } from "./next-fixture.ts";
 
 const BIN = resolve(import.meta.dir, "../bin/servo.ts");
 
@@ -122,17 +120,12 @@ describe("slots", () => {
       [1, ["card-a, #11", "none"]],
     ] as const) {
       const { root } = setup({ slots });
-      const orca = join(makeTempDir("servo-orca-"), "orca");
-      writeFileSync(
-        orca,
-        `#!/bin/sh\necho '{"ok":true,"result":{"workers":[],"scope":{"source":"all"}}}'\n`,
-      );
-      chmodSync(orca, 0o755);
+      const env = { ...process.env, ORCA_CLI_COMMAND: orcaCommand() };
       const outputs = await Promise.all(
         [0, 1].map(async () => {
           const child = Bun.spawn(["bun", BIN, "next"], {
             cwd: root,
-            env: { ...process.env, ORCA_CLI_COMMAND: orca },
+            env,
             stdout: "pipe",
             stderr: "pipe",
           });

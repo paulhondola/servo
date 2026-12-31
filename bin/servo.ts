@@ -26,13 +26,8 @@ import { loadBaseConfig, type BoardStatusKey, type ServoConfig } from "../src/co
 import { gatherContext } from "../src/core/context.ts";
 import { clearFailover, failoverStatus, setFailover } from "../src/core/failover.ts";
 import { gatherFleet } from "../src/core/fleet.ts";
-import {
-  chooseNext,
-  gatherFacts,
-  previewNext,
-  retryAction,
-  settlePosted,
-} from "../src/core/next.ts";
+import { checkNext, nextAction, previewNext } from "../src/core/check.ts";
+import { gatherFacts, retryAction, settlePosted } from "../src/core/next.ts";
 import { park, unpark } from "../src/core/park.ts";
 import { land, landAnswer, landAsk, update } from "../src/core/land.ts";
 import { parsePlan, parseSpec } from "../src/core/plan.ts";
@@ -1345,15 +1340,20 @@ async function runGreenFlag(root: string, rest: string[]): Promise<unknown> {
 }
 
 function runNext(root: string, args: readonly string[]): unknown {
-  const backup = args.includes("--backup");
+  const job = args.includes("--backup") ? "backup" : "main";
   const [mode, id, ...more] = args.filter((arg) => arg !== "--backup");
   const usage =
-    "Usage: servo next [--backup], servo next --dry-run, or servo next --posted|--retry <id>.";
+    "Usage: servo next [--check] [--backup], servo next --dry-run, or servo next --posted|--retry <id>.";
   if (mode === undefined) {
-    return chooseNext(root, gatherFacts(root), { job: backup ? "backup" : "main", reserve: true })
-      .action;
+    return nextAction(root, { job });
   }
-  requireCondition(!backup && more.length === 0, usage);
+  if (mode === "--check" && id === undefined) {
+    const result = checkNext(root, { job });
+    // Orca's precheck starts a chat on exit 0 and skips the run on anything else.
+    process.exitCode = result.needed ? 0 : 1;
+    return result;
+  }
+  requireCondition(job === "main" && more.length === 0, usage);
   if (mode === "--dry-run" && id === undefined) {
     return previewNext(root, gatherFacts(root));
   }
