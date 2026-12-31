@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 
-import { branch, gh, git, head, requireCondition } from "../adapters/git.ts";
+import { branch, gh, git, head, isAncestor, requireCondition } from "../adapters/git.ts";
 import {
   getOrcaSearchStatus,
   listOrcaWorkers,
@@ -1867,6 +1867,60 @@ function writeTelemetryForArchive(
   });
 }
 
+/** Return the commit that put a merged pull request on its base branch, for any merge method. */
+function viewMergeCommit(root: string, prUrl: string): string | null {
+  const parsed: unknown = JSON.parse(gh(root, "pr", "view", prUrl, "--json", "mergeCommit"));
+  const commit = isRecord(parsed) ? parsed.mergeCommit : null;
+  return isRecord(commit) && typeof commit.oid === "string" && /^[0-9a-f]{40,64}$/.test(commit.oid)
+    ? commit.oid
+    : null;
+}
+
+/**
+ * Require that a report already on the default branch is this delivery's own: unchanged since
+ * `mergeBase`, added after the delivery's merge commit, and named for the delivery. The name is
+ * what tells it from another phase's report merged after the same delivery.
+ */
+function assertMergedReportOfDelivery(
+  root: string,
+  relPath: string,
+  mergeBase: string,
+  source: Extract<RetroResolution, { kind: "live" }>,
+  defaultBranch: string,
+): void {
+  const { pr } = source;
+  const label = `Retro report "${relPath}"`;
+  requireCondition(
+    git(root, "rev-parse", `${mergeBase}:${relPath}`) === git(root, "rev-parse", `HEAD:${relPath}`),
+    `${label} must be a newly added file relative to ${defaultBranch}; this branch changed one that is already there.`,
+  );
+  const mergeCommit = viewMergeCommit(root, pr.url);
+  requireCondition(
+    mergeCommit !== null,
+    `${label} is already on ${defaultBranch}, and GitHub reports no merge commit for pull request #${pr.number} to prove it was added later.`,
+  );
+  let containsDelivery: boolean;
+  try {
+    containsDelivery = isAncestor(root, mergeCommit, mergeBase);
+  } catch {
+    // Git fails instead of answering when the commit has not been fetched.
+    containsDelivery = false;
+  }
+  requireCondition(
+    containsDelivery,
+    `${label} is already on ${defaultBranch}, but the history shared with origin/${defaultBranch} does not contain the merge commit "${mergeCommit}" of pull request #${pr.number}; fetch origin and update this branch.`,
+  );
+  requireCondition(
+    git(root, "ls-tree", mergeCommit, "--", relPath).length === 0,
+    `${label} was on ${defaultBranch} before pull request #${pr.number} merged, so it is not this delivery's report.`,
+  );
+  const slug = basename(relPath, ".md").replace(DATED_RETRO_RE, "");
+  requireCondition(
+    matchesTextSelector(slug, { phase: source.phase, branch: source.run.branch }),
+    `${label} is already on ${defaultBranch} and is not named for this delivery; expected "YYYY-MM-DD-${source.phase ?? branchSlug(source.run.branch)}.md".`,
+  );
+}
+
 /** Archive a committed retro report on a separate branch and record run telemetry atomically. */
 export function archiveRetro(
   root: string,
@@ -1885,6 +1939,10 @@ export function archiveRetro(
   );
 
   assertCommittedRegularFile(root, safeReportPath);
+  requireCondition(
+    git(root, "status", "--porcelain", "--", safeReportPath).length === 0,
+    `Retro report "${safeReportPath}" has uncommitted changes; commit or discard them first.`,
+  );
 
   const reportBranch = branch(root);
   requireCondition(
@@ -1920,10 +1978,9 @@ export function archiveRetro(
   )
     .split("\0")
     .filter(Boolean);
-  requireCondition(
-    addedFiles.includes(safeReportPath),
-    `Retro report "${safeReportPath}" must be a newly added file relative to ${config.defaultBranch}.`,
-  );
+  if (!addedFiles.includes(safeReportPath)) {
+    assertMergedReportOfDelivery(root, safeReportPath, mergeBase, source, config.defaultBranch);
+  }
 
   const scores =
     options?.scoresPath !== undefined ? parseScoresFile(root, options.scoresPath) : null;
