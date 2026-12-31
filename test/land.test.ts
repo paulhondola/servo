@@ -1339,6 +1339,21 @@ describe("the owner's OK for a held PR", () => {
     expect(mergeCalls(gh)).toHaveLength(0);
   });
 
+  test("a blocker waived after the question or the OK needs a new answer", () => {
+    const { root } = createRepoWithOrigin();
+    const { doneHead, mergeBase, pr } = setupFastLanding(root, { approvalSource: "chat" });
+    const gh = installFakeGh(pr);
+    const ask = landAsk(root);
+    const run = load(root)!;
+    const ok = { head: doneHead, item: "3", questionEvent: "e1", answerEvent: "e2" };
+    save(root, { ...run, landing: { ...run.landing!, ok } });
+
+    review(root, makeReviewReport(doneHead, mergeBase, CORE_REVIEWERS, [WAIVED]), pr);
+    expect(land(root).next.step).toBe("held");
+    expect(() => landAnswer(root, "3", tap(ask))).toThrow(/no question with code/);
+    expect(mergeCalls(gh)).toHaveLength(0);
+  });
+
   test("Not now leaves the PR held", () => {
     const { root } = createRepoWithOrigin();
     const { pr } = setupFastLanding(root, { hold: "a blocker was waived" });

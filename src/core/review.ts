@@ -396,10 +396,19 @@ export function review(
     findings: [...normalizedFindings, ...carried],
   };
 
+  // The owner's OK is for the findings they were shown, so a new review ends it.
   save(root, {
     ...run,
     review: combined,
-    ...(run.landing?.hold ? { landing: { ...run.landing, reviewed: run.head } } : {}),
+    ...(run.landing
+      ? {
+          landing: {
+            ...run.landing,
+            ...(run.landing.hold ? { reviewed: run.head } : {}),
+            ok: undefined,
+          },
+        }
+      : {}),
   });
 
   return {

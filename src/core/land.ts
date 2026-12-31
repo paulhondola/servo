@@ -735,10 +735,17 @@ export function landAsk(root: string): Ask {
     `The PR has ${count} open ${count === 1 ? "blocker" : "blockers"}. Fix or waive ${count === 1 ? "it" : "them"} first.`,
   );
   const run = loadActive(root);
-  const code = askCode(["land", repoKey(root), pr.number, run.head]);
   const waived = (run.review?.findings ?? []).filter(
     (finding) => finding.severity === "blocker" && finding.waived,
   );
+  const code = askCode([
+    "land",
+    repoKey(root),
+    pr.number,
+    run.head,
+    next.reason,
+    waived.map(({ problem, waived: why }) => [problem, why]),
+  ]);
   return {
     code,
     comment: [
