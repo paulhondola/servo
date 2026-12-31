@@ -1,6 +1,6 @@
 # Servo: small bug fixes by themselves
 
-**Status:** Draft, waits for Paul's yes
+**Status:** Approved by Paul on 31 December 2026
 **Extends:** [`2026-12-30-work-while-away-design.md`](2026-12-30-work-while-away-design.md), the first item under Non-goals
 
 ---
