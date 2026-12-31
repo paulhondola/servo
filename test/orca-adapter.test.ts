@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -45,6 +45,54 @@ describe("resolveOrcaCommand", () => {
         process.env.ORCA_CLI_COMMAND = saved;
       }
     }
+  });
+});
+
+describe("the workers of every Orca run", () => {
+  test("are listed from a chat or terminal that is bound to one run", () => {
+    // Like Orca, this one lists only the caller's own run when it knows the caller.
+    const orca = join(makeTempDir("servo-orca-"), "orca");
+    writeFileSync(
+      orca,
+      `#!/bin/sh
+if [ -n "$ORCA_AGENT_SESSION_ID$ORCA_TERMINAL_HANDLE$ORCA_PANE_KEY" ]; then
+  echo '{"ok":true,"result":{"workers":[],"scope":{"source":"bound","run":"run_1"}}}'
+else
+  echo '{"ok":true,"result":{"workers":[{"dispatchId":"d1","state":"running"}],"scope":{"source":"all"}}}'
+fi
+`,
+      { mode: 0o755 },
+    );
+    const names = [
+      "ORCA_CLI_COMMAND",
+      "ORCA_AGENT_SESSION_ID",
+      "ORCA_TERMINAL_HANDLE",
+      "ORCA_PANE_KEY",
+    ];
+    const saved = names.map((name) => [name, process.env[name]] as const);
+    try {
+      for (const name of names) {
+        process.env[name] = name === "ORCA_CLI_COMMAND" ? orca : "caller";
+      }
+      const listed = listOrcaWorkers();
+      expect(listed.available).toBe(true);
+      expect(listed.workers.map((worker) => worker.dispatchId)).toEqual(["d1"]);
+    } finally {
+      for (const [name, value] of saved) {
+        if (value === undefined) {
+          delete process.env[name];
+        } else {
+          process.env[name] = value;
+        }
+      }
+    }
+  });
+
+  test("are unavailable when Orca lists only one run's", () => {
+    const stdout = '{"ok":true,"result":{"workers":[],"scope":{"source":"bound"}}}';
+    const listed = listOrcaWorkers({ runner: () => ({ ok: true, stdout, stderr: "" }) });
+    expect(listed.available).toBe(false);
+    expect(listed.warning).toMatch(/only one Orca run/);
   });
 });
 

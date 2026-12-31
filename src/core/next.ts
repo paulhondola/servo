@@ -160,11 +160,6 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
 
   const workers = listOrcaWorkers({ runner });
   requireCondition(workers.available, workers.warning ?? "Orca workers unavailable.");
-  // A partial list would make the cards of every other run look stalled.
-  requireCondition(
-    workers.scope !== "bound",
-    "Orca listed the workers of only one Orca run. Run servo next in a terminal that isn't bound to one.",
-  );
 
   const queue = loadQueue(root);
   const workspaces = listWorkspaces(root);

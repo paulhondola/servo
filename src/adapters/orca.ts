@@ -49,8 +49,6 @@ export interface OrcaWorkerSummary {
 export interface OrcaWorkersResult {
   available: boolean;
   workers: OrcaWorkerSummary[];
-  /** `bound` when Orca listed only the workers of the calling terminal's own run. */
-  scope?: string;
   warning?: string;
 }
 
@@ -121,6 +119,20 @@ export function resolveOrcaCommand(): string {
   return override && override.length > 0 ? override : "orca";
 }
 
+/** The variables that tell Orca which chat or terminal calls it. */
+const ORCA_CALLER = ["ORCA_AGENT_SESSION_ID", "ORCA_TERMINAL_HANDLE", "ORCA_PANE_KEY"];
+
+/** Orca lists only the caller's own run to a caller it knows, so the worker list is asked for without one. */
+function envFor(args: readonly string[]): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  if (args[1] === "worker-list") {
+    for (const name of ORCA_CALLER) {
+      delete env[name];
+    }
+  }
+  return env;
+}
+
 function defaultOrcaRunner(
   args: readonly string[],
   options?: { timeoutMs?: number },
@@ -129,6 +141,7 @@ function defaultOrcaRunner(
   const command = resolveOrcaCommand();
   try {
     const result = Bun.spawnSync([command, ...args], {
+      env: envFor(args),
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -277,7 +290,6 @@ export function listOrcaWorkers(options?: {
   });
   const rawWorkers: unknown[] = [];
   const seen = new Set<string>();
-  let source: string | null = null;
   let after: string[] = [];
   for (;;) {
     const envelope = parseOrcaEnvelope(
@@ -293,8 +305,10 @@ export function listOrcaWorkers(options?: {
     if (!Array.isArray(page)) {
       return unavailable("Orca workers unavailable: the answer has no worker list.");
     }
+    if (isRecord(scope) && scope.source === "bound") {
+      return unavailable("Orca workers unavailable: Orca listed the workers of only one Orca run.");
+    }
     rawWorkers.push(...page);
-    source ??= isRecord(scope) ? nonEmptyString(scope.source) : null;
     if (nextCursor === undefined || nextCursor === null) {
       break;
     }
@@ -338,7 +352,6 @@ export function listOrcaWorkers(options?: {
   return {
     available: true,
     workers,
-    ...(source !== null ? { scope: source } : {}),
   };
 }
 
