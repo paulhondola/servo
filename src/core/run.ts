@@ -18,6 +18,7 @@ import {
   head,
   isAncestor,
   isClean,
+  mergeConflicts,
   ownMerge,
   requireCondition,
 } from "../adapters/git.ts";
@@ -80,8 +81,6 @@ export type RoundKind = "plan" | "ci" | "review";
 export interface Resolving {
   target: string;
   conflicts: string[];
-  /** Those of `conflicts` that a pre-land hook reported, such as two uses of one database version. */
-  guarded?: string[];
 }
 
 export interface Landing {
@@ -145,7 +144,7 @@ export interface Run {
   landing?: Landing;
   update?: Resolving;
   resolved?: string[];
-  /** Why only the owner can clear a conflict that was resolved in this run. */
+  /** Why only the owner can clear a conflict of this run, whether or not it is resolved yet. */
   ownerConflict?: string;
   dispatches?: RecordedDispatch[];
   historyFile?: string;
@@ -213,8 +212,16 @@ function changedPaths(root: string, base: string, paths: readonly string[]): str
     .filter(Boolean);
 }
 
+/** Whether a reviewer covered its scope. A `partial` or `failed` one didn't. */
+export function hasRead(entry: Review["coverage"][number]): boolean {
+  return ["reviewed", "no applicable change"].includes(entry.status.trim().toLowerCase());
+}
+
 export const CONFLICT_HOLD = "conflict resolved by an agent";
+export const BLOCKER_HOLD = "open review blockers remain";
 const FIX_HOLD = "fixed after merging";
+/** Servo didn't see such a conflict, so it can't tell what it touched. */
+const OUTSIDE = "a conflict was resolved outside Servo's steps";
 
 /** What an agent changed while landing needs the hold reviewers. Every other reason needs the owner. */
 export function reviewersCanClear(run: Run, config: ServoConfig): boolean {
@@ -222,48 +229,46 @@ export function reviewersCanClear(run: Run, config: ServoConfig): boolean {
   return (
     !run.ownerConflict &&
     config.reviewers.holdRoles.length > 0 &&
-    (hold === CONFLICT_HOLD || Boolean(hold?.startsWith(FIX_HOLD)))
+    (hold === CONFLICT_HOLD || hold === BLOCKER_HOLD || Boolean(hold?.startsWith(FIX_HOLD)))
   );
 }
 
-/** Why the conflicts resolved in this run hold the PR, or `null` if they don't. */
+/** Why the conflicts of this run hold the PR, or `null` if they don't. */
 export function conflictHold(run: Run): string | null {
-  if (!run.resolved?.length) {
-    return null;
-  }
-  return run.ownerConflict ?? (run.landing?.checked ? null : CONFLICT_HOLD);
+  return (
+    run.ownerConflict ?? (run.resolved?.length && !run.landing?.checked ? CONFLICT_HOLD : null)
+  );
 }
 
-/** Record an accepted merge whose conflict an agent resolved, and whether only the owner can clear it. */
-export function withResolved(root: string, run: Run, merge: string, config: ServoConfig): Run {
-  const { guarded } = run.landing?.resolving ?? run.update ?? {};
-  // The files whose content differs from what Git merges by itself.
-  const files = protectedPaths(config).concat(config.paths.forbiddenDelivery);
-  const rules = git(
-    root,
-    "show",
-    "--remerge-diff",
-    "--format=",
-    "--name-only",
-    "--no-renames",
-    "-z",
-    merge,
-    "--",
-    ...files,
-  )
-    .split("\0")
-    .filter(Boolean);
-  const reason = guarded?.length
-    ? `an agent resolved a conflict that a pre-land hook reported: ${guarded.join(", ")}`
-    : rules.length > 0
-      ? `an agent resolved a conflict in a protected file: ${rules.join(", ")}`
-      : undefined;
-  const ownerConflict = run.ownerConflict ?? reason;
-  return {
-    ...run,
-    resolved: [...(run.resolved ?? []), merge],
-    ...(ownerConflict ? { ownerConflict } : {}),
-  };
+/**
+ * Why only the owner can clear a conflict of `ours` with `target`, or `undefined`. `reported` is what
+ * the pre-land hooks said, and `merge` is the commit that resolved it, once there is one.
+ */
+export function ownerOnly(
+  root: string,
+  config: ServoConfig,
+  ours: string,
+  target: string,
+  reported: readonly string[],
+  merge?: string,
+): string | undefined {
+  if (reported.length > 0) {
+    return `an agent resolved a conflict that a pre-land hook reported: ${[...new Set(reported)].join(", ")}`;
+  }
+  const guarded = ["--", ...protectedPaths(config), ...config.paths.forbiddenDelivery];
+  const list = (...args: string[]): string[] =>
+    git(root, ...args, "--name-only", "--no-renames", "-z", ...guarded)
+      .split("\0")
+      .filter(Boolean);
+  const differs = new Set(list("diff", ours, target));
+  const files = new Set([
+    ...mergeConflicts(root, ours, target).filter((file) => differs.has(file)),
+    // A resolution may also change a protected file that had no conflict.
+    ...(merge ? list("show", "--remerge-diff", "--format=", merge) : []),
+  ]);
+  return files.size > 0
+    ? `an agent resolved a conflict in a protected file: ${[...files].join(", ")}`
+    : undefined;
 }
 
 function protectedPaths(config: ServoConfig): string[] {
@@ -1514,10 +1519,7 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
 
     const { update: _update, landing: before, ...rest } = current;
     const settled = resolvedMerges(root, current.head, defaultBranch);
-    // Servo didn't see these conflicts, so it can't tell what they touched.
-    const ownerConflict =
-      current.ownerConflict ??
-      (settled.length > 0 ? "a conflict was resolved outside Servo's steps" : undefined);
+    const ownerConflict = current.ownerConflict ?? (settled.length > 0 ? OUTSIDE : undefined);
     const landing =
       before && settled.length > 0
         ? { ...before, resolving: undefined, hold: ownerConflict }
@@ -1589,9 +1591,9 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
     isAncestor(root, base, "HEAD"),
     `The branch doesn't contain the current origin/${defaultBranch}.`,
   );
-  const resolved = accept ? [] : resolvedMerges(root, base, defaultBranch);
+  const resolved = resolvedMerges(root, base, defaultBranch);
   requireCondition(
-    resolved.length === 0,
+    accept || resolved.length === 0,
     `Someone resolved a conflict with ${defaultBranch} before this run; inspect ${resolved.map((merge) => `git show --remerge-diff ${merge}`).join(", ")} first.`,
   );
   const startConfig = loadBaseConfig(root, base, approval.allowedRuleFiles);
@@ -1606,6 +1608,7 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
   // An earlier run in this worktree may still be listed as waiting.
   endWaiting(root);
   const origin = {
+    ...(resolved.length > 0 ? { resolved, ownerConflict: OUTSIDE } : {}),
     ...(card !== undefined ? { card } : {}),
     ...(reservedStart(root, card) ? { queued: true as const } : {}),
   };
@@ -1752,11 +1755,13 @@ export function fix(root: string): Run {
     return accepted;
   }
   const kind = run.ci?.head === run.head && run.ci.result === "failed" ? "ci" : "review";
-  const defaultBranch = loadBaseConfig(root, run.base, run.allowedRuleFiles).defaultBranch;
+  const { defaultBranch, reviewers } = loadBaseConfig(root, run.base, run.allowedRuleFiles);
   return save(root, {
     ...accepted,
     landing: {
       ...landing,
+      // Without hold reviewers only the owner can read it.
+      ...(reviewers.holdRoles.length === 0 ? { reviewed: accepted.head } : {}),
       checked: undefined,
       hold: landing.hold ?? `${FIX_HOLD} ${defaultBranch}`,
       fixed: [...landing.fixed, kind],

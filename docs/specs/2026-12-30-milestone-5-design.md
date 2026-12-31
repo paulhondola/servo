@@ -378,7 +378,7 @@ CREATE INDEX IF NOT EXISTS idx_failover_events_occurred ON failover_events (occu
 - **Run key:** `${repo}#${pr.number}@${run.start}` — re-archiving the exact same run upserts `runs`, replaces `reviewer_scores` and `skill_audits` for `run_key` inside one `BEGIN IMMEDIATE` transaction, and stays idempotent.
 - **Outcome classification:**
   - `merged_before_ready` when `archive.mergedBeforeReady === true`.
-  - `held_merged` when `run.landing?.hold !== undefined` or `!run.autoMerge` or `(run.landing?.fixed.length ?? 0) > 0`.
+  - `held_merged` when `run.landing?.hold !== undefined` or `!run.autoMerge`.
   - `auto_merged` otherwise.
 - **Cycle time:** Difference in whole seconds between earliest and latest valid `at` timestamps in merged `<slug>.jsonl` (or `null` if fewer than 2 valid timestamps exist).
 - **Counts:**

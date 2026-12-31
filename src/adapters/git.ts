@@ -106,6 +106,16 @@ export function ownMerge(root: string, ours: string, theirs: string): string | n
   );
 }
 
+/** The files that Git can't merge by itself, including those that one side deleted. */
+export function mergeConflicts(root: string, ours: string, theirs: string): string[] {
+  const args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs];
+  const outcome = runSubprocess("git", root, args);
+  if (outcome.status !== 0 && outcome.status !== 1) {
+    throw formatCommandError("git", args, outcome.stderr || outcome.stdout);
+  }
+  return outcome.stdout.split("\0").slice(1).filter(Boolean);
+}
+
 /** Return the current HEAD commit SHA in `root`. */
 export function head(root: string): string {
   return git(root, "rev-parse", "HEAD").trim();

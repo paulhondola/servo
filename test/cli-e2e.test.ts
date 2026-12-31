@@ -280,7 +280,7 @@ function makeReviewReport(revision: string, mergeBase: string, roles: readonly s
     coverage: roles.map((role) => ({
       role,
       head: revision,
-      status: "pass",
+      status: "reviewed",
       evidence: `Reviewed ${role} at ${revision}`,
     })),
     findings: [],

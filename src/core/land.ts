@@ -20,6 +20,7 @@ import { endWaiting, restCard } from "./queue.ts";
 import { acquireLease, releaseOwnLease } from "./resources.ts";
 import {
   blobAt,
+  BLOCKER_HOLD,
   CONFLICT_HOLD,
   conflictHold,
   approvedPlan,
@@ -39,7 +40,7 @@ import {
   type Run,
   type Status,
   specStands,
-  withResolved,
+  ownerOnly,
 } from "./run.ts";
 
 export interface LandResult extends Status {
@@ -179,10 +180,54 @@ function checkMerge(
   options: { resolving: boolean; checkPlanUnchanged: boolean },
 ): void {
   const conflicts = verifyMergeCommit(root, run, target, config, options);
+  if (conflicts.length > 0) {
+    // The agent may amend the merge, and then no hook reports this again.
+    save(root, withOwnerConflict(root, run, config, target, conflicts));
+  }
   requireCondition(
     conflicts.length === 0,
     `Pre-land hook reported unresolved conflicts: ${conflicts.join(", ")}.`,
   );
+}
+
+/** Remember from now on if only the owner can clear the conflict with `target`. */
+function withOwnerConflict(
+  root: string,
+  run: Run,
+  config: ServoConfig,
+  target: string,
+  reported: readonly string[],
+): Run {
+  const ownerConflict = run.ownerConflict ?? ownerOnly(root, config, run.head, target, reported);
+  return ownerConflict ? { ...run, ownerConflict } : run;
+}
+
+/** Record the accepted merge of `target` whose conflict an agent resolved. It may hold a newer `target` than the conflict did. */
+function withResolved(
+  root: string,
+  run: Run,
+  config: ServoConfig,
+  target: string,
+  merge: string,
+): Run {
+  const reported = run.ownerConflict
+    ? []
+    : runPreLand(root, config, {
+        root,
+        branch: run.branch,
+        head: run.head,
+        ours: run.head,
+        target,
+        base: run.base,
+        resolving: false,
+      });
+  const ownerConflict =
+    run.ownerConflict ?? ownerOnly(root, config, run.head, target, reported, merge);
+  return {
+    ...run,
+    resolved: [...(run.resolved ?? []), merge],
+    ...(ownerConflict ? { ownerConflict } : {}),
+  };
 }
 
 function abortMergeIfActive(root: string): void {
@@ -200,7 +245,7 @@ function mergeMain(
   target: string,
   config: ServoConfig,
   options: { checkPlanUnchanged: boolean },
-): { ok: true; head: string } | { ok: false; conflicts: string[]; guarded?: string[] } {
+): { ok: true; head: string } | { ok: false; conflicts: string[]; reported: string[] } {
   const preConflicts = runPreLand(root, config, {
     root,
     branch: run.branch,
@@ -212,7 +257,7 @@ function mergeMain(
   });
   const predictedTree = ownMerge(root, run.head, target);
   if (predictedTree !== null && preConflicts.length > 0) {
-    return { ok: false, conflicts: preConflicts, guarded: preConflicts };
+    return { ok: false, conflicts: preConflicts, reported: preConflicts };
   }
 
   try {
@@ -224,7 +269,7 @@ function mergeMain(
       return {
         ok: false,
         conflicts: dedupe([...gitConflicts, ...preConflicts]),
-        ...(preConflicts.length > 0 ? { guarded: preConflicts } : {}),
+        reported: preConflicts,
       };
     }
     throw error;
@@ -237,7 +282,7 @@ function mergeMain(
     });
     if (postConflicts.length > 0) {
       git(root, "reset", "--hard", run.head);
-      return { ok: false, conflicts: postConflicts, guarded: postConflicts };
+      return { ok: false, conflicts: postConflicts, reported: postConflicts };
     }
   } catch (error) {
     git(root, "reset", "--hard", run.head);
@@ -433,7 +478,9 @@ export function update(root: string): Status {
     checkMerge(root, run, merged, config, { resolving, checkPlanUnchanged: true });
     const newHead = head(root);
     const { update: _update, ...rest } = run;
-    const { resolved, ownerConflict } = resolving ? withResolved(root, run, newHead, config) : run;
+    const { resolved, ownerConflict } = resolving
+      ? withResolved(root, run, config, merged, newHead)
+      : run;
     save(root, {
       ...rest,
       base: merged,
@@ -459,8 +506,11 @@ export function update(root: string): Status {
 
   const outcome = mergeMain(root, run, target, config, { checkPlanUnchanged: true });
   if (!outcome.ok) {
-    const { conflicts, guarded } = outcome;
-    save(root, { ...run, update: { target, conflicts, guarded } });
+    const { conflicts, reported } = outcome;
+    save(root, {
+      ...withOwnerConflict(root, run, config, target, reported),
+      update: { target, conflicts },
+    });
     return requireStatus(root);
   }
 
@@ -572,10 +622,14 @@ export function land(root: string): LandResult {
 
   const acceptLandMerge = (mergedTarget: string, mergeHead: string, resolving: boolean): void => {
     const { resolved, ownerConflict } = resolving
-      ? withResolved(root, run, mergeHead, config)
+      ? withResolved(root, run, config, mergedTarget, mergeHead)
       : run;
     const nextLanding: Landing = {
-      reviewed: !resolving && landing.reviewed === run.head ? mergeHead : landing.reviewed,
+      // Without hold reviewers only the owner can read a resolved conflict.
+      reviewed:
+        (!resolving && landing.reviewed === run.head) || config.reviewers.holdRoles.length === 0
+          ? mergeHead
+          : landing.reviewed,
       laps: landing.laps + 1,
       fixed: [],
       ...(resolving
@@ -626,7 +680,7 @@ export function land(root: string): LandResult {
       ...run,
       landing: {
         ...landing,
-        hold: conflict ?? (waived ? "a blocker was waived" : "open review blockers remain"),
+        hold: conflict ?? (waived ? "a blocker was waived" : BLOCKER_HOLD),
       },
     });
     return returnStatus(requireStatus(root));
@@ -641,11 +695,8 @@ export function land(root: string): LandResult {
     const outcome = mergeMain(root, run, target, config, { checkPlanUnchanged: true });
     if (!outcome.ok) {
       save(root, {
-        ...run,
-        landing: {
-          ...landing,
-          resolving: { target, conflicts: outcome.conflicts, guarded: outcome.guarded },
-        },
+        ...withOwnerConflict(root, run, config, target, outcome.reported),
+        landing: { ...landing, resolving: { target, conflicts: outcome.conflicts } },
       });
       return returnStatus(requireStatus(root));
     }
@@ -717,11 +768,8 @@ export function land(root: string): LandResult {
   });
   if (preLandConflicts.length > 0) {
     save(root, {
-      ...run,
-      landing: {
-        ...landing,
-        resolving: { target, conflicts: preLandConflicts, guarded: preLandConflicts },
-      },
+      ...withOwnerConflict(root, run, config, target, preLandConflicts),
+      landing: { ...landing, resolving: { target, conflicts: preLandConflicts } },
     });
     return returnStatus(requireStatus(root));
   }
