@@ -604,7 +604,8 @@ export function land(root: string): LandResult {
   const resolved = (run.resolved?.length ?? 0) > 0;
   const waived = hasWaivedBlocker(run);
   const blockers = run.review ? openBlockers(run.review) : [];
-  if (!landing.hold && (resolved || waived || blockers.length > 0)) {
+  const agreed = ownerOk(run, run.head);
+  if (!landing.hold && !agreed && (resolved || waived || blockers.length > 0)) {
     save(root, {
       ...run,
       landing: {
@@ -648,7 +649,6 @@ export function land(root: string): LandResult {
   if (run.ci?.head !== run.head || run.ci.result !== "passed") {
     return returnStatus(requireStatus(root));
   }
-  const agreed = ownerOk(run, run.head);
   if (landing.hold && !agreed) {
     return returnStatus(requireStatus(root));
   }
@@ -738,12 +738,19 @@ export function landAsk(root: string): Ask {
   const waived = (run.review?.findings ?? []).filter(
     (finding) => finding.severity === "blocker" && finding.waived,
   );
+  // Every reason, because `land` stores only the first that applies.
+  const reasons = dedupe([
+    run.autoMerge ? "" : "approval did not grant auto-merge",
+    run.resolved?.length ? "conflict resolved by an agent" : "",
+    waived.length > 0 ? "a blocker was waived" : "",
+    next.reason,
+  ]);
   const code = askCode([
     "land",
     repoKey(root),
     pr.number,
     run.head,
-    next.reason,
+    reasons,
     waived.map(({ problem, waived: why }) => [problem, why]),
   ]);
   return {
@@ -751,7 +758,7 @@ export function landAsk(root: string): Ask {
     comment: [
       `${pr.url} is ready, but Servo didn't merge it by itself.`,
       "",
-      `Reason: ${next.reason}`,
+      `Reason: ${reasons.join("; ")}`,
       `Reviewed commit: ${run.head.slice(0, 8)}`,
       ...waived.map((finding) => `Waived blocker: ${finding.problem} (${finding.waived})`),
     ].join("\n"),

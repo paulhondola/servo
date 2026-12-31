@@ -133,7 +133,7 @@ An approved card needs no Green Flag of its own: create its worktree, register i
 
 ### Merge a Held PR
 
-At `held` without open blockers, run `servo land --ask` in the worktree and post its texts unchanged, in the same way as a component's question. After the answer, run `servo land --item <id>` with your claim. It covers only the commit you asked about and later clean merges of the default branch. If it refuses, report the reason and follow `servo status`. With open blockers, report them instead.
+At `held` without open blockers, run `servo land --ask` in the worktree and post its texts unchanged, in the same way as a component's question. After the answer, run `servo land --item <id>` with your claim. It covers only the commit you asked about and later clean merges of the default branch. If it refuses, report the reason and follow `servo status`. After "Not now", don't ask again for that commit. With open blockers, report them instead.
 
 ## 5. Optional Post-`done` Retro (`servo-retro`)
 

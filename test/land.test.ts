@@ -1273,6 +1273,36 @@ describe("the owner's OK for a held PR", () => {
     });
   }
 
+  test("the question names every reason, and one tap merges", () => {
+    const { root } = createRepoWithOrigin();
+    const { doneHead, pr } = setupFastLanding(root, {
+      approvalSource: "chat",
+      findings: [WAIVED],
+    });
+    save(root, { ...load(root)!, resolved: [doneHead] });
+    const gh = installFakeGh(pr);
+    const ask = landAsk(root);
+    for (const reason of [
+      "approval did not grant auto-merge",
+      "conflict resolved by an agent",
+      "a blocker was waived",
+    ]) {
+      expect(ask.comment).toContain(reason);
+    }
+    expect(landAnswer(root, "3", tap(ask)).next.step).toBe("done");
+    expect(mergeCalls(gh)).toHaveLength(1);
+  });
+
+  test("running land between the question and the answer keeps the answer valid", () => {
+    const { root } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root, { approvalSource: "chat", findings: [WAIVED] });
+    const gh = installFakeGh(pr);
+    const ask = landAsk(root);
+    expect(land(root).next.step).toBe("held");
+    expect(landAnswer(root, "3", tap(ask)).next.step).toBe("done");
+    expect(mergeCalls(gh)).toHaveLength(1);
+  });
+
   test("an OK survives a clean merge of main", () => {
     const { root, origin } = createRepoWithOrigin();
     const { pr } = setupFastLanding(root, { approvalSource: "chat" });

@@ -400,6 +400,7 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
     expect(content).toContain("watch-pr");
     expect(content).toContain("untrusted");
     expect(content).toContain("The only forms of `servo greenflag` you run");
+    expect(content).toContain('After "Not now", don\'t ask again for that commit');
     expect(content).toContain("gh pr merge");
     expect(content).toContain("git merge");
     expect(content).toContain("--admin");
