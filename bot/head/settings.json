@@ -1,0 +1,42 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(gh pr merge)",
+      "Bash(gh pr merge *)",
+      "Bash(gh pr review)",
+      "Bash(gh pr review *)",
+      "Bash(git push)",
+      "Bash(git push *)",
+      "Bash(servo greenflag)",
+      "Bash(servo greenflag *)",
+      "Bash(servo start)",
+      "Bash(servo start *)",
+      "Bash(servo land)",
+      "Bash(servo land *)",
+      "Bash(servo claim)",
+      "Bash(servo claim *)",
+      "Bash(servo prepare)",
+      "Bash(servo prepare *)",
+      "Bash(servo park)",
+      "Bash(servo park *)",
+      "Bash(servo unpark)",
+      "Bash(servo unpark *)",
+      "Bash(servo next --backup)",
+      "Bash(servo next --backup *)",
+      "Bash(servo next --check)",
+      "Bash(servo next --check *)",
+      "Bash(servo next --posted)",
+      "Bash(servo next --posted *)",
+      "Bash(servo next --retry)",
+      "Bash(servo next --retry *)",
+      "Bash(orca orchestration send)",
+      "Bash(orca orchestration send *)",
+      "Bash(orca orchestration worker-start)",
+      "Bash(orca orchestration worker-start *)",
+      "Bash(servo next)",
+      "Bash(gh * pr merge *)",
+      "Bash(gh * pr review *)",
+      "Bash(git * push *)"
+    ]
+  }
+}
