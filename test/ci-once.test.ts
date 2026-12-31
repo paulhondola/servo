@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { git, head } from "../src/adapters/git.ts";
 import { ci, type PullRequest } from "../src/adapters/github.ts";
 import { recordApproval } from "../src/core/approvals.ts";
-import { load, start, task } from "../src/core/run.ts";
+import { load, save, start, task } from "../src/core/run.ts";
 
 interface FakeGhResponse {
   status?: number;
@@ -228,6 +228,53 @@ describe("ci({ once: true })", () => {
       prRef: "acme/demo#12",
       runUrl,
     });
+  });
+
+  test("ci({ once: true }) says when quick jobs could still start an early review", async () => {
+    const root = createRepoWithOrigin();
+    const { doneHead } = startFastRun(root, '[ci]\nslow_jobs = ["e2e"]\n');
+    const job = (name: string, done: boolean) => ({
+      name,
+      status: done ? "completed" : "in_progress",
+      conclusion: done ? "success" : null,
+    });
+    const check = async (jobs: unknown[]) => {
+      installFakeGh({
+        "pr list": [{ stdout: JSON.stringify([makePr({ headRefOid: doneHead })]) }],
+        "pr view": [{ stdout: JSON.stringify(makePr({ headRefOid: doneHead })) }],
+        "run list": [
+          {
+            stdout: JSON.stringify([
+              {
+                databaseId: 502,
+                headSha: doneHead,
+                status: "in_progress",
+                conclusion: null,
+                attempt: 1,
+              },
+            ]),
+          },
+        ],
+        "run view": [{ stdout: JSON.stringify({ jobs }) }],
+      });
+      return ci(root, { once: true });
+    };
+
+    expect(await check([job("unit", false), job("e2e", false)])).toMatchObject({
+      result: "pending",
+      earlyReview: true,
+    });
+    expect(await check([])).toMatchObject({ result: "pending", earlyReview: true });
+    expect((await check([job("unit", true), job("e2e", false)])).result).toBe("review");
+
+    // Once this commit is reviewed, only the whole CI result is left to wait for.
+    save(root, {
+      ...load(root)!,
+      review: { head: doneHead, mergeBase: doneHead, coverage: [], findings: [] },
+    });
+    const reviewed = await check([job("unit", false), job("e2e", false)]);
+    expect(reviewed.result).toBe("pending");
+    expect(reviewed.earlyReview).toBeUndefined();
   });
 
   test("ci({ once: true }) records passed or failed when primary workflow completed", async () => {

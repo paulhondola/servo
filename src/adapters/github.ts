@@ -74,6 +74,8 @@ export interface CiOutcome {
   runUrl?: string;
   fastRunUrl?: string;
   fastStatus?: string;
+  /** Quick jobs are still running, so an early review can start before the whole workflow finishes. */
+  earlyReview?: true;
 }
 
 export type IssueKind = "later" | "bug" | "enhancement";
@@ -607,6 +609,7 @@ export async function ci(
       };
     }
 
+    let earlyReview = false;
     if (primary) {
       const jobs = primary.jobs ?? workflowJobs(root, primary.databaseId);
       const latest = loadActive(root);
@@ -623,6 +626,12 @@ export async function ci(
       if (early) {
         return { ...early, ...meta };
       }
+      earlyReview =
+        fastWorkflow.length === 0 &&
+        config.ci.earlyReviewOnShortJobs &&
+        config.ci.slowJobs.length > 0 &&
+        latest.review?.head !== revision &&
+        !latest.landing;
     }
 
     return {
@@ -630,6 +639,7 @@ export async function ci(
       runId: primary?.databaseId ?? 0,
       attempt: primary?.attempt ?? 0,
       ...meta,
+      ...(earlyReview ? { earlyReview } : {}),
     };
   }
 

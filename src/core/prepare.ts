@@ -592,6 +592,19 @@ function batchDispatches(
 }
 
 /**
+ * Return the last plan head a round was opened on, so a recheck covers only what changed since.
+ * `null` asks for a full check: nothing was checked before this head, or the approved spec changed.
+ */
+function planCheckedSince(root: string, run: Run, dispatchHead: string): string | null {
+  const checked = run.rounds.plan.heads.findLast((entry) => entry !== dispatchHead);
+  if (checked === undefined || !run.spec || !isAncestor(root, checked, dispatchHead)) {
+    return null;
+  }
+  const spec = git(root, "ls-tree", "--object-only", checked, "--", run.spec).trim();
+  return spec === run.specBlob ? checked : null;
+}
+
+/**
  * Compile a deterministic dispatch manifest and atomic 4-part `--spec-file` payloads
  * for the active delivery run's current (or explicitly requested) step.
  */
@@ -766,6 +779,9 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     const briefText = readCanonicalPrompt(promptsRoot, "plan-checker.md");
     const count = config.agents.planCheckers.length > 0 ? config.agents.planCheckers.length : 2;
 
+    const since = planCheckedSince(root, run, dispatchHead);
+    const scope = since === null ? "plan" : "since";
+
     for (let i = 0; i < count; i += 1) {
       const contextLines = formatCommonContext(
         root,
@@ -774,8 +790,8 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
         step,
         dispatchHead,
         mergeBase,
-        null,
-        "plan",
+        since,
+        scope,
       );
       contextLines.push(`- **draftPlan:** \`${draftedPlanPath}\``);
       contextLines.push(...formatHeadersSummary(parsedDraft.headers));
@@ -797,8 +813,8 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
         role: "plan-checker",
         readOnly: true,
         agent,
-        scope: "plan",
-        since: null,
+        scope,
+        since,
         isReviewer: false,
         isUi: false,
         skillsRole: "plan-checker",

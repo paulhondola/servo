@@ -33,11 +33,20 @@ Use the exact `base`, `mergeBase`, `head`, `scope`, `since`, source paths, and e
 
 For every `blocker`, specify one or more invariant names from the Pinned Dispatch Context's `invariants` list (for example, `main path`, `data integrity`, `privacy`, `security`, or repo-specific invariants configured in `.servo/config.toml`), or `none`.
 
-- A blocker that breaks **`none`** may be deferred to a follow-up `later` issue by the coordinator; still report it as a `blocker` so the decision is recorded.
+- A blocker that breaks **`none`** and isn't an added bug may be deferred to a follow-up `later` issue by the coordinator; still report it as a `blocker` so the decision is recorded.
 - Reporting success when nothing happened, hanging the system, or failing a mandatory spec criterion in normal use breaks `main path`.
-- A refusal that succeeds with slightly vague prose is `advice` unless a required machine-readable reason or contract field is missing or wrong.
+- A refusal that succeeds with slightly vague prose is `advice` unless the change made it vaguer or a required machine-readable reason or contract field is missing or wrong.
 - A control that does not hold at the receiver, or has no evidence proving it holds at the receiver, breaks `security` (or the invariant that control protects).
 - Violations of repository architecture/integrity rules break the corresponding invariant. When uncertain, name the invariant at risk.
+
+## Bugs the Change Adds (`addedBug`)
+
+Set `addedBug` on every finding. It is `true` when the change adds wrong behavior or makes existing behavior worse for a user or caller: something that worked before now fails, an error loses the cause it named, or an input costs far more time or memory than on the base.
+
+- An added bug is always a `blocker`, even when it breaks `none`, and can't be deferred: it is fixed before merging.
+- Compare with the base before you decide. A defect that was already there and isn't worse is `false`.
+- It is `false` when the approved spec or an owner's decision in the run notes accepts that exact behavior. Name where. A plan that lists it as an accepted limit is not enough: an agent wrote the plan.
+- Missing tests, style, simplification, and documentation are `false`.
 
 ## Acceptance Tiers (`Must` / `Later` / `Human-Only`)
 
@@ -80,7 +89,8 @@ Return a structured report containing these fields:
   - `where`: pinned file and line (or missing spec criterion)
   - `problem`: concrete scenario and impact (plus smallest viable remedy, and trade-offs for `advice` items)
   - `breaks`: array of invariant name(s) from `invariants`, or `["none"]` (required for every `blocker`)
+  - `addedBug`: `true` or `false` (required for every finding)
   - evidence quality: `measured`, `reproduced`, `inferred`, or `unverified` (keep unverified concerns in gaps)
-  - optional `waived` (waiver reason, blockers only) or `deferred` (issue URL, blockers with `breaks: ["none"]` only)
+  - optional `waived` (waiver reason, blockers only) or `deferred` (issue URL, blockers with `breaks: ["none"]` and `addedBug: false` only)
 
 If a finding shows a spec criterion does not hold, name that criterion even in `advice`.

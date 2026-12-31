@@ -99,6 +99,7 @@ Never poll CI in a loop. On `next.step === "ci"`, run `servo ci --once` (exit `0
   orca automations create --bot <me> --name "Fast CI <slug>" --once --by <+30m> --runs-in chat --item <id> --on "github.workflow_finished run=<fastRunUrl>" --prompt "Resume servo delivery in <worktree-path> for item <id>: run servo ci --once and servo status, then follow servo-deliver."
   ```
   Link if needed, set `waiting --note "Fast CI run <fastRunUrl>"`, and end your turn.
+- **`pending` with `earlyReview: true` (quick jobs still running, no `fastRunUrl`):** No event reports single jobs, so arm the `watch-pr` below with `--for 3m`, set `waiting --note "Quick CI jobs on <prRef>; 3m check"`, and end your turn. Re-arm it on each wake until the result changes or the field is gone.
 - **`pending` (normal CI wait or `held` PR):** Arm a zero-token watcher routed back to this chat:
   ```text
   orca automations watch-pr <prRef> --bot <me> --for 2h --runs-in chat --prompt "Resume servo delivery in <worktree-path> for item <id>: run servo ci --once and servo status, then follow servo-deliver."

@@ -155,6 +155,35 @@ describe("parsePlan", () => {
     expect(parsed.body).toContain("- [x] inside 4-backtick fence after 3-backtick line");
   });
 
+  test("a header that says none, with or without an explanation, lists nothing", () => {
+    for (const none of ["none", "None.", "none (`safe-files` and `citations` are on `main`)"]) {
+      const text = [
+        "# Plan",
+        "",
+        `**Rule files changed:** ${none}`,
+        `**Lands after:** ${none}`,
+        `**Shared code:** ${none}`,
+        "",
+        "### Task 1: Only",
+        "",
+        "- [ ] Step",
+      ].join("\n");
+      const { headers } = parsePlan(text);
+      expect(headers.ruleFiles, none).toEqual([]);
+      expect(headers.landsAfter, none).toEqual([]);
+      expect(headers.sharedCode, none).toEqual([]);
+      expect(parseSpec(text).headers.landsAfter, none).toEqual([]);
+    }
+  });
+
+  test("a dependency named beside the word none still blocks landing", () => {
+    for (const value of ["none, except `safe-files`", "`none-such`, `safe-files`"]) {
+      expect(parsePlan(`**Lands after:** ${value}\n`).headers.landsAfter, value).toContain(
+        "safe-files",
+      );
+    }
+  });
+
   test("handles CRLF line endings, multi-line bulleted headers, and missing optional card", () => {
     const original = [
       "# Plan",

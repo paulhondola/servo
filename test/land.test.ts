@@ -804,6 +804,7 @@ console.log(JSON.stringify({ ok: true }));`,
       findings: [
         {
           severity: "blocker",
+          addedBug: false,
           role: "correctness",
           where: "src/feature.ts:1",
           problem: "Edge case left unhandled",
