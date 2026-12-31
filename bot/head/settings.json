@@ -85,7 +85,9 @@
       "Bash(orca orchestration send)",
       "Bash(orca orchestration send *)",
       "Bash(orca orchestration worker-start)",
-      "Bash(orca orchestration worker-start *)"
+      "Bash(orca orchestration worker-start *)",
+      "Bash(orca automations run)",
+      "Bash(orca automations run *)"
     ]
   }
 }

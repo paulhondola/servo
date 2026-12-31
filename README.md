@@ -237,7 +237,7 @@ ln -sf <servo>/bot/head/settings.json ~/.orca/bots/head/.claude/settings.json
 orca automations create --bot head --name "Morning report" --trigger daily --time 08:00 --runs-in chat --missed-run-grace-minutes 720 --prompt "Morning report for <repo>: follow 'Report' in your playbook." --disabled
 ```
 
-Tell the Head the path of your repository, so that it also knows it when you ask for a report. To check the limits, ask it to run `gh pr merge 999999`: its settings must refuse, before GitHub is asked.
+Tell the Head the path of your repository, so that it also knows it when you ask for a report. Ask it for a report once, then turn the report on in Orca. To check the limits, ask it to run `gh pr merge 999999`: its settings must refuse, before GitHub is asked.
 
 ### Configuration (`.servo/config.toml`)
 

@@ -28,6 +28,7 @@ const REFUSED = [
   "servo next --retry",
   "orca orchestration send",
   "orca orchestration worker-start",
+  "orca automations run",
 ];
 
 describe("the Head's settings", () => {
@@ -59,6 +60,29 @@ describe("the Head's settings", () => {
 });
 
 describe("the Head's playbook", () => {
+  test("reports what a source would otherwise hide", () => {
+    const soul = read("bot/head/SOUL.md");
+    for (const text of [
+      // GitHub reads a time without a zone as UTC.
+      "date -u +%Y-%m-%dT%H:%M:%SZ",
+      "Keep the old time if the merged PRs couldn't be read",
+      // servo fleet exits 0 with these, and still answers while servo next refuses.
+      "`queue.lastChecks`",
+      "`failed` or `unfinished`",
+      "`warnings`",
+      "`error`",
+      "`queue` is `null`",
+      "`failover.active`",
+      // servo next names one component, and none once its question is posted.
+      "waits for the owner's approval of component",
+      "`answeredAt`",
+      "`rests`",
+      '`"ok": true`',
+    ]) {
+      expect(soul).toContain(text);
+    }
+  });
+
   test("names its sources, its limits and every part of the report", () => {
     const soul = read("bot/head/SOUL.md");
     for (const text of [
@@ -89,6 +113,7 @@ describe("the Head's playbook", () => {
     expect(readme).toContain("bot/head/SOUL.md");
     expect(readme).toContain("bot/head/settings.json");
     expect(readme).toContain("--trigger daily --time 08:00");
+    expect(readme).toContain("turn the report on in Orca");
   });
 });
 

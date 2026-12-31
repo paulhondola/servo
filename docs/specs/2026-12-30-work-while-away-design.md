@@ -288,7 +288,7 @@ It reads GitHub (`gh`), `servo fleet` and `servo next --dry-run`. It reports wha
 
 **On request only:** change a card's priority or status, file an issue, open a planning chat in a new worktree.
 
-**Kept from operating:** its folder's `.claude/settings.json`, linked to `bot/head/settings.json`, denies `gh pr merge`, `gh pr review`, `gh api`, `git push` and every `servo` command that changes something, except `servo board sync` and `servo issue create`. Of `servo next` it allows only `--dry-run`. This stops accidents. It is tested at the receiver (§10) before the bot is used.
+**Kept from operating:** its folder's `.claude/settings.json`, linked to `bot/head/settings.json`, denies `gh pr merge`, `gh pr review`, `gh api`, `git push` and every `servo` command that changes something, except `servo board sync` and `servo issue create`. Of `servo next` it allows only `--dry-run`. It also denies the `orca` commands that message a bot, start a worker or run a scheduled job. This stops accidents. It is tested at the receiver (§10) before the bot is used.
 
 ---
 
