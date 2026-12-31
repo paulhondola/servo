@@ -268,7 +268,7 @@ Orca treats every non-zero precheck exit, crash and timeout as "skip", and a Ser
 
 A Claude bot whose playbook is `bot/head/SOUL.md`, linked into its folder. It can be set up at any time, because it needs none of the other parts. Until `servo next` exists it leaves that section out.
 
-**Report**, on request and every morning at 08:00, skipped only when nothing changed **and** nothing went wrong. A gap in Servo's checks, a failed try or a waiting question always sends it:
+**Report**, on request and every morning at 08:00. It is one line, `Nothing new since <time>.`, only when nothing changed **and** nothing went wrong, because silence would look like a report that never ran. A gap in Servo's checks, a failed try or a waiting question always sends the full one:
 
 ```text
 Groundly, 30 Dec
@@ -288,7 +288,7 @@ It reads GitHub (`gh`), `servo fleet` and `servo next --dry-run`. It reports wha
 
 **On request only:** change a card's priority or status, file an issue, open a planning chat in a new worktree.
 
-**Kept from operating:** its folder's `.claude/settings.json` denies `gh pr merge`, `gh pr review`, `git push`, `servo greenflag`, `servo start` and `servo land`. This stops accidents. It is tested at the receiver (§10) before the bot is used.
+**Kept from operating:** its folder's `.claude/settings.json`, linked to `bot/head/settings.json`, denies `gh pr merge`, `gh pr review`, `gh api`, `git push` and every `servo` command that changes something, except `servo board sync` and `servo issue create`. Of `servo next` it allows only `--dry-run`. This stops accidents. It is tested at the receiver (§10) before the bot is used.
 
 ---
 

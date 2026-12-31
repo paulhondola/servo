@@ -11,7 +11,7 @@ Source of truth: `docs/spec.md` (and milestone specs in `docs/specs/`). Violatin
 ## Architecture & Layer Boundaries
 
 - **Three strict layers:**
-  1. Standalone `servo` CLI (`bin/servo.ts`, `src/core/`, `src/adapters/`) + portable assets (`prompts/`, `skills/`, `bot/SOUL.md`).
+  1. Standalone `servo` CLI (`bin/servo.ts`, `src/core/`, `src/adapters/`) + portable assets (`prompts/`, `skills/`, `bot/SOUL.md`, and `bot/head/` for the Head, a bot that reports and never delivers).
   2. Per-repo contract (`.servo/config.toml` + optional hooks/briefs). Any repo without `.servo/config.toml` must work out of the box with lean universal defaults.
   3. Orca local Mac runtime (`orca worktree`, `orca orchestration`, `orca automations`, `orca bot`, `orca browser`, `orca computer`, `orca emulator`, `orca ports`, `orca search`).
 - **Strict Orca CLI boundary in TypeScript:** `servo` TypeScript code owns deterministic state, invariant gates, SQLite ledgers, and `--spec-file` rendering (`prepare`). Never invoke mutating Orca lifecycle commands (`worktree`, `worker-start`, `automations`, `bot`, `browser`, `computer`, `emulator`) in `src/` — skills and `bot/SOUL.md` invoke those directly. Only strictly **read-only**, fail-safe runtime queries that Orca already owns (`orca ports --all --json`, `orca orchestration worker-list --json`, `orca bot item show <id> --json`, and M5 transcript reads) are permitted inside `src/adapters/orca.ts` (honoring `ORCA_CLI_COMMAND ?? "orca"`, with injectable test runners and graceful offline degradation).

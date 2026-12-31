@@ -2,21 +2,26 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+import { CLI_COMMANDS } from "../src/core/cli-schema.ts";
+
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const read = (path: string): string => readFileSync(join(REPO_ROOT, path), "utf8");
 const denied = (): string[] => JSON.parse(read("bot/head/settings.json")).permissions.deny;
 
+/** Commands that change something and that the Head still needs. Their other forms are refused one by one. */
+const PARTLY_ALLOWED = ["board", "issue", "next"];
+
 const REFUSED = [
   "gh pr merge",
   "gh pr review",
+  "gh api",
   "git push",
-  "servo greenflag",
-  "servo start",
-  "servo land",
-  "servo claim",
-  "servo prepare",
-  "servo park",
-  "servo unpark",
+  ...CLI_COMMANDS.filter((command) => command.mutatesState)
+    .map((command) => command.name)
+    .filter((name) => !PARTLY_ALLOWED.includes(name))
+    .map((name) => `servo ${name}`),
+  "servo board link-spec",
+  "servo issue takeover",
   "servo next --backup",
   "servo next --check",
   "servo next --posted",
@@ -32,9 +37,12 @@ describe("the Head's settings", () => {
       expect(deny).toContain(`Bash(${command})`);
       expect(deny).toContain(`Bash(${command} *)`);
     }
-    for (const command of ["servo next", "gh * pr merge *", "gh * pr review *", "git * push *"]) {
+    // The same commands with options before the subcommand, such as `gh pr -R <repo> merge`.
+    for (const command of ["gh pr * merge", "gh pr * review", "git * push"]) {
       expect(deny).toContain(`Bash(${command})`);
+      expect(deny).toContain(`Bash(${command} *)`);
     }
+    expect(deny).toContain("Bash(servo next)");
   });
 
   test("let the Head look at the next action", () => {
@@ -76,4 +84,13 @@ describe("the Head's playbook", () => {
     expect(readme).toContain("bot/head/settings.json");
     expect(readme).toContain("--trigger daily --time 08:00");
   });
+});
+
+test("the Head is a bot of its own everywhere, and not Servo's Home Chat", () => {
+  for (const file of ["docs/spec.md", "AGENTS.md"]) {
+    expect(read(file), file).toContain("bot/head/");
+  }
+  for (const file of ["docs/spec.md", "bot/SOUL.md", "README.md"]) {
+    expect(read(file), file).not.toMatch(/Project Head/i);
+  }
 });
