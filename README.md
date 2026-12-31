@@ -216,6 +216,15 @@ ln -sf <botSoulPath> ~/.orca/bots/servo/SOUL.md
 
 After running a local interactive TTY `servo greenflag <spec>` (or `servo greenflag <plan> --fast`), hand the worktree off to the `servo` Bot. It binds a Bot Item (`servo item bind <id>`), dispatches live watchable workers with `--item <id>`, waits at zero tokens with `servo ci --once` + `watch-pr` / `github.workflow_finished`, and batches `Human-Only` checks and escalations into `Needs you` quick-reply cards.
 
+To let the Bot start and resume approved cards by itself, create two scheduled jobs. `<default>` and `<failover>` are the agents of `[agents]` in the repository's config, and `<repo>` is its path:
+
+```sh
+orca automations create --bot servo --name "Servo: next" --trigger "*/10 * * * *" --runs-in new --agent <default> --missed-run-grace-minutes 10 --precheck "cd <repo> && servo next --check" --precheck-timeout 120 --prompt "Scheduled run for <repo>: run servo next there and follow 'Scheduled Runs' in your playbook." --disabled
+orca automations create --bot servo --name "Servo: next (backup)" --trigger "5-59/10 * * * *" --runs-in new --agent <failover> --missed-run-grace-minutes 10 --precheck "cd <repo> && servo next --check --backup" --precheck-timeout 120 --prompt "Scheduled run for <repo>: run servo next --backup there and follow 'Scheduled Runs' in your playbook." --disabled
+```
+
+They need `[github.board]` and a component whose shared spec is on the default branch. Look at `servo next --dry-run`, then turn both on in Orca. To stop new work, turn both off: running cards finish.
+
 ### Configuration (`.servo/config.toml`)
 
 Any repository works with **zero configuration** using lean universal defaults (`core` 4 reviewers: `correctness`, `requirements`, `security`, `testing`; universal invariants: `main path`, `data integrity`, `privacy`, `security`).

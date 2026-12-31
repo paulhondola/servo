@@ -97,7 +97,7 @@ Write the spec under `paths.specsDir` (default `docs/specs/YYYY-MM-DD-<slug>-des
 - Acceptance criteria split into three tiers:
   - **Must:** mandatory criteria that break configured invariants (`main path`, `data integrity`, `privacy`, `security`, or repo-specific invariants) if missing.
   - **Later:** deferred items with a brief note describing current behavior until built.
-  - **Human-Only:** strictly limited to checks requiring **Judgment**, **Access**, or **Consequences** — list the exact category beside each item.
+  - **Human-Only:** strictly limited to checks requiring **Judgment**, **Access**, or **Consequences** — list the exact category beside each item, and when it is due. **Consequences** checks are always due before the merge. The others are due after it, unless the work must not merge without them: a check before the merge holds the PR until the human answers.
 
 If the spec changes an architecture decision, update the parent spec and matching rules in the same commit (listing modified rule files on `**Rule files changed:**`).
 
@@ -129,7 +129,7 @@ When planning a Component issue with multiple child cards (`subIssues > 1`), com
    servo workspace register <kind>/<card-key> --spec <spec-path> --card "<card-key>, #<number>"
    ```
    `--spec` is required, because other cards' worktrees hold the same spec. `servo start` refuses a shared spec without one of its cards.
-4. The human approves all cards at once with `servo greenflag --component <component>` in a terminal, or on the phone through the `servo` Bot. A card of an approved component goes straight to `servo start`. Without that approval, hand it off for its own Green Flag (section 6).
+4. The human approves all cards at once with `servo greenflag --component <component>` in a terminal, or on the phone through the `servo` Bot. A card of an approved component goes straight to `servo start`, and the Bot's scheduled runs start those in Ready by themselves. Without that approval, hand it off for its own Green Flag (section 6).
 
 ## 6. Hand Off for Local TTY Green Flag
 

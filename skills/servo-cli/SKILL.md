@@ -28,24 +28,26 @@ Commands that work **outside** a git repository: `setup`, `agent-context`, `help
 
 ## 2. Quick Command Map
 
-| Command           | Purpose                                                                                              |
-| ----------------- | ---------------------------------------------------------------------------------------------------- |
-| `servo fleet`     | Read-only portfolio snapshot across worktrees, slots, leases, workers, and failover (`--no-github`)  |
-| `servo status`    | Current delivery run state, PR summary, `itemId`, and deterministic `next.step`                      |
-| `servo context`   | Hydrate repo rules, matching GitHub issues (`untrusted: true`), and retro watch items                |
-| `servo lease`     | `acquire` / `release` / `list` / `recover` port blocks, exclusive surfaces, and per-repo `land`      |
-| `servo failover`  | `set` / `clear` / `status` shared provider quota cooldowns (`resources.sqlite`)                      |
-| `servo board`     | `check` / `sync` / `link-spec` opt-in GitHub Projects v2 board state                                 |
-| `servo issue`     | `create <later\|bug\|enhancement>` (secret-screened, deduped) and `takeover` checklist updates       |
-| `servo prepare`   | Render deterministic `--spec-file` manifests (`prepare [step\|retro]`), route failover, inject ports |
-| `servo dispatch`  | `record` launched Orca worker `dispatchId` onto `run.json` and run history (`SERVO_CLAIM`)           |
-| `servo skills`    | `check` / `resolve` required and role-specific skills for the repository                             |
-| `servo claim`     | `acquire` / `recover` / `release` per-worktree single-writer `SERVO_CLAIM` tokens                    |
-| `servo greenflag` | Record the owner's approval of a spec, a plan or a whole component in `approvals.sqlite`             |
-| `servo land`      | Verify `**Lands after:**`, acquire per-repo `land` lock, and merge or hold                           |
-| `servo retro`     | `resolve` / `audit` / `archive` / `check-cleanup` post-merge retro, Layer 3 audit, and teardown      |
-| `servo stats`     | Cross-repo telemetry summary (`telemetry.sqlite`: cycle time, reviewer precision, skill compliance)  |
-| `servo watch`     | `list` / `add` / `bump` / `remove` global watch ledger (`lessons/watch.jsonl`)                       |
+| Command           | Purpose                                                                                               |
+| ----------------- | ----------------------------------------------------------------------------------------------------- |
+| `servo fleet`     | Read-only portfolio snapshot across worktrees, slots, leases, workers, and failover (`--no-github`)   |
+| `servo status`    | Current delivery run state, PR summary, `itemId`, and deterministic `next.step`                       |
+| `servo context`   | Hydrate repo rules, matching GitHub issues (`untrusted: true`), and retro watch items                 |
+| `servo lease`     | `acquire` / `release` / `list` / `recover` port blocks, exclusive surfaces, and per-repo `land`       |
+| `servo failover`  | `set` / `clear` / `status` shared provider quota cooldowns (`resources.sqlite`)                       |
+| `servo board`     | `check` / `sync` / `link-spec` opt-in GitHub Projects v2 board state                                  |
+| `servo issue`     | `create <later\|bug\|enhancement>` (secret-screened, deduped) and `takeover` checklist updates        |
+| `servo next`      | Choose and reserve the next action for approved work (`--dry-run` only shows it, `--check` for a job) |
+| `servo park`      | Set a card aside until its owner answers, so it uses no slot. `servo unpark` continues it             |
+| `servo prepare`   | Render deterministic `--spec-file` manifests (`prepare [step\|retro]`), route failover, inject ports  |
+| `servo dispatch`  | `record` launched Orca worker `dispatchId` onto `run.json` and run history (`SERVO_CLAIM`)            |
+| `servo skills`    | `check` / `resolve` required and role-specific skills for the repository                              |
+| `servo claim`     | `acquire` / `recover` / `release` per-worktree single-writer `SERVO_CLAIM` tokens                     |
+| `servo greenflag` | Record the owner's approval of a spec, a plan or a whole component in `approvals.sqlite`              |
+| `servo land`      | Verify `**Lands after:**`, acquire per-repo `land` lock, and merge or hold                            |
+| `servo retro`     | `resolve` / `audit` / `archive` / `check-cleanup` post-merge retro, Layer 3 audit, and teardown       |
+| `servo stats`     | Cross-repo telemetry summary (`telemetry.sqlite`: cycle time, reviewer precision, skill compliance)   |
+| `servo watch`     | `list` / `add` / `bump` / `remove` global watch ledger (`lessons/watch.jsonl`)                        |
 
 ## 3. Workflow Skill Routing
 
