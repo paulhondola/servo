@@ -78,6 +78,10 @@ describe("prompts/ canonical provider-neutral library", () => {
     expect(content).toContain("Skill-Applied:");
     expect(content).toContain("Differs from the spec:");
     expect(content).toContain("Known gap:");
+    expect(content).toContain("your change causes or makes worse");
+    expect(content).toMatch(/can't tell[^\n]*use `Known gap:` and say so/);
+    expect(content).toMatch(/already there[^\n]*is not a known gap[^\n]*handoff note/);
+    expect(content).toMatch(/^Report:[^\n]*existing problem/m);
     expect(content).toContain("Breaks:");
     expect(content).toContain("orca browser");
     expect(content).toContain("orca computer");
