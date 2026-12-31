@@ -265,7 +265,8 @@ describe("ci({ once: true })", () => {
       earlyReview: true,
     });
     expect(await check([])).toMatchObject({ result: "pending", earlyReview: true });
-    expect((await check([job("unit", true), job("e2e", false)])).result).toBe("review");
+    const skipped = { name: "docs", status: "completed", conclusion: "skipped" };
+    expect((await check([job("unit", true), skipped, job("e2e", false)])).result).toBe("review");
 
     // Once this commit is reviewed, only the whole CI result is left to wait for.
     save(root, {

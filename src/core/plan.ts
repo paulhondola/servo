@@ -60,8 +60,8 @@ const FILE_EXT_PATTERN = /\.[a-zA-Z0-9]+$/;
 const UI_HINT_PATTERN = /^\*\*UI(?::\*\*|\*\*:)\s*(?:yes|true)\b/i;
 const SURFACES_UI_HINT_PATTERN = /^\*\*Surfaces(?::\*\*|\*\*:).*\b(?:ui|browser|web|frontend)\b/i;
 
-/** Only a bare `none` or one with a closing parenthetical; any other wording keeps the names it lists. */
-const NONE_PATTERN = /^none\.?(?:[ \t]*\(.*\)\.?)?$/i;
+/** Only a bare `none` or one followed by a single parenthetical; any other wording keeps the names it lists. */
+const NONE_PATTERN = /^none\.?(?:[ \t]*\([^()]*\)\.?)?$/i;
 
 const HEADER_PATTERNS: readonly { field: HeaderField; pattern: RegExp }[] = [
   { field: "ruleFiles", pattern: /^\*\*Rule files changed(?::\*\*|\*\*:)[ \t]*(.*)$/ },
@@ -125,7 +125,7 @@ function extractBacktickTokens(text: string): string[] {
 
 function appendHeaderContent(headers: DocumentHeaders, field: HeaderField, text: string): void {
   const listsNothing = NONE_PATTERN.test(text.trim());
-  if (listsNothing && ["ruleFiles", "landsAfter", "sharedCode"].includes(field)) {
+  if (listsNothing && ["ruleFiles", "landsAfter", "sharedCode", "takesOver"].includes(field)) {
     return;
   }
   if (field === "ruleFiles") {

@@ -163,6 +163,7 @@ describe("parsePlan", () => {
         `**Rule files changed:** ${none}`,
         `**Lands after:** ${none}`,
         `**Shared code:** ${none}`,
+        `**Takes over:** ${none}`,
         "",
         "### Task 1: Only",
         "",
@@ -172,12 +173,17 @@ describe("parsePlan", () => {
       expect(headers.ruleFiles, none).toEqual([]);
       expect(headers.landsAfter, none).toEqual([]);
       expect(headers.sharedCode, none).toEqual([]);
+      expect(headers.takesOver, none).toEqual([]);
       expect(parseSpec(text).headers.landsAfter, none).toEqual([]);
     }
   });
 
   test("a dependency named beside the word none still blocks landing", () => {
-    for (const value of ["none, except `safe-files`", "`none-such`, `safe-files`"]) {
+    for (const value of [
+      "none, except `safe-files`",
+      "`none-such`, `safe-files`",
+      "none (x), but `safe-files` (y)",
+    ]) {
       expect(parsePlan(`**Lands after:** ${value}\n`).headers.landsAfter, value).toContain(
         "safe-files",
       );
