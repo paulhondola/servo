@@ -681,7 +681,11 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     }
     dispatchHead = head(root);
   } else {
-    requireCondition(Boolean(run.plan && run.planBlob), "No plan has been bound to this run yet.");
+    // A run whose plan is checked again already has code, so its merges can conflict.
+    requireCondition(
+      Boolean(run.plan && (run.planBlob || step === "resolve")),
+      "No plan has been bound to this run yet.",
+    );
     requireCondition(head(root) === run.head, "HEAD has commits this run hasn't accepted.");
     if (step === "review") {
       requireCondition(isClean(root), "The checkout has uncommitted changes.");

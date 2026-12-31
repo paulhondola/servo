@@ -1622,8 +1622,8 @@ async function main(): Promise<void> {
     case "start": {
       const { artifactPath, flags } = parseOptionalArtifactAndFlags(
         rest,
-        ["--accept"],
-        "Usage: servo start [<spec-or-plan>] [--accept].",
+        ["--accept", "--new-spec"],
+        "Usage: servo start [<spec-or-plan>] [--accept [--new-spec]].",
       );
       const result = runGuarded(root, token, argv, () => {
         if (artifactPath !== undefined) {
@@ -1632,7 +1632,10 @@ async function main(): Promise<void> {
           const kind = inferArtifactKind(artifactPath, baseConfig, local?.mode);
           validateArtifactForCommand(root, artifactPath, kind);
         }
-        const started = start(root, artifactPath, { accept: flags.has("--accept") });
+        const started = start(root, artifactPath, {
+          accept: flags.has("--accept"),
+          newSpec: flags.has("--new-spec"),
+        });
         const local = phaseWorkspace(root);
         if (local) {
           if (started.mode === "full" && started.spec && !local.spec) {

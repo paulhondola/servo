@@ -16,6 +16,8 @@ import { recordApproval, recordComponentDecision } from "../src/core/approvals.t
 import { loadConfig } from "../src/core/config.ts";
 import { update } from "../src/core/land.ts";
 import { loadQueue, restCard, waitingCard } from "../src/core/queue.ts";
+import { prepare } from "../src/core/prepare.ts";
+import { review } from "../src/core/review.ts";
 import {
   BASE_LIMITS,
   approvedPlan,
@@ -948,7 +950,7 @@ describe("one card of a shared spec per run", () => {
     }
   });
 
-  function approveComponent(root: string): void {
+  function approveComponent(root: string, ruleFiles = ["AGENTS.md"]): void {
     recordComponentDecision(
       root,
       {
@@ -956,7 +958,7 @@ describe("one card of a shared spec per run", () => {
         specPath: SHARED,
         specBlob: git(root, "rev-parse", `origin/main:${SHARED}`).trim(),
         cards: [{ number: 11, key: "card-a" }],
-        ruleFiles: ["AGENTS.md"],
+        ruleFiles,
       },
       { source: "tty", isTty: true },
     );
@@ -1016,8 +1018,7 @@ describe("one card of a shared spec per run", () => {
     const root = createRepoWithSpec();
     const wt = cardWorktree(root, "card-a", "card-a, #11");
     start(wt, SHARED);
-    const planPath = "docs/plans/card-a.md";
-    registerPhasePlan(wt, planPath, commitFile(wt, planPath, planMarkdown(), "add plan"));
+    registerPhasePlan(wt, CARD_PLAN, commitFile(wt, CARD_PLAN, planMarkdown(), "add plan"));
     commitFile(root, SHARED, `${SHARED_SPEC}3. \`card-b\`: three.\n`, "newer spec");
     git(root, "push", "origin", "main");
     return wt;
@@ -1038,6 +1039,194 @@ describe("one card of a shared spec per run", () => {
     expect(git(wt, "rev-parse", `HEAD:${SHARED}`).trim()).not.toBe(pinned!);
     expect(run.specBlob).toBe(pinned);
     expect(run.head).toBe(head(wt));
+  });
+
+  const CARD_PLAN = "docs/plans/card-a.md";
+
+  function pushSpec(wt: string, content: string): void {
+    const [main] = git(wt, "worktree", "list", "--porcelain").split("\n");
+    const root = main!.replace("worktree ", "");
+    commitFile(root, SHARED, content, "newer spec");
+    git(root, "push", "origin", "main");
+  }
+
+  const takeSpec = (wt: string) => start(wt, SHARED, { accept: true, newSpec: true });
+
+  test("a card takes a newer spec only once it is approved, and has its plan checked again", () => {
+    const wt = startedCardWithNewerSpec();
+    const pinned = load(wt)!.specBlob;
+    expect(() => start(wt, SHARED, { newSpec: true })).toThrow(/--accept --new-spec/);
+    expect(() => takeSpec(wt)).toThrow(/no newer version.*servo update/);
+
+    update(wt);
+    expect(() => takeSpec(wt)).toThrow(/No green-flag approval covers/);
+    expect(load(wt)?.specBlob).toBe(pinned);
+
+    approveComponent(wt);
+    const run = takeSpec(wt);
+    expect(run.specBlob).toBe(git(wt, "rev-parse", `origin/main:${SHARED}`).trim());
+    expect(run.allowedRuleFiles).toEqual(["AGENTS.md"]);
+    expect(status(wt)?.next).toEqual({ step: "check-plan", plan: CARD_PLAN });
+    expect(() => task(wt, 1)).toThrow(/No plan has been bound/);
+
+    // Accepting again is no plan check.
+    start(wt, SHARED, { accept: true });
+    expect(status(wt)?.next.step).toBe("check-plan");
+
+    registerPhasePlan(wt, CARD_PLAN, head(wt));
+    expect(status(wt)?.next).toEqual({ step: "task", task: 1, title: "First step" });
+  });
+
+  test("a card whose plan is only drafted can take a newer spec too", () => {
+    const wt = cardWorktree(createRepoWithSpec(), "card-a", "card-a, #11");
+    start(wt, SHARED);
+    commitFile(wt, CARD_PLAN, planMarkdown(), "draft plan");
+    pushSpec(wt, `${SHARED_SPEC}3. \`card-a\`: three.\n`);
+    expect(() => update(wt)).toThrow(/hasn't accepted/);
+    start(wt, SHARED, { accept: true });
+    update(wt);
+    approveComponent(wt);
+    expect(takeSpec(wt).specBlob).toBe(git(wt, "rev-parse", `HEAD:${SHARED}`).trim());
+    expect(status(wt)?.next).toEqual({ step: "check-plan", plan: CARD_PLAN });
+  });
+
+  test("a card that took a newer spec keeps it when main brings another one", () => {
+    const wt = startedCardWithNewerSpec();
+    update(wt);
+    approveComponent(wt);
+    const { specBlob } = takeSpec(wt);
+    pushSpec(wt, `${SHARED_SPEC}3. \`card-b\`: four.\n`);
+
+    update(wt);
+    expect(load(wt)?.specBlob).toBe(specBlob);
+    expect(status(wt)?.next.step).toBe("check-plan");
+  });
+
+  test("accepted tasks stay accepted under a newer spec, and no other box may be ticked", () => {
+    const wt = startedCardWithNewerSpec();
+    commitFile(wt, CARD_PLAN, planMarkdown({ task1Done: true }), "task 1");
+    task(wt, 1);
+    update(wt);
+    approveComponent(wt);
+    takeSpec(wt);
+
+    const bind = (plan: string) =>
+      registerPhasePlan(wt, CARD_PLAN, commitFile(wt, CARD_PLAN, plan, "correct plan"));
+    expect(() => bind(planMarkdown({ task1Done: true, task2Done: true }))).toThrow(/Task 2/);
+    expect(() =>
+      bind(planMarkdown({ task1Done: true }).replace("Verify first", "Skip first")),
+    ).toThrow(/Task 1/);
+    expect(() => bind(planMarkdown())).toThrow(/Task 1/);
+
+    bind(planMarkdown({ task1Done: true }).replace("Implement second", "Rebuild second"));
+    expect(status(wt)?.next).toEqual({ step: "task", task: 2, title: "Second step" });
+  });
+
+  /** Task 1 is accepted, and the run took the newer spec. */
+  function cardThatTookSpec(): string {
+    const wt = startedCardWithNewerSpec();
+    commitFile(wt, CARD_PLAN, planMarkdown({ task1Done: true }), "task 1");
+    task(wt, 1);
+    update(wt);
+    approveComponent(wt);
+    takeSpec(wt);
+    return wt;
+  }
+
+  test("a plan that is checked again passes servo plan check with its accepted tasks", () => {
+    const wt = cardThatTookSpec();
+    expect(draftPlan(wt, CARD_PLAN).tasks).toHaveLength(2);
+  });
+
+  test("accepting commits doesn't accept boxes that no task check has seen", () => {
+    const wt = cardThatTookSpec();
+    const all = planMarkdown({ task1Done: true, task2Done: true });
+    commitFile(wt, CARD_PLAN, all, "tick task 2");
+    expect(() => start(wt, SHARED, { accept: true })).toThrow(/Task 2 is ticked/);
+  });
+
+  test("a newer spec isn't taken together with commits that no task check has seen", () => {
+    const wt = startedCardWithNewerSpec();
+    update(wt);
+    approveComponent(wt);
+    commitFile(wt, CARD_PLAN, planMarkdown({ task1Done: true }), "task 1");
+    expect(() => takeSpec(wt)).toThrow(/hasn't accepted/);
+  });
+
+  test("status names the run's own plan when it is checked again", () => {
+    const wt = startedCardWithNewerSpec();
+    save(wt, { ...load(wt)!, plan: "docs/plans/other.md", planBlob: undefined });
+    expect(status(wt)?.next).toEqual({ step: "check-plan", plan: "docs/plans/other.md" });
+  });
+
+  test("a conflict can be resolved before the plan is bound again", () => {
+    const wt = cardThatTookSpec();
+    const target = git(wt, "rev-parse", "origin/main").trim();
+    save(wt, { ...load(wt)!, update: { target, conflicts: ["src/a.ts"] } });
+    expect(status(wt)?.next.step).toBe("resolve");
+    expect(prepare(wt, { step: "resolve" }).batches.flat()).toHaveLength(1);
+  });
+
+  test("a review of the older spec doesn't count for the newer one", () => {
+    const wt = cardThatTookSpec();
+    registerPhasePlan(wt, CARD_PLAN, head(wt));
+    commitFile(wt, CARD_PLAN, planMarkdown({ task1Done: true, task2Done: true }), "task 2");
+    const run = task(wt, 2);
+    const pr = {
+      number: 7,
+      url: "https://github.com/o/r/pull/7",
+      state: "OPEN",
+      isDraft: true,
+      isCrossRepository: false,
+      baseRefName: "main",
+      headRefOid: run.head,
+      mergeable: "MERGEABLE",
+    } as const;
+    const report: Review = {
+      head: run.head,
+      mergeBase: git(wt, "merge-base", "origin/main", "HEAD").trim(),
+      coverage: [],
+      findings: [],
+    };
+    expect(() => review(wt, report, pr)).toThrow(/specBlob/);
+    expect(() => review(wt, { ...report, specBlob: run.specBlob }, pr)).toThrow(/correctness/);
+  });
+
+  test("a newer spec voids the review and starts the plan's rounds over", () => {
+    const wt = startedCardWithNewerSpec();
+    update(wt);
+    approveComponent(wt);
+    const run = load(wt)!;
+    save(wt, {
+      ...run,
+      review: { head: head(wt), findings: [], coverage: [] } as unknown as Review,
+      rounds: { ...run.rounds, plan: { heads: ["a", "b", "c"], limit: BASE_LIMITS.plan } },
+    });
+    const taken = takeSpec(wt);
+    expect(taken.review?.head).toBe("");
+    expect(taken.rounds.plan.heads).toEqual([]);
+  });
+
+  test("a newer spec may drop a rule file that the plan still names, until the plan is bound", () => {
+    const root = createRepoWithSpec();
+    approveComponent(root);
+    const wt = unapprovedWorktree(root, "card-a", "card-a, #11");
+    start(wt, SHARED);
+    const plan = planMarkdown({ ruleFiles: ["AGENTS.md"] });
+    registerPhasePlan(wt, CARD_PLAN, commitFile(wt, CARD_PLAN, plan, "add plan"));
+    pushSpec(wt, `${SHARED_SPEC}3. \`card-a\`: three.\n`);
+    update(wt);
+    approveComponent(wt, []);
+    expect(takeSpec(wt).allowedRuleFiles).toEqual([]);
+    expect(() => registerPhasePlan(wt, CARD_PLAN, head(wt))).toThrow(/AGENTS\.md/);
+  });
+
+  test("a card that is landing keeps its spec", () => {
+    const wt = startedCardWithNewerSpec();
+    update(wt);
+    approveComponent(wt);
+    save(wt, { ...load(wt)!, landing: { reviewed: head(wt), fixed: [] } as never });
+    expect(() => takeSpec(wt)).toThrow(/landing/);
   });
 
   test("a spec for one card starts without a registered card", () => {

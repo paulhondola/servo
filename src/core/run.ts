@@ -27,7 +27,14 @@ import { runHooks } from "../adapters/hooks.ts";
 import { findApproval, requireApproval } from "./approvals.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
 import { endWaiting, isFix, reservedFix, reservedStart, settleStart } from "./queue.ts";
-import { cardKeys, parsePlan, parseSpec, type DocumentHeaders, type Plan } from "./plan.ts";
+import {
+  cardKeys,
+  extractTaskSection,
+  parsePlan,
+  parseSpec,
+  type DocumentHeaders,
+  type Plan,
+} from "./plan.ts";
 import {
   matchesUiGlobs,
   parseSkillTrailers,
@@ -66,6 +73,8 @@ export interface Finding {
 export interface Review {
   head: string;
   mergeBase: string;
+  /** The spec version that the reviewers read. */
+  specBlob?: string;
   coverage: {
     role: string;
     head: string;
@@ -134,6 +143,8 @@ export interface Run {
   branch: string;
   base: string;
   start: string;
+  /** Where the run took a newer version of its spec, if it did. */
+  specFrom?: string;
   head: string;
   rounds: Record<RoundKind, { heads: string[]; limit: number }>;
   notes: string[];
@@ -454,7 +465,7 @@ export function specStands(root: string, run: Run, defaultBranch: string): boole
     }
   };
   const current = blobAt(root, "HEAD", run.spec);
-  const inherited = blobAtBase(run.start) === run.specBlob;
+  const inherited = blobAtBase(run.specFrom ?? run.start) === run.specBlob;
   return current !== null && current === (inherited ? blobAtBase("HEAD") : run.specBlob);
 }
 
@@ -1197,7 +1208,8 @@ export function draftPlan(
   const plan = parsePlan(readFileSync(join(root, path), "utf8"));
   checkPlan(plan);
   const started = plan.tasks.find((item) => item.marks.includes(true));
-  requireCondition(!started, `Task ${started?.number} has boxes already ticked.`);
+  const checkedAgain = current?.plan === path && !current.done && !current.planBlob;
+  requireCondition(!started || checkedAgain, `Task ${started?.number} has boxes already ticked.`);
 
   const warnings: string[] = [];
   if (config.hooks.prePlanCheck.length > 0) {
@@ -1262,6 +1274,26 @@ function cardFor(
     );
   }
   return card;
+}
+
+/** Refuse ticked boxes, except in tasks that the run accepted before its plan was checked again. */
+function checkTicks(root: string, run: Run, path: string, plan: Plan): void {
+  if (!run.plan) {
+    const started = plan.tasks.find((item) => item.marks.includes(true));
+    requireCondition(!started, `Task ${started?.number} has boxes already ticked.`);
+    return;
+  }
+  const accepted = planAt(root, run.head, path);
+  const section = (rev: string, number: number): string | undefined =>
+    extractTaskSection(git(root, "show", `${rev}:${path}`), number)?.markdown.trim();
+  const ticked = [...accepted.tasks, ...plan.tasks].filter((item) => item.marks.includes(true));
+  const changed = ticked.find(
+    ({ number }) => section(run.head, number) !== section("HEAD", number),
+  );
+  requireCondition(
+    !changed,
+    `Task ${changed?.number} is ticked, and it isn't as this run accepted it.`,
+  );
 }
 
 /** Bind a committed plan to the active phase workspace and/or active full-mode run after verification. */
@@ -1336,8 +1368,7 @@ export function registerPhasePlan(root: string, path: string, checkedCommit: str
   checkPlan(plan);
   const card = cardFor("plan", path, plan.body, numberedCard(activeRun?.card, workspace?.card));
   if (activeRun) {
-    const started = plan.tasks.find((item) => item.marks.includes(true));
-    requireCondition(!started, `Task ${started?.number} has boxes already ticked.`);
+    checkTicks(root, activeRun, path, plan);
     if (activeRun.mode === "full") {
       checkPlanRuleSubset(plan, activeRun.allowedRuleFiles);
     }
@@ -1445,10 +1476,23 @@ export function validateWorkspaceArtifact(root: string, path: string, kind: "spe
   readCommittedFile(root, path, kind);
 }
 
-/** Start or resume a delivery run in `full` (spec-bound) or `fast` (plan-bound) mode. */
-export function start(root: string, artifactPath?: string, options?: { accept?: boolean }): Run {
+/**
+ * Start or resume a delivery run in `full` (spec-bound) or `fast` (plan-bound) mode. With `newSpec`,
+ * the run follows the default branch's approved version of its spec from here on, and its plan is
+ * checked again.
+ */
+export function start(
+  root: string,
+  artifactPath?: string,
+  options?: { accept?: boolean; newSpec?: boolean },
+): Run {
   const accept = options?.accept ?? false;
+  const newSpec = options?.newSpec ?? false;
   const current = load(root);
+  requireCondition(
+    !newSpec || (accept && current?.mode === "full" && !current.done),
+    "Only an unfinished run with a spec can take a newer version, with start --accept --new-spec.",
+  );
   const config = loadBaseConfig(root, current?.base, current?.allowedRuleFiles);
   const defaultBranch = config.defaultBranch;
   const defaultRef = `origin/${defaultBranch}`;
@@ -1539,7 +1583,17 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
     const base = git(root, "merge-base", defaultRef, "HEAD");
     const committed = readCommittedFile(root, targetPath, kind);
     assertRegularFile(root, targetPath, kind);
-    const pinned = specStands(root, current, defaultBranch) ? current.specBlob : undefined;
+    const stands = specStands(root, current, defaultBranch);
+    if (newSpec) {
+      requireCondition(!current.landing, "The PR is already landing, so the run keeps its spec.");
+      requireCondition(head(root) === current.head, "HEAD has commits this run hasn't accepted.");
+      requireCondition(stands, "The card's own commits changed the spec.");
+      requireCondition(
+        blobAt(root, "HEAD", targetPath) !== current.specBlob,
+        `This branch has no newer version of ${targetPath}. Run servo update once it is on ${defaultBranch}.`,
+      );
+    }
+    const pinned = stands && !newSpec ? current.specBlob : undefined;
     const content = pinned ? git(root, "cat-file", "blob", pinned) : committed;
     const card = cardFor(kind, targetPath, content, numberedCard(current.card, workspace?.card));
 
@@ -1571,21 +1625,26 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
       defaultBranch,
     );
 
-    if (current.mode === "full" && current.plan) {
+    if (newSpec) {
+      nextPlanBlob = undefined;
+      nextPlanReviewed = false;
+    } else if (current.mode === "full" && current.plan && current.planBlob) {
       const plan = readCommittedPlan(root, current.plan);
       assertRegularFile(root, current.plan, "plan");
       checkPlan(plan);
       checkPlanRuleSubset(plan, approval.allowedRuleFiles);
-      const planUnchanged = Boolean(
-        current.planBlob && plan.body === approvedPlan(root, current).body,
-      );
+      const planUnchanged = plan.body === approvedPlan(root, current).body;
       nextPlan = current.plan;
       nextPlanBlob = planUnchanged
-        ? current.planBlob!
+        ? current.planBlob
         : git(root, "rev-parse", `HEAD:${current.plan}`).trim();
       if (current.reviewPlan || approval.reviewPlan) {
         nextPlanReviewed = true;
       }
+    }
+
+    if (current.mode === "full" && current.plan && !nextPlanBlob) {
+      checkTicks(root, current, current.plan, readCommittedPlan(root, current.plan));
     }
 
     const acceptConfig = loadBaseConfig(root, base, approval.allowedRuleFiles);
@@ -1593,15 +1652,16 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
 
     const unchangedHead = head(root) === current.head;
     const review =
-      current.landing ||
-      unchangedHead ||
-      (current.plan && onlyDeclaresRules(root, current.head, current.plan))
+      !newSpec &&
+      (current.landing ||
+        unchangedHead ||
+        (current.plan && onlyDeclaresRules(root, current.head, current.plan)))
         ? current.review
         : current.review
           ? { ...current.review, head: "" }
           : null;
 
-    const { update: _update, landing: before, ...rest } = current;
+    const { update: _update, landing: before, planBlob: _planBlob, ...rest } = current;
     const settled = resolvedMerges(root, current.head, defaultBranch);
     const ownerConflict = current.ownerConflict ?? (settled.length > 0 ? OUTSIDE : undefined);
     const landing =
@@ -1616,6 +1676,12 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
       ...(card !== undefined ? { card } : {}),
       base,
       ...(current.mode === "full" ? { specBlob: targetBlob } : {}),
+      ...(newSpec
+        ? {
+            specFrom: head(root),
+            rounds: { ...current.rounds, plan: { heads: [], limit: BASE_LIMITS.plan } },
+          }
+        : {}),
       ...(nextPlan ? { plan: nextPlan } : {}),
       ...(nextPlanBlob ? { planBlob: nextPlanBlob } : {}),
       allowedRuleFiles: [...approval.allowedRuleFiles],
@@ -2114,7 +2180,7 @@ export function status(
     return report({ step: "resolve", target, conflicts });
   }
   if (run.mode === "full" && !run.planBlob) {
-    const drafted = draftedPlanPath(root, run, config);
+    const drafted = run.plan ?? draftedPlanPath(root, run, config);
     return report(drafted ? { step: "check-plan", plan: drafted } : { step: "plan" });
   }
   if (run.reviewPlan && !run.planReviewed) {
