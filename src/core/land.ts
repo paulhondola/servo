@@ -20,6 +20,8 @@ import { endWaiting, restCard } from "./queue.ts";
 import { acquireLease, releaseOwnLease } from "./resources.ts";
 import {
   blobAt,
+  CONFLICT_HOLD,
+  conflictHold,
   approvedPlan,
   checkFiles,
   loadActive,
@@ -37,6 +39,7 @@ import {
   type Run,
   type Status,
   specStands,
+  withResolved,
 } from "./run.ts";
 
 export interface LandResult extends Status {
@@ -197,7 +200,7 @@ function mergeMain(
   target: string,
   config: ServoConfig,
   options: { checkPlanUnchanged: boolean },
-): { ok: true; head: string } | { ok: false; conflicts: string[] } {
+): { ok: true; head: string } | { ok: false; conflicts: string[]; guarded?: string[] } {
   const preConflicts = runPreLand(root, config, {
     root,
     branch: run.branch,
@@ -209,7 +212,7 @@ function mergeMain(
   });
   const predictedTree = ownMerge(root, run.head, target);
   if (predictedTree !== null && preConflicts.length > 0) {
-    return { ok: false, conflicts: preConflicts };
+    return { ok: false, conflicts: preConflicts, guarded: preConflicts };
   }
 
   try {
@@ -218,7 +221,11 @@ function mergeMain(
     const gitConflicts = dedupe(git(root, "diff", "--name-only", "--diff-filter=U").split(/\r?\n/));
     abortMergeIfActive(root);
     if (gitConflicts.length > 0) {
-      return { ok: false, conflicts: dedupe([...gitConflicts, ...preConflicts]) };
+      return {
+        ok: false,
+        conflicts: dedupe([...gitConflicts, ...preConflicts]),
+        ...(preConflicts.length > 0 ? { guarded: preConflicts } : {}),
+      };
     }
     throw error;
   }
@@ -230,7 +237,7 @@ function mergeMain(
     });
     if (postConflicts.length > 0) {
       git(root, "reset", "--hard", run.head);
-      return { ok: false, conflicts: postConflicts };
+      return { ok: false, conflicts: postConflicts, guarded: postConflicts };
     }
   } catch (error) {
     git(root, "reset", "--hard", run.head);
@@ -426,12 +433,14 @@ export function update(root: string): Status {
     checkMerge(root, run, merged, config, { resolving, checkPlanUnchanged: true });
     const newHead = head(root);
     const { update: _update, ...rest } = run;
+    const { resolved, ownerConflict } = resolving ? withResolved(root, run, newHead, config) : run;
     save(root, {
       ...rest,
       base: merged,
       head: newHead,
       review: run.review ? { ...run.review, head: "" } : null,
-      ...(resolving ? { resolved: [...(run.resolved ?? []), newHead] } : {}),
+      resolved,
+      ownerConflict,
     });
     return requireStatus(root);
   }
@@ -450,7 +459,8 @@ export function update(root: string): Status {
 
   const outcome = mergeMain(root, run, target, config, { checkPlanUnchanged: true });
   if (!outcome.ok) {
-    save(root, { ...run, update: { target, conflicts: outcome.conflicts } });
+    const { conflicts, guarded } = outcome;
+    save(root, { ...run, update: { target, conflicts, guarded } });
     return requireStatus(root);
   }
 
@@ -561,15 +571,19 @@ export function land(root: string): LandResult {
   };
 
   const acceptLandMerge = (mergedTarget: string, mergeHead: string, resolving: boolean): void => {
+    const { resolved, ownerConflict } = resolving
+      ? withResolved(root, run, mergeHead, config)
+      : run;
     const nextLanding: Landing = {
       reviewed: !resolving && landing.reviewed === run.head ? mergeHead : landing.reviewed,
       laps: landing.laps + 1,
       fixed: [],
       ...(resolving
-        ? { hold: landing.hold ?? "conflict resolved by an agent" }
+        ? { hold: ownerConflict ?? landing.hold ?? CONFLICT_HOLD }
         : landing.hold
           ? { hold: landing.hold }
           : {}),
+      ...(!resolving && landing.checked ? { checked: true } : {}),
       ...(!resolving && landing.ok?.head === run.head
         ? { ok: { ...landing.ok, head: mergeHead } }
         : {}),
@@ -579,7 +593,8 @@ export function land(root: string): LandResult {
       base: mergedTarget,
       head: mergeHead,
       landing: nextLanding,
-      ...(resolving ? { resolved: [...(run.resolved ?? []), mergeHead] } : {}),
+      resolved,
+      ownerConflict,
     });
   };
 
@@ -602,20 +617,16 @@ export function land(root: string): LandResult {
     return returnStatus(requireStatus(root));
   }
 
-  const resolved = (run.resolved?.length ?? 0) > 0;
+  const conflict = conflictHold(run);
   const waived = hasWaivedBlocker(run);
   const blockers = run.review ? openBlockers(run.review) : [];
   const agreed = ownerOk(run, run.head);
-  if (!landing.hold && !agreed && (resolved || waived || blockers.length > 0)) {
+  if (!landing.hold && !agreed && (conflict || waived || blockers.length > 0)) {
     save(root, {
       ...run,
       landing: {
         ...landing,
-        hold: resolved
-          ? "conflict resolved by an agent"
-          : waived
-            ? "a blocker was waived"
-            : "open review blockers remain",
+        hold: conflict ?? (waived ? "a blocker was waived" : "open review blockers remain"),
       },
     });
     return returnStatus(requireStatus(root));
@@ -631,7 +642,10 @@ export function land(root: string): LandResult {
     if (!outcome.ok) {
       save(root, {
         ...run,
-        landing: { ...landing, resolving: { target, conflicts: outcome.conflicts } },
+        landing: {
+          ...landing,
+          resolving: { target, conflicts: outcome.conflicts, guarded: outcome.guarded },
+        },
       });
       return returnStatus(requireStatus(root));
     }
@@ -704,7 +718,10 @@ export function land(root: string): LandResult {
   if (preLandConflicts.length > 0) {
     save(root, {
       ...run,
-      landing: { ...landing, resolving: { target, conflicts: preLandConflicts } },
+      landing: {
+        ...landing,
+        resolving: { target, conflicts: preLandConflicts, guarded: preLandConflicts },
+      },
     });
     return returnStatus(requireStatus(root));
   }
@@ -742,7 +759,7 @@ export function landAsk(root: string): Ask {
   // Every reason, because `land` stores only the first that applies.
   const reasons = dedupe([
     run.autoMerge ? "" : "approval did not grant auto-merge",
-    run.resolved?.length ? "conflict resolved by an agent" : "",
+    conflictHold(run) ?? "",
     waived.length > 0 ? "a blocker was waived" : "",
     next.reason,
   ]);

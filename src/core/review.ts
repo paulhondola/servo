@@ -5,6 +5,7 @@ import {
   loadActive,
   openBlockers,
   pendingTask,
+  reviewersCanClear,
   save,
   type Finding,
   type Review,
@@ -396,6 +397,8 @@ export function review(
     findings: [...normalizedFindings, ...carried],
   };
 
+  const cleared = openBlockers(combined).length === 0 && reviewersCanClear(run, config);
+
   // The owner's OK is for the findings they were shown, so a new review ends it.
   save(root, {
     ...run,
@@ -405,6 +408,7 @@ export function review(
           landing: {
             ...run.landing,
             ...(run.landing.hold ? { reviewed: run.head } : {}),
+            ...(cleared ? { hold: undefined, checked: true as const } : {}),
             ok: undefined,
           },
         }

@@ -814,7 +814,7 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
         claim: claim.token,
       }),
     );
-    expect(acceptedLand.landing?.hold).toBe("conflict resolved by an agent");
+    expect(acceptedLand.landing?.hold).toContain("pre-land hook");
 
     const mergeHead = head(wtRoot);
     git(wtRoot, "push", "origin", "feat/groundly-phase");
@@ -895,7 +895,7 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
       }),
     );
     expect(heldStatus.next.step).toBe("held");
-    expect(heldStatus.next.reason).toBe("conflict resolved by an agent");
+    expect(heldStatus.next.reason).toContain("app/db.py");
 
     const mergeCalls = fakeGh.readLog().filter((args) => args[0] === "pr" && args[1] === "merge");
     expect(mergeCalls).toEqual([]);

@@ -50,7 +50,7 @@ flowchart TD
         REVIEW["Publish PR · Event-Driven CI · Parallel Review<br/>watch-pr / short-job overlap + core 4 / full 8 reviewers<br/>+ cause-first ci-fixer & review-fixer"]
         LAND{"Guarded Landing<br/>ownMerge proof + pre_land hooks"}
         MERGE["Auto-Merge<br/>(TTY green flag · clean · zero waivers)"]
-        HOLD["Held — Needs you card<br/>(waiver, conflict, post-review fix, or --chat)"]
+        HOLD["Held — Needs you card<br/>(waiver, open blocker, protected-file or database-version conflict, or --chat)"]
     end
 
     PHASE --> GF

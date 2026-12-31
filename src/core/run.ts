@@ -76,12 +76,22 @@ export interface Review {
 
 export type RoundKind = "plan" | "ci" | "review";
 
+/** A merge of the default branch that an agent has to finish. */
+export interface Resolving {
+  target: string;
+  conflicts: string[];
+  /** Those of `conflicts` that a pre-land hook reported, such as two uses of one database version. */
+  guarded?: string[];
+}
+
 export interface Landing {
   reviewed: string;
   laps: number;
   fixed: ("ci" | "review")[];
   hold?: string;
-  resolving?: { target: string; conflicts: string[] };
+  /** The hold reviewers read every conflict that an agent resolved, and left no blocker open. */
+  checked?: true;
+  resolving?: Resolving;
   /** The owner agreed to merge the held PR at `head`. */
   ok?: { head: string; item: string; questionEvent: string; answerEvent: string };
 }
@@ -133,8 +143,10 @@ export interface Run {
   pr?: { url: string; number: number };
   readyPending?: boolean;
   landing?: Landing;
-  update?: { target: string; conflicts: string[] };
+  update?: Resolving;
   resolved?: string[];
+  /** Why only the owner can clear a conflict that was resolved in this run. */
+  ownerConflict?: string;
   dispatches?: RecordedDispatch[];
   historyFile?: string;
 }
@@ -199,6 +211,68 @@ function changedPaths(root: string, base: string, paths: readonly string[]): str
   return git(root, "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--", ...paths)
     .split("\0")
     .filter(Boolean);
+}
+
+export const CONFLICT_HOLD = "conflict resolved by an agent";
+const FIX_HOLD = "fixed after merging";
+
+/** What an agent changed while landing needs the hold reviewers. Every other reason needs the owner. */
+export function reviewersCanClear(run: Run, config: ServoConfig): boolean {
+  const hold = run.landing?.hold;
+  return (
+    !run.ownerConflict &&
+    config.reviewers.holdRoles.length > 0 &&
+    (hold === CONFLICT_HOLD || Boolean(hold?.startsWith(FIX_HOLD)))
+  );
+}
+
+/** Why the conflicts resolved in this run hold the PR, or `null` if they don't. */
+export function conflictHold(run: Run): string | null {
+  if (!run.resolved?.length) {
+    return null;
+  }
+  return run.ownerConflict ?? (run.landing?.checked ? null : CONFLICT_HOLD);
+}
+
+/** Record an accepted merge whose conflict an agent resolved, and whether only the owner can clear it. */
+export function withResolved(root: string, run: Run, merge: string, config: ServoConfig): Run {
+  const { guarded } = run.landing?.resolving ?? run.update ?? {};
+  // The files whose content differs from what Git merges by itself.
+  const files = protectedPaths(config).concat(config.paths.forbiddenDelivery);
+  const rules = git(
+    root,
+    "show",
+    "--remerge-diff",
+    "--format=",
+    "--name-only",
+    "--no-renames",
+    "-z",
+    merge,
+    "--",
+    ...files,
+  )
+    .split("\0")
+    .filter(Boolean);
+  const reason = guarded?.length
+    ? `an agent resolved a conflict that a pre-land hook reported: ${guarded.join(", ")}`
+    : rules.length > 0
+      ? `an agent resolved a conflict in a protected file: ${rules.join(", ")}`
+      : undefined;
+  const ownerConflict = run.ownerConflict ?? reason;
+  return {
+    ...run,
+    resolved: [...(run.resolved ?? []), merge],
+    ...(ownerConflict ? { ownerConflict } : {}),
+  };
+}
+
+function protectedPaths(config: ServoConfig): string[] {
+  const { protectedRules } = config.paths;
+  return protectedRules.some(
+    (entry) => posix.normalize(entry.replaceAll("\\", "/")) === ".servo/config.toml",
+  )
+    ? [...protectedRules]
+    : [...protectedRules, ".servo/config.toml"];
 }
 
 function normalizeDir(dir: string): string {
@@ -1009,12 +1083,9 @@ export function checkFiles(
   const [delivery] = changedPaths(root, base, config.paths.forbiddenDelivery);
   requireCondition(!delivery, `The branch changes a forbidden delivery file: ${delivery}.`);
   const declared = new Set(allowedRuleFiles);
-  const protectedRules = config.paths.protectedRules.some(
-    (entry) => posix.normalize(entry.replaceAll("\\", "/")) === ".servo/config.toml",
-  )
-    ? config.paths.protectedRules
-    : [...config.paths.protectedRules, ".servo/config.toml"];
-  const rule = changedPaths(root, base, protectedRules).find((filePath) => !declared.has(filePath));
+  const rule = changedPaths(root, base, protectedPaths(config)).find(
+    (filePath) => !declared.has(filePath),
+  );
   requireCondition(
     !rule,
     `The branch changes a protected rule file that is not declared: ${rule}.`,
@@ -1443,9 +1514,13 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
 
     const { update: _update, landing: before, ...rest } = current;
     const settled = resolvedMerges(root, current.head, defaultBranch);
+    // Servo didn't see these conflicts, so it can't tell what they touched.
+    const ownerConflict =
+      current.ownerConflict ??
+      (settled.length > 0 ? "a conflict was resolved outside Servo's steps" : undefined);
     const landing =
       before && settled.length > 0
-        ? { ...before, resolving: undefined, hold: before.hold ?? "conflict resolved by an agent" }
+        ? { ...before, resolving: undefined, hold: ownerConflict }
         : before;
 
     return save(root, {
@@ -1464,6 +1539,7 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
       historyFile: current.historyFile ?? historyFileName(root, current.spec, nextPlan),
       ...(landing ? { landing } : {}),
       ...(settled.length > 0 ? { resolved: [...(current.resolved ?? []), ...settled] } : {}),
+      ...(ownerConflict ? { ownerConflict } : {}),
     });
   }
 
@@ -1659,7 +1735,7 @@ export function task(root: string, number: number): Run {
   return acceptCommits(root, run, number);
 }
 
-/** Accept linear fix commits after all tasks are complete, marking landing runs held for review. */
+/** Accept linear fix commits after all tasks are complete. One made while landing holds the PR until a review clears it. */
 export function fix(root: string): Run {
   const run = loadActive(root);
   checkSpecUnchanged(root, run);
@@ -1681,7 +1757,8 @@ export function fix(root: string): Run {
     ...accepted,
     landing: {
       ...landing,
-      hold: landing.hold ?? `fixed after merging ${defaultBranch}`,
+      checked: undefined,
+      hold: landing.hold ?? `${FIX_HOLD} ${defaultBranch}`,
       fixed: [...landing.fixed, kind],
     },
   });
@@ -1822,7 +1899,8 @@ function nextAfterTasks(
   }
   const { landing } = run;
   if (landing?.resolving) {
-    return { step: "resolve", ...landing.resolving };
+    const { target, conflicts } = landing.resolving;
+    return { step: "resolve", target, conflicts };
   }
   if (pr?.headRefOid !== revision) {
     return { step: "publish" };
@@ -1927,7 +2005,8 @@ export function status(
   }
   const revision = head(root);
   if (!run.landing && run.update && revision === run.head) {
-    return report({ step: "resolve", ...run.update });
+    const { target, conflicts } = run.update;
+    return report({ step: "resolve", target, conflicts });
   }
   if (run.mode === "full" && !run.planBlob) {
     const drafted = draftedPlanPath(root, run, config);

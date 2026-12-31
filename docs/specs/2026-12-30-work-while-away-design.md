@@ -38,12 +38,11 @@ Waiting is the largest part. Splitting work inside a card would save at most 1.1
 
 These come later, each with its own design, in this order:
 
-1. Merging by itself after an agent resolved a conflict, if CI is green and the `correctness`, `requirements` and `testing` reviewers find nothing. It still waits if the conflict touched protected files or a database version. Until this is built, such a PR needs one tap (§6).
-2. Bundling small bugs into one PR that merges by itself, from the first one on. Only issues that Paul or Servo wrote count.
-3. Checks after a merge (smoke test and weekly use of the real product).
-4. One retro per component instead of one per card.
-5. Two `page` cards at once in Groundly.
-6. A Thesis bot. Paul has not decided on it.
+1. Bundling small bugs into one PR that merges by itself, from the first one on. Only issues that Paul or Servo wrote count.
+2. Checks after a merge (smoke test and weekly use of the real product).
+3. One retro per component instead of one per card.
+4. Two `page` cards at once in Groundly.
+5. A Thesis bot. Paul has not decided on it.
 
 An always-on second machine is considered only if nights are lost to the Mac being off.
 
@@ -185,6 +184,13 @@ A card **waits for Paul** when its next step needs an answer: `ask`, `held`, `re
 
 **A held PR can be merged with a tap.** `servo land --ask` prints a question with the PR, the reason it was held, and a code made from the PR and its reviewed commit. `servo land --item <id>` verifies the answer by §5.3 and merges. The answer covers that commit and later clean merges of the default branch into it (the existing `ownMerge` proof), and nothing else. CI must be green and no blocker may be open.
 
+**A resolved conflict merges by itself.** After an agent resolves a conflict, or fixes something while landing, the `correctness`, `requirements` and `testing` reviewers read that change. If they leave no blocker open and CI is green, Servo merges. The PR waits for Paul only when:
+
+- a blocker was waived, or one is still open after its fix;
+- the conflict changed a protected file, or a pre-land hook reported it, such as two uses of one database version;
+- the conflict was resolved outside Servo's steps, so Servo can't tell what it touched;
+- the approval didn't allow merging, or the repo has no `hold_roles`.
+
 ### Checks only Paul can do
 
 Eight of the ten unbuilt cards with an approved spec have one: a look at a dialog, a Colab run, a real Linux sign-in. If each had to happen before the merge, three cards would fill the waiting list on the first night.
@@ -322,7 +328,7 @@ Hermetic tests use real temporary repos and SQLite files, a fake `gh` and a fake
 - **Card scope:** with a shared spec of three cards, every rendered brief names the one card, and `start` refuses a missing or unknown key. One fixture copies the real shape of a Groundly component spec.
 - **Approval:** each of these leaves `start` refused: a bot's answer, an answer to an older code, free text, an unlisted card, a changed spec, a missing field, Orca not reachable.
 - **Changed spec:** a running card merges a default branch with a new spec version and lands on its old one. A card whose own commits changed the spec is still refused. A card whose numbered line changed goes back to `check-plan` with its accepted tasks kept.
-- **Landing:** a component approval merges a listed card. A spec PR that touches any other file isn't merged. An OK for a held PR doesn't merge a later commit.
+- **Landing:** a component approval merges a listed card. A spec PR that touches any other file isn't merged. An OK for a held PR doesn't merge a later commit. A resolved conflict merges only after the three reviewers, and one in a protected file or a database version never does without an answer.
 - **Next:** two processes at once never reserve the same card. Every branch of §7.2 has a test, as do the 60-minute edge, a cooldown of all providers, a run without a bot item, and a card whose first and second try fail.
 - **Check:** "nothing" exits `1`. A failing `gh` never looks like "nothing": it is recorded, and the fourth check in a row exits `0`.
 - **Old databases:** an `approvals.sqlite` from before this change still works.

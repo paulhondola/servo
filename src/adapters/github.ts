@@ -2,6 +2,8 @@ import { unguarded, type WriteGuard } from "../core/claim.ts";
 import { loadBaseConfig, loadConfig } from "../core/config.ts";
 import {
   checkFiles,
+  CONFLICT_HOLD,
+  conflictHold,
   knownBlockers,
   load,
   loadActive,
@@ -828,20 +830,31 @@ export async function ready(
       latest.head === revision,
       "The delivery HEAD changed while finalizing ready state.",
     );
-    const resolved = (latest.resolved?.length ?? 0) > 0;
+    // A full review at this commit has read the resolved conflicts. Otherwise the hold reviewers
+    // read everything since the first of them.
+    const roles = config.reviewers.holdRoles;
+    const covered = new Set(latest.review?.coverage.map((entry) => entry.role));
+    const checked =
+      Boolean(latest.resolved?.length) &&
+      roles.length > 0 &&
+      roles.every((role) => covered.has(role));
+    const conflict = conflictHold({
+      ...latest,
+      landing: { reviewed: revision, laps: 0, fixed: [], ...(checked ? { checked } : {}) },
+    });
     const waived =
       latest.review?.findings.some(
         (finding) => finding.severity === "blocker" && Boolean(finding.waived),
       ) ?? false;
-    const hold = resolved
-      ? "conflict resolved by an agent"
-      : waived
-        ? "a blocker was waived"
-        : undefined;
+    const hold = conflict ?? (waived ? "a blocker was waived" : undefined);
     const nextLanding: Landing = {
-      reviewed: revision,
+      reviewed:
+        conflict === CONFLICT_HOLD && roles.length > 0
+          ? git(root, "rev-parse", `${latest.resolved![0]}^1`)
+          : revision,
       laps: 0,
       fixed: [],
+      ...(checked ? { checked } : {}),
       ...(hold ? { hold } : {}),
     };
     save(root, {
