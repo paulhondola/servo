@@ -186,6 +186,20 @@ export function settleStart(root: string, card: string | undefined): void {
   }
 }
 
+/**
+ * Give the work behind `keys` two new tries. The rows stay, because they also prove that a job's
+ * chats came and that a leftover worktree is Servo's.
+ */
+export function forgetTries(db: Database, repoRoot: string, keys: readonly string[]): void {
+  const forget = db.prepare(
+    `UPDATE next_actions SET key = 'done:' || key, settled_at = COALESCE(settled_at, ?)
+     WHERE repo_root = ? AND key = ?`,
+  );
+  for (const key of keys) {
+    forget.run(new Date().toISOString(), repoRoot, key);
+  }
+}
+
 /** Stop waiting without asking for a slot, because landing needs no workers. */
 export function endWaiting(root: string): void {
   if (waitingCard(root)) {

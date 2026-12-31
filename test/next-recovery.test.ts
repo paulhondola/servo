@@ -7,7 +7,7 @@ import { recordComponentAsked } from "../src/core/approvals.ts";
 import { checkNext, nextAction, queueHealth } from "../src/core/check.ts";
 import { acquireClaim, currentClaim } from "../src/core/claim.ts";
 import { deliveries, usedSlots } from "../src/core/deliveries.ts";
-import { settlePosted, type Action, type Job } from "../src/core/next.ts";
+import { retryAction, settlePosted, type Action, type Job } from "../src/core/next.ts";
 import { park, unpark } from "../src/core/park.ts";
 import { loadQueue } from "../src/core/queue.ts";
 import {
@@ -141,15 +141,52 @@ describe("approval questions", () => {
   });
 });
 
+test("a reply that isn't an option is asked again once, on the new item", () => {
+  const { root, scope, orca, next } = setup({ approved: false, cards: [card(11, "card-a")] });
+  settlePosted(root, idOf(next("main", NOW)), { item: "4" });
+  recordComponentAsked(root, scope());
+  orca.items["4"] = [question("q", later(1)), answer("q", later(5))];
+  const record = next("main", later(20));
+  expect(record).toMatchObject({ action: "record-answer", item: "4" });
+  expect(() => settlePosted(root, idOf(record))).toThrow(/--item/);
+  settlePosted(root, idOf(record), { item: "5", now: later(21) });
+  orca.items["5"] = [question("r", later(21))];
+  for (const minutes of [52, 90, 300]) {
+    expect(next("main", later(minutes))).toEqual({ action: "none" });
+    expect(next("backup", later(minutes))).toEqual({ action: "none" });
+  }
+  orca.items["5"].push(answer("r", later(310)));
+  expect(next("main", later(321))).toMatchObject({ action: "record-answer", item: "5" });
+});
+
+test("a job whose chats resumed cards isn't absent", () => {
+  const { root, orca } = setup({ cards: [] });
+  const runner = runnerFor(orca);
+  const wt = createDelivery(root, "one", { item: "1" });
+  for (const minutes of [0, 20, 40]) {
+    park(wt, { item: "1", why: "x", now: later(minutes) });
+    orca.items["1"] = [question("q", later(minutes)), answer("q", later(minutes))];
+    const at = later(minutes + 11);
+    expect(checkNext(root, { job: "main", now: at, runner }).needed).toBe(true);
+    expect(nextAction(root, { job: "main", now: at, runner })).toMatchObject({ why: "answered" });
+    expect(unpark(wt, { now: at }).resumed).toBe(true);
+  }
+  expect(queueHealth(root, later(55)).absentJobs).toEqual([]);
+});
+
 describe("what an earlier try left behind", () => {
   const cards = [card(11, "card-a")];
 
-  test("an unregistered worktree on the card's branch is used again", () => {
-    const { root, next } = setup({ cards });
+  test("an unregistered worktree on the card's branch is used again, also after --retry", () => {
+    const { root, next, why } = setup({ cards });
     next("main", NOW);
     const wt = join(makeTempDir("servo-left-"), "card-a");
     git(root, "worktree", "add", "-q", "-b", "feat/card-a", wt, "main");
     expect(next("backup", later(31))).toMatchObject({ action: "start", worktree: wt });
+    const stuck = idOf(next("main", later(62)));
+    expect(why(11, later(63))).toContain(`servo next --retry ${stuck}`);
+    retryAction(root, stuck);
+    expect(next("main", later(64))).toMatchObject({ action: "start", try: 1, worktree: wt });
   });
 
   test("a worktree with a dead delivery claim is used again", () => {

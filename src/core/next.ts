@@ -12,6 +12,7 @@ import {
   absentSince,
   cardNumber,
   clockFrom,
+  forgetTries,
   isLive,
   loadQueue,
   readQueue,
@@ -28,7 +29,9 @@ const ANSWER_MS = 10 * 60_000;
 const REPEAT_MS = 30 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const MAX_UNANSWERED = 3;
-const QUESTION_KINDS = ["ask", "stuck", "error"];
+const QUESTION_KINDS = ["ask", "record", "stuck", "error"];
+/** Their answers are read from the item, so it must be known. */
+const APPROVAL_KINDS = ["ask", "record"];
 
 /** The main job runs on `agents.default`, the backup job on `agents.failover`. */
 export type Job = "main" | "backup";
@@ -197,7 +200,7 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
   for (const scope of new Set(cards.flatMap((card) => card.scope ?? []))) {
     const posted = queue.actions.findLast(
       (action) =>
-        action.key === `ask:#${scope.component}` &&
+        [`ask:#${scope.component}`, `record:#${scope.component}`].includes(action.key) &&
         action.mark === componentCode(root, scope) &&
         action.item !== null,
     );
@@ -373,7 +376,10 @@ function candidates(
     const registered = unstarted.get(number)?.worktree;
     const leftover = registered === undefined ? byBranch.get(branch) : undefined;
     // Only a worktree that an earlier try made is Servo's to use.
-    if (leftover !== undefined && !queue.actions.some((action) => action.key === key)) {
+    if (
+      leftover !== undefined &&
+      !queue.actions.some((action) => action.kind === "start" && action.card === number)
+    ) {
       skip(`Its branch ${branch} is checked out in a worktree that isn't registered for it.`);
       continue;
     }
@@ -415,7 +421,9 @@ function candidates(
     if (tries.live) {
       skip("Another chat is starting it.");
     } else if (tries.failed >= 2) {
-      skip("Two tries to start it failed.");
+      const stuck = queue.actions.findLast((action) => action.key === `stuck:${key}`);
+      const retry = stuck ? ` To try again: servo next --retry ${stuck.id}.` : "";
+      skip(`Two tries to start it failed.${retry}`);
       stuckStarts.push(start);
     } else if (rival) {
       skip(`It conflicts with #${rival.number} on exclusive label "${rival.label}".`);
@@ -565,7 +573,7 @@ export function settlePosted(
     );
     // Servo reads the answer from the item if it wakes no chat.
     requireCondition(
-      kind !== "ask" || (item !== null && /^\d+$/.test(item)),
+      !APPROVAL_KINDS.includes(kind) || (item !== null && /^\d+$/.test(item)),
       `Name the item that holds the question: servo next --posted ${id} --item <n>.`,
     );
     db.prepare("UPDATE next_actions SET settled_at = ?, item = ? WHERE id = ?").run(
@@ -581,15 +589,13 @@ export function settlePosted(
 export function retryAction(root: string, id: number): { retry: string } {
   const repoRoot = repoKey(root);
   return withWritableResourcesDb((db) => {
-    const { kind, key, mark } = findAction(db, repoRoot, id);
-    requireCondition(kind === "stuck", `Action ${id} is a ${kind}, not a stuck card.`);
-    const failed = key.slice("stuck:".length);
-    db.prepare("DELETE FROM next_actions WHERE repo_root = ? AND mark = ? AND key IN (?, ?)").run(
-      repoRoot,
-      mark,
-      key,
-      failed,
+    const { kind, key } = findAction(db, repoRoot, id);
+    const failed = key.replace(/^stuck:/, "");
+    requireCondition(
+      kind === "stuck" && failed !== key,
+      `Action ${id} isn't a stuck card that waits for a retry.`,
     );
+    forgetTries(db, repoRoot, [key, failed]);
     return { retry: failed };
   });
 }

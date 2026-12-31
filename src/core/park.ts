@@ -4,7 +4,7 @@ import { requireCondition } from "../adapters/git.ts";
 import { repoKey } from "./approvals.ts";
 import { loadBaseConfig } from "./config.ts";
 import { deliveries, usedSlots } from "./deliveries.ts";
-import { readQueue, waitingCard, type WaitingCard } from "./queue.ts";
+import { forgetTries, readQueue, waitingCard, type WaitingCard } from "./queue.ts";
 import { releaseLease, withWritableResourcesDb } from "./resources.ts";
 import { bindItem, loadActive } from "./run.ts";
 
@@ -59,9 +59,7 @@ export function unpark(root: string, options?: { now?: Date }): { resumed: boole
     if (usedSlots(deliveries(root, queue), queue, { now, except: worktree }) < maxDeliveries) {
       db.prepare("DELETE FROM waiting_cards WHERE worktree_path = ?").run(worktree);
       // The owner's answer is a new start, also for a card that had used up its tries.
-      db.prepare(
-        "DELETE FROM next_actions WHERE worktree_path = ? AND kind IN ('resume', 'stuck')",
-      ).run(worktree);
+      forgetTries(db, repoRoot, [`resume:${worktree}`, `stuck:resume:${worktree}`]);
       return { resumed: true };
     }
     db.prepare(
