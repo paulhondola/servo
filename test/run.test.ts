@@ -15,7 +15,7 @@ import { git, head } from "../src/adapters/git.ts";
 import { recordApproval, recordComponentDecision, repoKey } from "../src/core/approvals.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { update } from "../src/core/land.ts";
-import { restCard, waitingCard } from "../src/core/queue.ts";
+import { loadQueue, restCard, waitingCard } from "../src/core/queue.ts";
 import { withWritableResourcesDb } from "../src/core/resources.ts";
 import {
   BASE_LIMITS,
@@ -973,6 +973,7 @@ describe("one card of a shared spec per run", () => {
       ).run(repoKey(root), new Date().toISOString());
     });
     expect(start(wt, SHARED).queued).toBe(true);
+    expect(loadQueue(root).actions[0]?.settledAt).toEqual(expect.any(String));
   });
 
   test("a run started without a reservation isn't marked, and forgets an older run's waiting", () => {

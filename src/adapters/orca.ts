@@ -48,12 +48,16 @@ export interface OrcaWorkerSummary {
 export interface OrcaWorkersResult {
   available: boolean;
   workers: OrcaWorkerSummary[];
+  /** `bound` when Orca listed only the workers of the calling terminal's own run. */
+  scope?: string;
   warning?: string;
 }
 
 /** One entry of a bot item. A field that Orca didn't send in the expected form is `null` or empty. */
 export interface OrcaItemEvent {
   id: string;
+  /** Milliseconds since 1970. */
+  at: number | null;
   actor: string | null;
   text: string | null;
   answers: string | null;
@@ -296,9 +300,12 @@ export function listOrcaWorkers(options?: {
     });
   }
 
+  const { scope } = envelope.result;
+  const source = isRecord(scope) ? nonEmptyString(scope.source) : null;
   return {
     available: true,
     workers,
+    ...(source !== null ? { scope: source } : {}),
   };
 }
 
@@ -310,6 +317,7 @@ function parseItemEvent(raw: unknown): OrcaItemEvent {
   const questions = Array.isArray(ask.questions) ? ask.questions : [];
   return {
     id: typeof entry.id === "string" ? entry.id : "",
+    at: typeof entry.at === "number" ? entry.at : null,
     actor: typeof actor.kind === "string" ? actor.kind : null,
     text: typeof data.text === "string" ? data.text : null,
     answers: typeof data.answers === "string" ? data.answers : null,

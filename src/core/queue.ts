@@ -5,6 +5,7 @@ import { repoKey } from "./approvals.ts";
 import { releaseLease, withReadableResourcesDb, withWritableResourcesDb } from "./resources.ts";
 
 const RESERVATION_MS = 30 * 60_000;
+const CHECK_GAP_MS = 30 * 60_000;
 
 /** A card that waits for its owner and uses no slot. */
 export interface WaitingCard {
@@ -80,6 +81,33 @@ export function readQueue(db: Database, repoRoot: string): Queue {
   };
 }
 
+/**
+ * The moment from which silence counts: the start of the newest series of checks without a gap and
+ * without a cooldown of both agents. `null` while no check has run.
+ */
+export function clockFrom(root: string, now: Date): Date | null {
+  const repoRoot = repoKey(root);
+  return withReadableResourcesDb((db) => {
+    if (!hasTable(db, "next_checks")) {
+      return null;
+    }
+    const rows = db
+      .prepare(
+        "SELECT started_at, exhausted FROM next_checks WHERE repo_root = ? AND started_at <= ? ORDER BY started_at DESC",
+      )
+      .all(repoRoot, now.toISOString()) as { started_at: string; exhausted: number }[];
+    let from = now.getTime();
+    for (const row of rows) {
+      const at = Date.parse(row.started_at);
+      if (row.exhausted === 1 || from - at > CHECK_GAP_MS) {
+        break;
+      }
+      from = at;
+    }
+    return rows.length === 0 ? null : new Date(from);
+  }, null);
+}
+
 /** Read the queue without creating the database. */
 export function loadQueue(root: string): Queue {
   const repoRoot = repoKey(root);
@@ -111,6 +139,17 @@ export function reservedStart(root: string, card: string | undefined): boolean {
       action.card === number &&
       Date.now() - Date.parse(action.reservedAt) < 2 * RESERVATION_MS,
   );
+}
+
+/** The card runs now, so its reservations are used up and its tries start from zero. */
+export function settleStart(root: string, card: string | undefined): void {
+  if (reservedStart(root, card)) {
+    withWritableResourcesDb((db) => {
+      db.prepare(
+        "UPDATE next_actions SET settled_at = ? WHERE repo_root = ? AND kind = 'start' AND card = ?",
+      ).run(new Date().toISOString(), repoKey(root), cardNumber(card ?? null));
+    });
+  }
 }
 
 /** Stop waiting without asking for a slot, because landing needs no workers. */

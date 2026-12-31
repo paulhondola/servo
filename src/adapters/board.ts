@@ -156,6 +156,7 @@ export interface ReadyCard {
   title: string;
   priority: string | null;
   labels: string[];
+  open: boolean;
   component: number | null;
   /** What an approval of the component covers now, or `null` if it can't be approved. */
   scope: ComponentScope | null;
@@ -1090,6 +1091,7 @@ export function readyCards(
       title: issue.title,
       priority: snapshot.itemsByNumber.get(number)?.priority ?? null,
       labels,
+      open: issue.state.toUpperCase() === "OPEN",
       component,
       scope,
       skip,

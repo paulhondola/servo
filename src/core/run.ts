@@ -25,7 +25,7 @@ import { parseCardKey, sameCard } from "../adapters/board.ts";
 import { runHooks } from "../adapters/hooks.ts";
 import { requireApproval } from "./approvals.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
-import { endWaiting, reservedStart } from "./queue.ts";
+import { endWaiting, reservedStart, settleStart } from "./queue.ts";
 import { cardKeys, parsePlan, parseSpec, type DocumentHeaders, type Plan } from "./plan.ts";
 import {
   matchesUiGlobs,
@@ -1533,8 +1533,14 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
     ...(card !== undefined ? { card } : {}),
     ...(reservedStart(root, card) ? { queued: true as const } : {}),
   };
+  // The reservation holds the slot until the run exists.
+  const begin = (run: Run): Run => {
+    const saved = save(root, run);
+    settleStart(root, card);
+    return saved;
+  };
   if (inferredMode === "full") {
-    return save(root, {
+    return begin({
       mode: "full",
       ...origin,
       spec: effectivePath,
@@ -1556,7 +1562,7 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
     });
   }
 
-  return save(root, {
+  return begin({
     mode: "fast",
     ...origin,
     plan: effectivePath,

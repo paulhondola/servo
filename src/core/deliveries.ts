@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 
 import { cardNumber, isLive, type Queue, type WaitingCard } from "./queue.ts";
 import { collectRunHistoryPaths, load, readMergedRunHistory, type Run } from "./run.ts";
-import { listWorkspaces } from "./workspace.ts";
+import { listWorkspaces, type PhaseWorkspace } from "./workspace.ts";
 
 export const QUIET_MS = 60 * 60_000;
 
@@ -26,8 +26,12 @@ function progressMark(run: Run): string {
 }
 
 /** List every unfinished run of the repository. */
-export function deliveries(root: string, queue: Queue): Delivery[] {
-  return listWorkspaces(root).flatMap((workspace) => {
+export function deliveries(
+  root: string,
+  queue: Queue,
+  workspaces: readonly PhaseWorkspace[] = listWorkspaces(root),
+): Delivery[] {
+  return workspaces.flatMap((workspace) => {
     const run = load(workspace.root);
     if (!run || run.done) {
       return [];

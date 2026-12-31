@@ -26,6 +26,13 @@ import { loadBaseConfig, type BoardStatusKey, type ServoConfig } from "../src/co
 import { gatherContext } from "../src/core/context.ts";
 import { clearFailover, failoverStatus, setFailover } from "../src/core/failover.ts";
 import { gatherFleet } from "../src/core/fleet.ts";
+import {
+  chooseNext,
+  gatherFacts,
+  previewNext,
+  retryAction,
+  settlePosted,
+} from "../src/core/next.ts";
 import { park, unpark } from "../src/core/park.ts";
 import { land, landAnswer, landAsk, update } from "../src/core/land.ts";
 import { parsePlan, parseSpec } from "../src/core/plan.ts";
@@ -1337,6 +1344,23 @@ async function runGreenFlag(root: string, rest: string[]): Promise<unknown> {
   return record;
 }
 
+function runNext(root: string, args: readonly string[]): unknown {
+  const backup = args.includes("--backup");
+  const [mode, id, ...more] = args.filter((arg) => arg !== "--backup");
+  const usage =
+    "Usage: servo next [--backup], servo next --dry-run, or servo next --posted|--retry <id>.";
+  if (mode === undefined) {
+    return chooseNext(root, gatherFacts(root), { job: backup ? "backup" : "main", reserve: true })
+      .action;
+  }
+  requireCondition(!backup && more.length === 0, usage);
+  if (mode === "--dry-run" && id === undefined) {
+    return previewNext(root, gatherFacts(root));
+  }
+  requireCondition((mode === "--posted" || mode === "--retry") && /^\d+$/.test(id ?? ""), usage);
+  return mode === "--posted" ? settlePosted(root, Number(id)) : retryAction(root, Number(id));
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const [command, ...rest] = argv;
@@ -1878,6 +1902,11 @@ async function main(): Promise<void> {
     case "unpark": {
       requireCondition(rest.length === 0, "Usage: servo unpark.");
       printJson(runGuarded(root, token, argv, () => unpark(root)));
+      return;
+    }
+
+    case "next": {
+      printJson(runNext(root, rest));
       return;
     }
 

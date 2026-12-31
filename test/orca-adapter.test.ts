@@ -316,6 +316,7 @@ describe("readOrcaItem", () => {
   const event = (id: string): unknown => ({
     id,
     kind: "commented",
+    at: 1798673765203,
     actor: { kind: "owner" },
     data: { text: "Approve", answers: "e0" },
   });
@@ -341,6 +342,7 @@ describe("readOrcaItem", () => {
     ]);
     const result = readOrcaItem("3", { runner });
     expect(result.available && result.events.map((entry) => entry.id)).toEqual(["e1", "e2", "e3"]);
+    expect(result.available && result.events[0]?.at).toBe(1798673765203);
     expect(calls).toEqual([
       ["bot", "item", "show", "3", "--json"],
       ["bot", "item", "show", "3", "--after", "e2", "--json"],

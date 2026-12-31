@@ -411,6 +411,20 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
     ],
   },
   {
+    name: "next",
+    usage: "servo next [--backup] | --dry-run | --posted <id> | --retry <id>",
+    summary: "Choose and reserve the next action for approved work, and print it.",
+    requiresClaim: false,
+    requiresGitRepo: true,
+    mutatesState: true,
+    notes: [
+      "A reservation holds for 30 minutes. Do the action in that time, or it counts as a failed try.",
+      "--backup is for the second job, on [agents].failover. It takes second tries, and every try while [agents].default is in cooldown.",
+      "--dry-run shows both jobs' next action and why each other card waits. It reserves nothing.",
+      "--posted <id> records that an action's question is on its card. --retry <id> gives a stuck card two new tries.",
+    ],
+  },
+  {
     name: "review",
     usage: "servo review <report.json>",
     summary: "Ingest and validate a structured multi-role review report JSON file.",
