@@ -217,10 +217,22 @@ function findArchiveEntry(
   return match ? { detail: match.detail } : null;
 }
 
-function hasSurvivingRef(root: string, sha: string): boolean {
+/**
+ * Return true when `sha` outlives the worktree: on a local branch or tag, or on the fetched default
+ * branch. Other remote-tracking branches do not count, since the remote may already have deleted them.
+ */
+function hasSurvivingRef(root: string, sha: string, defaultBranch: string): boolean {
   try {
     return (
-      git(root, "for-each-ref", "--contains", sha, "refs/heads", "refs/tags").trim().length > 0
+      git(
+        root,
+        "for-each-ref",
+        "--contains",
+        sha,
+        "refs/heads",
+        "refs/tags",
+        `refs/remotes/origin/${defaultBranch}`,
+      ).trim().length > 0
     );
   } catch {
     return false;
@@ -801,13 +813,13 @@ export function validateWorkspaceRemoval(fromRoot: string, phase: string): Clean
   );
   const currentHead = head(resolvedTarget);
   requireCondition(
-    hasSurvivingRef(resolvedTarget, currentHead),
+    hasSurvivingRef(resolvedTarget, currentHead, config.defaultBranch),
     `Phase "${phase}" HEAD commit "${currentHead}" has no surviving branch or tag.`,
   );
   if (matchedArchive?.reportCommit !== undefined) {
     requireCondition(
-      hasSurvivingRef(resolvedTarget, matchedArchive.reportCommit),
-      `Phase "${phase}" retro report commit "${matchedArchive.reportCommit}" has no surviving branch or tag.`,
+      hasSurvivingRef(resolvedTarget, matchedArchive.reportCommit, config.defaultBranch),
+      `Phase "${phase}" retro report commit "${matchedArchive.reportCommit}" has no surviving branch or tag and is not on origin/${config.defaultBranch}.`,
     );
   }
 

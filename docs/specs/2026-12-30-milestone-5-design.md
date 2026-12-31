@@ -258,9 +258,13 @@ Guarded command (requires `SERVO_CLAIM`, verified via `withClaim`):
 1. **Path & commit validation:**
    - Validate `reportPath` is a safe relative `.md` path strictly inside `config.paths.retrosDir` (reject `..`, leading `/`, backslashes, symlinks).
    - Resolve live run with `includeArchive = false` and require `source.kind === "live" && realpath(source.root) === realpath(root)` (must archive from the original phase worktree).
-   - Verify `git ls-tree HEAD -- <reportPath>` is a regular file blob (`100644` or `100755`, never `120000`).
+   - Verify `git ls-tree HEAD -- <reportPath>` is a regular file blob (`100644` or `100755`, never `120000`) with no uncommitted changes.
    - Verify current branch is a non-detached separate branch (`reportBranch.length > 0 && reportBranch !== config.defaultBranch && reportBranch !== run.branch`).
    - Verify `reportPath` is a newly added file relative to `merge-base(origin/<defaultBranch>, HEAD)` (`git diff --diff-filter=A --name-only`).
+   - Or accept a report that is already merged, when all of these hold (squash, rebase, and merge commits alike):
+     - its blob at `HEAD` equals its blob at that merge base;
+     - the delivery PR's `mergeCommit` is an ancestor of that merge base and does not contain `reportPath`;
+     - its name is `YYYY-MM-DD-<slug>.md`, where `<slug>` is the phase or the delivery branch's slug (another phase's report can merge after the same delivery).
 2. **Optional `--scores <file>` & `--audit <file>` validation:**
    - Reject symlinks / non-regular files; parse strict JSON schemas:
      - `--scores`: `{ reviewers?: Array<{ role, confirmed, falseAlarm, missed, unchecked? }>, postMergeFixes?: number, laterFallout?: number }` (non-negative finite integers; `false_alarm` accepted as an input alias for `falseAlarm`, normalized to `falseAlarm`).
@@ -283,7 +287,7 @@ Shared read-only validator `validateWorkspaceRemoval(fromRoot, phase)` checks **
    - No active writer claim in `writer.sqlite` (`currentClaim(workspace.root) === undefined`).
    - No active `port_blocks` or `resource_leases` rows in `resources.sqlite` referencing `realpath(workspace.root)`.
 6. **Matching archive when `run.json` exists:** If `run.json` exists in `workspace.root`, an archive entry must exist in `<commonGitDir>/servo-delivery/archive/` matching `run.start` AND `run.branch` (preventing false positives from an older archived run with a reused slug).
-7. **Surviving refs:** Both `archive.report.commit` (when archived) AND `head(workspace.root)` must be contained by at least one local branch or tag (`git for-each-ref --contains <sha> refs/heads refs/tags`).
+7. **Surviving refs:** Both `archive.report.commit` (when archived) AND `head(workspace.root)` must be contained by at least one local branch or tag, or by `origin/<defaultBranch>` (`git for-each-ref --contains <sha> refs/heads refs/tags refs/remotes/origin/<defaultBranch>`). Other remote-tracking branches do not count, since the remote may already have deleted them.
 
 - **`servo retro check-cleanup <phase>`:** Runs `validateWorkspaceRemoval()` read-only and returns `{ ok: true, phase, worktreePath, branch, archivePath, nextAction: "orca worktree rm <selector>" }`.
 - **`servo workspace remove <phase>`:** Acquires the phase lock, runs `validateWorkspaceRemoval()`, and removes the worktree via `git worktree remove` (preserving safe fallback outside Orca).
@@ -535,7 +539,7 @@ All tests run offline with isolated `SERVO_STATE_HOME`, real temporary git repos
    - `servo dispatch record` claim enforcement, idempotent upsert, and `--spec-file` containment/symlink refusal.
    - `servo retro resolve`: live run, archived run, PR-only fallback, ambiguous refusal, unmerged PR refusal, `mergedBeforeReady`, and Orca `worker-list` + `orca search` discovery + `--no-orca` / offline degradation.
    - `servo retro audit`: Layer 3 verdicts (`verified`, `unverified_claim` proving user-prompt echo does NOT count as verification, `missed_required`, `not_applicable_claimed`, `transcript_unavailable`).
-   - `servo retro archive`: safe-path / symlink / branch / `--diff-filter=A` / regular-blob checks, idempotency vs. conflicting-key refusal, and automatic `telemetry.sqlite` write.
+   - `servo retro archive`: safe-path / symlink / branch / `--diff-filter=A` / regular-blob checks, reports merged before archiving, idempotency vs. conflicting-key refusal, and automatic `telemetry.sqlite` write.
    - `servo retro check-cleanup` & hardened `servo workspace remove`: refusal on ignored files, active claims, active `resources.sqlite` port/surface leases, unarchived or mismatched `run.start`, and dangling `HEAD` / retro commit; pass when all 7 gates hold.
    - `servo prepare retro`: post-`done` dispatch rendering, `retro` role failover routing, `--agent` override, untrusted data fencing, and `prompts/retro.md` inclusion.
 5. **`test/cli-schema.test.ts` & `test/setup.test.ts` updates:** Verify all new commands (`dispatch`, `retro`, `stats`, `watch`, `prepare retro`) match `bin/servo.ts` in 1:1 parity and `skills/servo-retro/SKILL.md` is auto-linked by `servo setup`.
@@ -548,7 +552,7 @@ All tests run offline with isolated `SERVO_STATE_HOME`, real temporary git repos
 2. `src/adapters/orca.ts` adds strictly read-only `worker-read` and `search` queries with bounded pagination, `ORCA_CLI_COMMAND` support, and graceful offline degradation (zero mutating Orca CLI calls in `src/`).
 3. `servo dispatch record` persists exact `dispatchId ↔ step/role/specFile` mappings under `SERVO_CLAIM`, and `Run.historyFile` prevents split `.jsonl` logs while merging legacy split logs cleanly.
 4. `servo retro resolve` locates live, archived, and PR-only merged deliveries with Orca worker/session locators; `servo retro audit` deterministically flags `unverified_claim`, `missed_required`, and `transcript_unavailable` without being fooled by injected prompt echoes.
-5. `servo retro archive` enforces branch, regular-file, newly-added, and idempotency invariants and records run metrics + optional reviewer scores and skill audits into `telemetry.sqlite`.
+5. `servo retro archive` enforces branch, regular-file, newly-added (or merged after this delivery), and idempotency invariants and records run metrics + optional reviewer scores and skill audits into `telemetry.sqlite`.
 6. `servo retro check-cleanup` and `servo workspace remove` enforce all 7 safety gates (clean tree, zero ignored files, zero active claims/leases, matching `run.start` archive, surviving refs).
 7. `telemetry.sqlite` (`runs`, `reviewer_scores`, `skill_audits`, `failover_events`), `servo stats`, and `servo watch` (`lessons/watch.jsonl`) operate atomically, honor `SERVO_STATE_HOME`, and work outside git repos.
 8. `servo prepare retro`, `prompts/retro.md`, `skills/servo-retro/SKILL.md`, `skills/servo-deliver/SKILL.md`, `skills/servo-cli/SKILL.md`, and `bot/SOUL.md` integrate cleanly with `servo setup` and `cli-schema.ts` parity tests.

@@ -1929,6 +1929,155 @@ describe("archiveRetro", () => {
   });
 });
 
+describe("a retro report merged before it is archived", () => {
+  afterEach(() => {
+    restoreFakeGh();
+  });
+
+  type MergeStyle = "merge" | "squash" | "rebase";
+
+  /** Land `source` on the default branch the way GitHub would, delete its remote branch, and return the merge commit. */
+  function land(main: string, source: string, style: MergeStyle): string {
+    git(main, "checkout", "main");
+    if (style === "merge") {
+      git(main, "merge", "--no-ff", "-m", `merge ${source}`, source);
+    } else if (style === "squash") {
+      git(main, "merge", "--squash", source);
+      git(main, "commit", "-m", `squash ${source}`);
+    } else {
+      // --no-ff rewrites the commits, as GitHub does.
+      git(main, "checkout", "--detach", source);
+      git(main, "rebase", "--no-ff", "main");
+      const rebased = head(main);
+      git(main, "checkout", "main");
+      git(main, "merge", "--ff-only", rebased);
+    }
+    git(main, "push", "origin", "main");
+    return head(main);
+  }
+
+  function setupDelivered(phase: string, style: MergeStyle = "merge", prNumber = 910) {
+    const setup = setupMergedWorktreeRun({ phase, prNumber, done: true });
+    commitFile(setup.main, "docs/retros/2026-12-01-older.md", "# Older\n", "older retro");
+    commitFile(setup.main, `docs/retros/2026-12-02-${phase}.md`, "# Old\n", "same-name old retro");
+    const mergeCommit = land(setup.main, setup.run.branch, style);
+    installFakeGh({ [String(prNumber)]: { ...setup.pr, mergeCommit: { oid: mergeCommit } } });
+    return { ...setup, mergeCommit };
+  }
+
+  /** Commit the report in two commits on `docs/retro-<phase>`, cut from the delivered default branch. */
+  function writeReport(wt: string, phase: string): string {
+    const reportPath = `docs/retros/2026-12-30-${phase}.md`;
+    git(wt, "checkout", "-b", `docs/retro-${phase}`, "origin/main");
+    commitFile(wt, reportPath, "# Retro\n", "docs: retro");
+    commitFile(wt, reportPath, "# Retro\n\nCorrected.\n", "docs: correct retro");
+    return reportPath;
+  }
+
+  for (const style of ["merge", "squash", "rebase"] as const) {
+    test(`${style}: archives from the original branch and after updating it to the default branch`, () => {
+      const { main, wt } = setupDelivered("late-retro", style);
+      const reportPath = writeReport(wt, "late-retro");
+      const written = head(wt);
+      land(main, "docs/retro-late-retro", style);
+
+      const archive = archiveRetro(wt, reportPath);
+      expect(archive.report).toEqual({ path: reportPath, commit: written });
+      expect(archiveRetro(wt, reportPath)).toEqual(archive);
+
+      rmSync(archiveDirectory(wt), { recursive: true });
+      git(wt, "reset", "--hard", "origin/main");
+      expect(archiveRetro(wt, reportPath).report.commit).toBe(git(wt, "rev-parse", "origin/main"));
+    });
+  }
+
+  test("refuses a report that is not this delivery's, or whose place after the delivery is unproven", () => {
+    const { main, wt, pr, mergeCommit } = setupDelivered("mine");
+    const reportPath = writeReport(wt, "mine");
+    land(main, "docs/retro-mine", "merge");
+    commitFile(main, "docs/retros/2026-12-30-other.md", "# Other\n", "retro of another phase");
+    commitFile(main, "docs/retros/2026-12-30-not-mine.md", "# Other\n", "similar phase name");
+    git(main, "push", "origin", "main");
+    git(wt, "reset", "--hard", "origin/main");
+
+    expect(() => archiveRetro(wt, "docs/retros/2026-12-01-older.md")).toThrow(
+      /before pull request #910/i,
+    );
+    expect(() => archiveRetro(wt, "docs/retros/2026-12-02-mine.md")).toThrow(
+      /before pull request #910/i,
+    );
+    expect(() => archiveRetro(wt, "docs/retros/2026-12-30-other.md")).toThrow(/-mine\.md/);
+    expect(() => archiveRetro(wt, "docs/retros/2026-12-30-not-mine.md")).toThrow(/-mine\.md/);
+
+    restoreFakeGh();
+    installFakeGh({ "910": { ...pr, mergeCommit: null } });
+    expect(() => archiveRetro(wt, reportPath)).toThrow(/merge commit/i);
+    restoreFakeGh();
+    installFakeGh({ "910": { ...pr, mergeCommit: { oid: "d".repeat(40) } } });
+    expect(() => archiveRetro(wt, reportPath)).toThrow(/does not contain .*merge commit/i);
+    expect(existsSync(archiveDirectory(wt))).toBe(false);
+
+    restoreFakeGh();
+    installFakeGh({ "910": { ...pr, mergeCommit: { oid: mergeCommit } } });
+    expect(archiveRetro(wt, reportPath).report.path).toBe(reportPath);
+  });
+
+  test("refuses a changed report and every branch the unmerged case refuses", () => {
+    const { main, wt, run } = setupDelivered("guarded");
+    const reportPath = writeReport(wt, "guarded");
+    const merged = land(main, "docs/retro-guarded", "merge");
+
+    writeRel(wt, reportPath, "# Uncommitted\n");
+    expect(() => archiveRetro(wt, reportPath)).toThrow(/uncommitted changes/i);
+    git(wt, "add", reportPath);
+    expect(() => archiveRetro(wt, reportPath)).toThrow(/uncommitted changes/i);
+    git(wt, "reset", "--hard", "origin/main");
+
+    commitFile(wt, reportPath, "# Rewritten after the merge\n", "rewrite retro");
+    expect(() => archiveRetro(wt, reportPath)).toThrow(/newly added.*changed/i);
+
+    git(wt, "checkout", "--detach", merged);
+    expect(() => archiveRetro(wt, reportPath)).toThrow(/detached/i);
+    git(main, "checkout", "--detach");
+    git(wt, "checkout", "main");
+    expect(() => archiveRetro(wt, reportPath)).toThrow(/cannot run on "main"/i);
+    git(wt, "checkout", run.branch);
+    git(wt, "merge", "--ff-only", "origin/main");
+    expect(() => archiveRetro(wt, reportPath)).toThrow(/delivery branch/i);
+  });
+
+  test("cleanup and resolve follow a merged report whose branches are gone, and refuse one that would be lost", () => {
+    const { main, wt, run } = setupDelivered("swept");
+    const reportPath = writeReport(wt, "swept");
+    const written = head(wt);
+    git(wt, "push", "origin", "docs/retro-swept");
+    archiveRetro(wt, reportPath);
+    git(wt, "checkout", run.branch);
+    git(wt, "branch", "-D", "docs/retro-swept");
+
+    // A leftover remote-tracking branch may already be deleted on GitHub, so it does not count.
+    expect(git(wt, "rev-parse", "origin/docs/retro-swept")).toBe(written);
+    expect(() => checkCleanup(main, "swept")).toThrow(/no surviving branch or tag/i);
+
+    // Merged on GitHub while the local default branch is still behind.
+    git(main, "checkout", "--detach");
+    git(main, "merge", "--no-ff", "-m", "merge retro", written);
+    git(main, "push", "origin", "HEAD:main");
+    git(main, "push", "origin", "--delete", "docs/retro-swept");
+    git(main, "checkout", "main");
+    expect(git(main, "for-each-ref", "--contains", written, "refs/heads", "refs/tags")).toBe("");
+
+    const resolved = resolveRetro(main, "swept", { noOrca: true });
+    expect(resolved.kind === "archive" && resolved.report).toEqual({
+      path: reportPath,
+      commit: written,
+    });
+    expect(checkCleanup(main, "swept").ok).toBe(true);
+    removeWorkspace(main, "swept");
+    expect(existsSync(wt)).toBe(false);
+  });
+});
+
 describe("checkCleanup & hardened removeWorkspace (7-point teardown gate)", () => {
   test("enforces all 7 teardown invariants and passes when every gate holds", () => {
     const { root: main } = createRepoWithOrigin();
