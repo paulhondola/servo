@@ -26,7 +26,7 @@ import { loadBaseConfig, type BoardStatusKey, type ServoConfig } from "../src/co
 import { gatherContext } from "../src/core/context.ts";
 import { clearFailover, failoverStatus, setFailover } from "../src/core/failover.ts";
 import { gatherFleet } from "../src/core/fleet.ts";
-import { land, update } from "../src/core/land.ts";
+import { land, landAnswer, landAsk, update } from "../src/core/land.ts";
 import { parsePlan, parseSpec } from "../src/core/plan.ts";
 import { prepare, prepareRetro, summarizePrepareOutcome } from "../src/core/prepare.ts";
 import {
@@ -1896,8 +1896,18 @@ async function main(): Promise<void> {
     }
 
     case "land": {
-      requireCondition(rest.length === 0, "Usage: servo land.");
-      printJson(runGuarded(root, token, argv, () => land(root)));
+      const [flag, itemId, ...more] = rest;
+      if (flag === "--ask" && itemId === undefined) {
+        printJson(landAsk(root));
+        return;
+      }
+      requireCondition(
+        flag === undefined || (flag === "--item" && itemId !== undefined && more.length === 0),
+        "Usage: servo land [--ask | --item <id>].",
+      );
+      printJson(
+        runGuarded(root, token, argv, () => (itemId ? landAnswer(root, itemId) : land(root))),
+      );
       return;
     }
 

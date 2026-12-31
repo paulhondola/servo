@@ -413,7 +413,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
   },
   {
     name: "land",
-    usage: "servo land",
+    usage: "servo land [--ask | --item <id>]",
     summary:
       "Verify Lands after dependencies, acquire per-repo land lock, and merge when approved.",
     requiresClaim: true,
@@ -421,7 +421,9 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
     mutatesState: true,
     notes: [
       "Automatically releases land:<repoRoot> on done, held, or ask.",
-      "Auto-merge requires a matching interactive TTY approval in approvals.sqlite.",
+      "Auto-merge requires a matching approval in approvals.sqlite.",
+      "--ask prints a question for a held PR and needs no claim; post it unchanged as a Needs you card.",
+      "--item <id> reads the owner's answer from Orca and merges the held PR at the commit it was asked about.",
     ],
   },
   {

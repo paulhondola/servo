@@ -81,6 +81,8 @@ export interface Landing {
   fixed: ("ci" | "review")[];
   hold?: string;
   resolving?: { target: string; conflicts: string[] };
+  /** The owner agreed to merge the held PR at `head`. */
+  ok?: { head: string; item: string; questionEvent: string; answerEvent: string };
 }
 
 export interface RecordedDispatch {
@@ -1771,6 +1773,13 @@ export function mergedMain(root: string, run: Run, defaultBranch?: string): stri
     : null;
 }
 
+/** The owner's OK covers `revision`, and no blocker is open. */
+export function ownerOk(run: Run, revision: string): boolean {
+  return (
+    run.landing?.ok?.head === revision && (!run.review || openBlockers(run.review).length === 0)
+  );
+}
+
 function nextAfterTasks(
   root: string,
   run: Run,
@@ -1835,6 +1844,9 @@ function nextAfterTasks(
     return undecided;
   }
   if (landing) {
+    if (landing.reviewed === revision && ownerOk(run, revision)) {
+      return { step: "land" };
+    }
     if (!landing.hold) {
       if (!run.autoMerge && landing.reviewed === revision) {
         return { step: "held", reason: "approval did not grant auto-merge", blockers: [] };

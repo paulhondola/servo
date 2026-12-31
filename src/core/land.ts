@@ -9,9 +9,11 @@ import {
   ownMerge,
   requireCondition,
 } from "../adapters/git.ts";
+import type { OrcaRunner } from "../adapters/orca.ts";
 import { findPr, tickTakesOver, type TakeoverResult } from "../adapters/github.ts";
 import { runHooks, type HookContext } from "../adapters/hooks.ts";
-import { findApproval } from "./approvals.ts";
+import { findApproval, repoKey } from "./approvals.ts";
+import { askCode, ownerAnswer, type Ask } from "./ask.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
 import { parsePlan } from "./plan.ts";
 import { acquireLease, releaseOwnLease } from "./resources.ts";
@@ -23,6 +25,7 @@ import {
   mergedMain,
   openBlockers,
   openDifferences,
+  ownerOk,
   pendingTask,
   runCardNumber,
   runLandsAfter,
@@ -566,6 +569,9 @@ export function land(root: string): LandResult {
         : landing.hold
           ? { hold: landing.hold }
           : {}),
+      ...(!resolving && landing.ok?.head === run.head
+        ? { ok: { ...landing.ok, head: mergeHead } }
+        : {}),
     };
     save(root, {
       ...run,
@@ -642,14 +648,15 @@ export function land(root: string): LandResult {
   if (run.ci?.head !== run.head || run.ci.result !== "passed") {
     return returnStatus(requireStatus(root));
   }
-  if (landing.hold) {
+  const agreed = ownerOk(run, run.head);
+  if (landing.hold && !agreed) {
     return returnStatus(requireStatus(root));
   }
   if (landing.reviewed !== run.head) {
     return returnStatus(requireStatus(root));
   }
 
-  if (!run.autoMerge) {
+  if (!run.autoMerge && !agreed) {
     save(root, {
       ...run,
       landing: { ...landing, hold: "approval did not grant auto-merge" },
@@ -661,7 +668,7 @@ export function land(root: string): LandResult {
   const artifactPath = run.mode === "full" ? run.spec! : run.plan!;
   const artifactBlob = run.mode === "full" ? run.specBlob! : run.planBlob!;
   const approval = findApproval(root, run.branch, artifactPath, artifactBlob, run.mode, run.card);
-  if (approval?.autoMerge !== true) {
+  if (approval?.autoMerge !== true && !agreed) {
     save(root, {
       ...run,
       landing: {
@@ -712,4 +719,55 @@ export function land(root: string): LandResult {
   releaseOwnLandLease(root);
   const sideEffects = runPostMergeSideEffects(root, doneRun, config);
   return { ...requireStatus(root, () => after), ...sideEffects };
+}
+
+/** Return the question about merging the held PR at its reviewed commit. */
+export function landAsk(root: string): Ask {
+  const current = requireStatus(root);
+  const { next, pr } = current;
+  requireCondition(
+    next.step === "held" && pr !== null,
+    `The PR isn't held; the next step is "${next.step}".`,
+  );
+  const count = next.blockers.length;
+  requireCondition(
+    count === 0,
+    `The PR has ${count} open ${count === 1 ? "blocker" : "blockers"}. Fix or waive ${count === 1 ? "it" : "them"} first.`,
+  );
+  const run = loadActive(root);
+  const code = askCode(["land", repoKey(root), pr.number, run.head]);
+  const waived = (run.review?.findings ?? []).filter(
+    (finding) => finding.severity === "blocker" && finding.waived,
+  );
+  return {
+    code,
+    comment: [
+      `${pr.url} is ready, but Servo didn't merge it by itself.`,
+      "",
+      `Reason: ${next.reason}`,
+      `Reviewed commit: ${run.head.slice(0, 8)}`,
+      ...waived.map((finding) => `Waived blocker: ${finding.problem} (${finding.waived})`),
+    ].join("\n"),
+    question: `Merge PR #${pr.number}, version ${code}?`,
+    options: [
+      { label: "Merge", detail: "Servo merges it now if every check still passes" },
+      { label: "Not now", detail: "The PR stays open and held" },
+    ],
+  };
+}
+
+/** Verify the owner's answer about the held PR's current commit, and land it if they agreed. */
+export function landAnswer(
+  root: string,
+  itemId: string,
+  options?: { runner?: OrcaRunner },
+): LandResult {
+  const { label, item, questionEvent, answerEvent } = ownerAnswer(itemId, landAsk(root), options);
+  if (label !== "Merge") {
+    return requireStatus(root);
+  }
+  const run = loadActive(root);
+  const ok = { head: run.head, item, questionEvent, answerEvent };
+  save(root, { ...run, landing: { ...run.landing!, ok } });
+  return land(root);
 }

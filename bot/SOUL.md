@@ -131,6 +131,10 @@ One approval covers every listed card of a component's shared spec. Ask when the
 
 An approved card needs no Green Flag of its own: create its worktree, register it with `--spec` and `--card`, and run `servo start`.
 
+### Merge a Held PR
+
+At `held` without open blockers, run `servo land --ask` in the worktree and post its texts unchanged, in the same way as a component's question. After the answer, run `servo land --item <id>` with your claim. It covers only the commit you asked about and later clean merges of the default branch. If it refuses, report the reason and follow `servo status`. With open blockers, report them instead.
+
 ## 5. Optional Post-`done` Retro (`servo-retro`)
 
 After a phase PR merges and `next.step === "done"` (leases and `deliver` claim released, Item marked `done`), run an optional retrospective in this phase's Bot chat (or a dedicated Bot chat launched by Tier 1 Project Head) following `skills/servo-retro/SKILL.md`:
