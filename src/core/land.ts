@@ -660,7 +660,7 @@ export function land(root: string): LandResult {
   const artifactLabel = run.mode === "full" ? "spec" : "plan";
   const artifactPath = run.mode === "full" ? run.spec! : run.plan!;
   const artifactBlob = run.mode === "full" ? run.specBlob! : run.planBlob!;
-  const approval = findApproval(root, run.branch, artifactPath, artifactBlob, run.mode);
+  const approval = findApproval(root, run.branch, artifactPath, artifactBlob, run.mode, run.card);
   if (approval?.autoMerge !== true) {
     save(root, {
       ...run,

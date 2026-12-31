@@ -389,6 +389,26 @@ function checkPlanRuleSubset(plan: Plan, allowedRuleFiles: readonly string[]): v
   );
 }
 
+/** Require an approval of the exact artifact. A component's covers only the default branch's own version. */
+function requireStartApproval(
+  root: string,
+  path: string,
+  blob: string,
+  mode: DeliveryMode,
+  card: string | undefined,
+  defaultBranch: string,
+): ReturnType<typeof requireApproval> {
+  const approval = requireApproval(root, branch(root), path, blob, mode, card);
+  if ("component" in approval) {
+    const base = git(root, "merge-base", `origin/${defaultBranch}`, "HEAD").trim();
+    requireCondition(
+      blobAt(root, "HEAD", path) === blobAt(root, base, path),
+      `The approval of component #${approval.component} covers ${path} from the default branch, and this branch's version differs from origin/${defaultBranch}.`,
+    );
+  }
+  return approval;
+}
+
 function needsAcceptance(root: string, run: Run, defaultBranch: string): string | null {
   if (run.mode === "full" && run.spec && run.specBlob) {
     try {
@@ -1377,7 +1397,14 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
       nextPlanReviewed = true;
     }
 
-    const approval = requireApproval(root, workBranch, targetPath, approvalBlob, current.mode);
+    const approval = requireStartApproval(
+      root,
+      targetPath,
+      approvalBlob,
+      current.mode,
+      card,
+      defaultBranch,
+    );
 
     if (current.mode === "full" && current.plan) {
       const plan = readCommittedPlan(root, current.plan);
@@ -1468,7 +1495,14 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
 
   fetchMain(root, defaultBranch);
   const artifactBlob = git(root, "rev-parse", `HEAD:${effectivePath}`).trim();
-  const approval = requireApproval(root, workBranch, effectivePath, artifactBlob, inferredMode);
+  const approval = requireStartApproval(
+    root,
+    effectivePath,
+    artifactBlob,
+    inferredMode,
+    card,
+    defaultBranch,
+  );
   const base = git(root, "rev-parse", defaultRef);
   requireCondition(
     isAncestor(root, base, "HEAD"),

@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { git, head } from "../src/adapters/git.ts";
-import { recordApproval, revokeApproval } from "../src/core/approvals.ts";
+import { recordApproval, recordComponentDecision, revokeApproval } from "../src/core/approvals.ts";
 import { ready } from "../src/adapters/github.ts";
 import { CORE_REVIEWERS } from "../src/core/config.ts";
 import { land, update } from "../src/core/land.ts";
@@ -688,6 +688,21 @@ console.log(JSON.stringify({ ok: true }));`,
     expect(git(root, "rev-parse", `HEAD:${specPath}`).trim()).not.toBe(specBlob);
     passCi(root);
     const gh = installFakeGh({ ...pr, headRefOid: merged.head });
+    expect(land(root).next.step).toBe("done");
+    expect(mergeCalls(gh)).toHaveLength(1);
+  });
+
+  test("a component approval merges a listed card", () => {
+    const { root } = createRepoWithOrigin();
+    const { specPath, specBlob, pr } = setupFullLanding(root, { inherited: true });
+    revokeApproval(root, "feat/demo-full", specPath);
+    recordComponentDecision(
+      root,
+      { component: 7, specPath, specBlob, cards: [{ number: 11, key: "card-a" }], ruleFiles: [] },
+      { source: "tty", isTty: true },
+    );
+    save(root, { ...load(root)!, card: "card-a, #11" });
+    const gh = installFakeGh(pr);
     expect(land(root).next.step).toBe("done");
     expect(mergeCalls(gh)).toHaveLength(1);
   });
