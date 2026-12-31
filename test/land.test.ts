@@ -301,6 +301,8 @@ function setupFullLanding(
   root: string,
   options?: {
     configToml?: string;
+    /** The spec is already on main, as for a card of a component. */
+    inherited?: boolean;
     autoMerge?: boolean;
     findings?: Review["findings"];
     hold?: string;
@@ -320,8 +322,14 @@ function setupFullLanding(
   }
   const specPath = "docs/specs/demo.md";
   const planPath = "docs/plans/demo.md";
-  git(root, "checkout", "-b", "feat/demo-full");
+  if (!options?.inherited) {
+    git(root, "checkout", "-b", "feat/demo-full");
+  }
   commitFile(root, specPath, makeSpec(), "add spec");
+  if (options?.inherited) {
+    git(root, "push", "origin", "main");
+    git(root, "checkout", "-b", "feat/demo-full");
+  }
   const specBlob = git(root, "rev-parse", `HEAD:${specPath}`).trim();
 
   recordApproval({
@@ -380,6 +388,16 @@ function setupFullLanding(
   });
 
   return { specPath, specBlob, planPath, planBlob, doneHead, mergeBase, pr };
+}
+
+/** Record a passed CI run for the run's current head. */
+function passCi(root: string): void {
+  const run = load(root)!;
+  save(root, { ...run, ci: { head: run.head, result: "passed", runId: 900, attempt: 1 } });
+}
+
+function mergeCalls(fakeGh: { readCalls: () => string[][] }): string[][] {
+  return fakeGh.readCalls().filter((args) => args[0] === "pr" && args[1] === "merge");
 }
 
 beforeEach(() => {
@@ -657,66 +675,40 @@ console.log(JSON.stringify({ ok: true }));`,
     expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(false);
   });
 
-  test("land rejects landing merges that alter the approved spec or plan and resets HEAD", () => {
-    // Full mode: landing merge changing approved spec cleanly (no git conflict).
-    {
-      const { root, origin } = createRepoWithOrigin();
-      const specPath = "docs/specs/demo.md";
-      const planPath = "docs/plans/demo.md";
-      commitFile(root, specPath, makeSpec(), "add spec on main");
-      git(root, "push", "origin", "main");
-      git(root, "checkout", "-b", "feat/demo-full");
-      recordApproval({
-        root,
-        artifactPath: specPath,
-        mode: "full",
-        autoMerge: true,
-        reviewPlan: false,
-        allowedRuleFiles: [],
-        source: "tty",
-        isTty: true,
-      });
-      start(root, specPath);
-      const planCommit = commitFile(root, planPath, makePlan(false), "add plan");
-      registerPhasePlan(root, planPath, planCommit);
-      writeRel(root, "src/feature.ts", "export const value = 2;\n");
-      writeRel(root, planPath, makePlan(true));
-      git(root, "add", "src/feature.ts", planPath);
-      git(root, "commit", "-m", "complete task 1");
-      const doneHead = head(root);
-      task(root, 1);
+  test("a card lands on the spec version it started with when main brings a newer one", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { specPath, specBlob, pr } = setupFullLanding(root, { inherited: true });
+    advanceOriginMain(origin, specPath, makeSpec("- Upstream spec edit."), "edit spec on main");
+    installFakeGh(pr);
 
-      const mergeBase = git(root, "merge-base", "origin/main", doneHead).trim();
-      const pr: FakePrState = {
-        number: 99,
-        url: "https://github.com/org/repo/pull/99",
-        state: "OPEN",
-        isDraft: false,
-        isCrossRepository: false,
-        baseRefName: "main",
-        headRefOid: doneHead,
-        mergeable: "MERGEABLE",
-      };
-      const cur = load(root)!;
-      save(root, {
-        ...cur,
-        pr: { url: pr.url, number: pr.number },
-        ci: { head: doneHead, result: "passed", runId: 205, attempt: 1 },
-      });
-      review(root, makeReviewReport(doneHead, mergeBase, CORE_REVIEWERS, []), pr);
-      const rev = load(root)!;
-      save(root, { ...rev, landing: { reviewed: doneHead, laps: 0, fixed: [] } });
+    land(root);
 
-      advanceOriginMain(origin, specPath, makeSpec("- Upstream spec edit."), "edit spec on main");
-      const fakeGh = installFakeGh(pr);
+    const merged = load(root)!;
+    expect(merged.specBlob).toBe(specBlob);
+    expect(git(root, "rev-parse", `HEAD:${specPath}`).trim()).not.toBe(specBlob);
+    passCi(root);
+    const gh = installFakeGh({ ...pr, headRefOid: merged.head });
+    expect(land(root).next.step).toBe("done");
+    expect(mergeCalls(gh)).toHaveLength(1);
+  });
 
-      expect(() => land(root)).toThrow(/changed the approved spec file/i);
-      expect(head(root)).toBe(doneHead);
-      expect(fakeGh.readCalls().some((args) => args[0] === "pr" && args[1] === "merge")).toBe(
-        false,
-      );
-    }
+  test("a card that puts the old spec back over main's newer one is refused", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { specPath, pr } = setupFullLanding(root, { inherited: true });
+    advanceOriginMain(origin, specPath, makeSpec("- Upstream spec edit."), "edit spec on main");
+    installFakeGh(pr);
+    land(root);
 
+    const reverted = commitFile(root, specPath, makeSpec(), "restore old spec");
+    const run = load(root)!;
+    save(root, { ...run, head: reverted, landing: { ...run.landing!, reviewed: reverted } });
+    passCi(root);
+    const gh = installFakeGh({ ...pr, headRefOid: reverted });
+    expect(() => land(root)).toThrow(/spec changed/i);
+    expect(mergeCalls(gh)).toHaveLength(0);
+  });
+
+  test("land rejects landing merges that alter the approved plan and resets HEAD", () => {
     // Fast mode: landing merge changing approved plan cleanly (no git conflict).
     {
       const { root, origin } = createRepoWithOrigin();

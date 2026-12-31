@@ -16,6 +16,7 @@ import { loadBaseConfig, type ServoConfig } from "./config.ts";
 import { parsePlan } from "./plan.ts";
 import { acquireLease, releaseOwnLease } from "./resources.ts";
 import {
+  blobAt,
   approvedPlan,
   checkFiles,
   loadActive,
@@ -31,6 +32,7 @@ import {
   type Landing,
   type Run,
   type Status,
+  specStands,
 } from "./run.ts";
 
 export interface LandResult extends Status {
@@ -86,18 +88,11 @@ function runPreLand(root: string, config: ServoConfig, context: HookContext): st
   return conflicts;
 }
 
-function blobAt(root: string, rev: string, filePath: string): string | null {
-  try {
-    return git(root, "rev-parse", `${rev}:${filePath}`).trim();
-  } catch {
-    return null;
-  }
-}
-
 function verifyArtifactsUnchanged(
   root: string,
   run: Run,
   target: string,
+  config: ServoConfig,
   checkPlanUnchanged: boolean,
 ): void {
   if (run.mode === "full") {
@@ -105,9 +100,8 @@ function verifyArtifactsUnchanged(
       Boolean(run.spec && run.specBlob),
       "Full-mode run is missing its approved spec binding.",
     );
-    const afterSpecBlob = blobAt(root, "HEAD", run.spec!);
     requireCondition(
-      afterSpecBlob === run.specBlob,
+      specStands(root, run, config.defaultBranch),
       `Merging ${target} changed the approved spec file ${run.spec}.`,
     );
   }
@@ -165,7 +159,7 @@ function verifyMergeCommit(
   }
 
   checkFiles(root, target, run.allowedRuleFiles, config);
-  verifyArtifactsUnchanged(root, run, target, options.checkPlanUnchanged);
+  verifyArtifactsUnchanged(root, run, target, config, options.checkPlanUnchanged);
 
   return [];
 }
@@ -680,7 +674,7 @@ export function land(root: string): LandResult {
 
   if (run.mode === "full") {
     requireCondition(
-      blobAt(root, "HEAD", run.spec!) === run.specBlob,
+      specStands(root, run, defaultBranch),
       "The spec changed since it was approved.",
     );
   }

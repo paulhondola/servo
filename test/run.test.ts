@@ -928,6 +928,35 @@ describe("one card of a shared spec per run", () => {
     }
   });
 
+  /** Start card-a, bind its plan, and leave a newer spec version on origin/main. */
+  function startedCardWithNewerSpec(): string {
+    const root = createRepoWithSpec();
+    const wt = cardWorktree(root, "card-a", "card-a, #11");
+    start(wt, SHARED);
+    const planPath = "docs/plans/card-a.md";
+    registerPhasePlan(wt, planPath, commitFile(wt, planPath, planMarkdown(), "add plan"));
+    commitFile(root, SHARED, `${SHARED_SPEC}3. \`card-b\`: three.\n`, "newer spec");
+    git(root, "push", "origin", "main");
+    return wt;
+  }
+
+  test("a card whose own commit changed an inherited spec is refused", () => {
+    const wt = startedCardWithNewerSpec();
+    commitFile(wt, SHARED, `${SHARED_SPEC}Mine.\n`, "edit spec");
+    expect(() => task(wt, 1)).toThrow(/spec changed/i);
+  });
+
+  test("start --accept keeps the pinned version after main changed the spec", () => {
+    const wt = startedCardWithNewerSpec();
+    const pinned = load(wt)!.specBlob;
+    git(wt, "fetch", "origin", "main");
+    git(wt, "merge", "--no-edit", "origin/main");
+    const run = start(wt, SHARED, { accept: true });
+    expect(git(wt, "rev-parse", `HEAD:${SHARED}`).trim()).not.toBe(pinned!);
+    expect(run.specBlob).toBe(pinned);
+    expect(run.head).toBe(head(wt));
+  });
+
   test("a spec for one card starts without a registered card", () => {
     const design = "## Design\n\n1. `score-sum`: add.\n2. `rank-sum`: rank.\n\n";
     const root = createRepoWithSpec(specMarkdown(design));

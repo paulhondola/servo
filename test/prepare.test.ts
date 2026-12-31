@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 
 import { git, head } from "../src/adapters/git.ts";
 import { recordApproval } from "../src/core/approvals.ts";
+import { update } from "../src/core/land.ts";
 import {
   parseAgentSpec,
   prepare,
@@ -348,6 +349,31 @@ describe("prepare", () => {
     expect(dispatches[0]!.specFile).toBe(plannerDispatch.specFile);
     expect(Array.isArray(dispatches[0]!.requiredSkills)).toBe(true);
     expect(Array.isArray(dispatches[0]!.recommendedSkills)).toBe(true);
+  });
+
+  test("a brief names the pinned spec when the checkout has a newer one", () => {
+    const specPath = "docs/specs/sample.md";
+    const { root } = initRepoWithOrigin({ extraFiles: { [specPath]: sampleSpec() } });
+    git(root, "checkout", "-b", "feat/sample");
+    recordApproval({
+      root,
+      artifactPath: specPath,
+      mode: "full",
+      autoMerge: false,
+      source: "chat",
+    });
+    const { specBlob } = start(root, specPath);
+    const brief = (): string =>
+      readFileSync(prepare(root, { step: "plan" }).batches[0]![0]!.specFile, "utf8");
+    expect(brief()).not.toContain("git cat-file blob");
+
+    git(root, "checkout", "main");
+    commitFile(root, specPath, `${sampleSpec()}\nNewer.\n`, "newer spec");
+    git(root, "push", "origin", "main");
+    git(root, "checkout", "feat/sample");
+    update(root);
+
+    expect(brief()).toContain(`git cat-file blob ${specBlob}`);
   });
 
   test("prepare task detects UI tasks via backticked paths and UI hints, injects implementer_ui + materialized repo:* skills, and fences run.notes", () => {
