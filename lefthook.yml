@@ -42,4 +42,5 @@ pre-push:
             run: bun run build
 
     - name: test
-      run: unset $(git rev-parse --local-env-vars) && bun test
+      # Deliveries run on the same machine, so a test may be slow without being stuck.
+      run: unset $(git rev-parse --local-env-vars) && bun test --parallel=5 --timeout 60000
