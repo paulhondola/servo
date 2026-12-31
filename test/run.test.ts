@@ -623,7 +623,7 @@ describe("servo delivery state machine", () => {
     expect(mergedMain(root, loadActive(root))).toBeNull();
   });
 
-  test("a known gap stops the run before CI and review until its owner decides, and can't be auto-deferred", () => {
+  test("a known gap lets CI and review go on, stops the run before ready until its owner decides, and can't be auto-deferred", () => {
     const { root } = createRepoWithOrigin();
     git(root, "checkout", "-b", "feat/known-gap");
     commitFile(root, "docs/plans/demo.md", planMarkdown(), "add plan");
@@ -656,6 +656,18 @@ describe("servo delivery state machine", () => {
 
     const gap = "Known gap: a 4 MiB line peaks at 442 MiB of memory. Breaks: none";
     note(root, gap);
+    expect(status(root, () => pr)).toMatchObject({
+      next: { step: "ci" },
+      undecided: [`1: ${gap}`],
+    });
+    const passed = { head: headRefOid, result: "passed" as const, runId: 1, attempt: 1 };
+    save(root, { ...loadActive(root), ci: passed });
+    expect(status(root, () => pr)?.next).toEqual({ step: "review" });
+    const review = { head: headRefOid, findings: [], reviewers: [] };
+    save(root, {
+      ...loadActive(root),
+      review: review as unknown as ReturnType<typeof loadActive>["review"],
+    });
     expect(status(root, () => pr)?.next).toEqual({
       step: "ask",
       reason: expect.stringContaining(`1: ${gap}`),
@@ -666,7 +678,13 @@ describe("servo delivery state machine", () => {
     expect(status(root, () => pr)?.next.step).toBe("ask");
 
     note(root, "Decided 1: owner: deferred to #7");
-    expect(status(root, () => pr)?.next).toEqual({ step: "ci" });
+    expect(status(root, () => pr)?.next).toEqual({ step: "ready" });
+    expect(status(root, () => pr)?.undecided).toBeUndefined();
+
+    // What the change should do is open here, so nothing can be reviewed yet.
+    note(root, "Differs from the spec: the limit is 8 MiB. Known gap: it is slow.");
+    save(root, { ...loadActive(root), ci: null });
+    expect(status(root, () => pr)?.next.step).toBe("ask");
   });
 
   test("registerPhasePlan binds workspace phase.json when run inside a linked worktree", () => {

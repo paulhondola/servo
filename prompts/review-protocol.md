@@ -17,6 +17,7 @@ Use the exact `base`, `mergeBase`, `head`, `scope`, `since`, source paths, and e
 - On a `since` or `hold-delta` follow-up review, inspect the narrowed diff given to you plus affected callers; `reviewed` means that assigned scope is covered.
 - When `resolvedConflicts` lists merges, read each `git show --remerge-diff` and check that both sides' changes survive the resolution. Your review may be the only one before the PR merges.
 - Read repository rules (`AGENTS.md`, `CLAUDE.md`, or equivalent), the pinned `spec`, the pinned `plan`, and any `notes` supplied in dispatch context.
+- The owner decides every `Known gap:` in the run notes before the PR is ready, so an undecided one isn't a finding. Report it only if it is worse than the note says or the note leaves a case out, and say what is missing.
 - Ignore unrelated pre-existing defects unless the change relies on them or worsens them.
 - In a delivery run, unfinished CI is not a review gap — landing gates require green CI separately. In a standalone review, note when CI has not finished. Identify any criterion that only a specific CI job can prove.
 - When running tests is safe and allowed, run only single targeted tests — CI runs the full suite.

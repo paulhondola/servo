@@ -37,6 +37,8 @@ export interface ServoCiConfig {
   fastWorkflow: string;
   slowJobs: readonly string[];
   earlyReviewOnShortJobs: boolean;
+  /** Globs of files that no CI job reads. */
+  untestedPaths: readonly string[];
 }
 
 export interface ServoReviewersConfig {
@@ -172,6 +174,7 @@ export const DEFAULT_CONFIG: Omit<ServoConfig, "name"> = deepFreeze({
     fastWorkflow: "",
     slowJobs: [],
     earlyReviewOnShortJobs: true,
+    untestedPaths: [],
   },
   reviewers: {
     preset: "core",
@@ -317,6 +320,17 @@ function readStringArray(
     );
     return item.trim();
   });
+}
+
+/** A glob that starts with "!" matches everything else, so it would let untested code count as tested. */
+function readUntestedPaths(rawCi: Record<string, unknown>, fallback: readonly string[]): string[] {
+  const globs = readStringArray(rawCi, "untested_paths", fallback, "ci.untested_paths");
+  const excluding = globs.find((glob) => glob.startsWith("!"));
+  requireCondition(
+    excluding === undefined,
+    `Config field "ci.untested_paths" can't exclude files: "${excluding}". List only the files that no CI job reads.`,
+  );
+  return globs;
 }
 
 function readBoolean(
@@ -778,6 +792,7 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
         base.ci.earlyReviewOnShortJobs,
         "ci.early_review_on_short_jobs",
       ),
+      untestedPaths: readUntestedPaths(rawCi, base.ci.untestedPaths),
     },
     reviewers: {
       preset,

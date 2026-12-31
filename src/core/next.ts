@@ -31,6 +31,8 @@ import { listWorkspaces, worktreesByBranch, type PhaseWorkspace } from "./worksp
 const ANSWER_MS = 10 * 60_000;
 /** A question that was posted but whose card still holds its slot is raised again after this. */
 const REPEAT_MS = 30 * 60_000;
+/** Owners often answer within minutes, so a fix doesn't take the slot of a card that just asked. */
+const FRESH_QUESTION_MS = 30 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const MAX_UNANSWERED = 3;
 const QUESTION_KINDS = ["ask", "record", "stuck", "error"];
@@ -152,6 +154,13 @@ function unfinishedFix(runs: readonly Delivery[]): Delivery | undefined {
   return runs.find((run) => isFix(run.card) && !run.waiting?.rests);
 }
 
+function freshQuestion(runs: readonly Delivery[], now: Date): Delivery | undefined {
+  return runs.find(
+    ({ waiting }) =>
+      waiting && !waiting.rests && now.getTime() - Date.parse(waiting.parkedAt) < FRESH_QUESTION_MS,
+  );
+}
+
 /** Registered worktrees that have a card and no run, by card number. */
 function unstartedWorktrees(
   workspaces: readonly PhaseWorkspace[],
@@ -231,6 +240,7 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
     config.fixes.maxIssues > 0 &&
     usedSlots(runs, queue, { now }) < config.concurrency.maxDeliveries &&
     !unfinishedFix(runs) &&
+    !freshQuestion(runs, now) &&
     !queue.actions.some((action) => action.kind === "fix" && isLive(action, now));
   // Someone works on these, or they had their tries today.
   const busy = new Set([
@@ -491,6 +501,12 @@ function candidates(
   if (unfinished && config.fixes.maxIssues > 0) {
     skipped.push({ card: "small bugs", why: `The fix in ${unfinished.worktree} is unfinished.` });
   }
+  const asked = freshQuestion(runs, now);
+  if (asked && !unfinished && config.fixes.maxIssues > 0) {
+    const name = asked.card ?? asked.worktree;
+    const why = `${name} asked its owner something, so its slot stays free for 30 minutes.`;
+    skipped.push({ card: "small bugs", why });
+  }
   for (const { bugs, failed } of spentFixes(queue, now)) {
     if (failed) {
       const names = bugs.map((number) => `#${number}`).join(", ");
@@ -503,6 +519,7 @@ function candidates(
   if (
     first &&
     !unfinished &&
+    !asked &&
     !reservedFixes &&
     slotIsFree &&
     starts.length === 0 &&

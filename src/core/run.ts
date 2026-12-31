@@ -185,6 +185,8 @@ export interface Status {
   next: Next;
   rounds: Run["rounds"];
   notes: string[];
+  /** Notes that wait for the owner's decision, each with its number. */
+  undecided?: string[];
   pr: PullRequestLike | null;
   landing?: Landing;
   resolved?: string[];
@@ -193,6 +195,7 @@ export interface Status {
 }
 
 const KNOWN_GAP = /\bKnown gap:/;
+const SPEC_DIFFERENCE = /\bDiffers from the spec:/;
 const NEEDS_DECISION = /\b(?:Differs from the spec|Known gap):/;
 const DECIDED = /^Decided (\d+):/;
 const RULE_FILES_LINE = /^\*\*Rule files changed(?::\*\*|\*\*:)/;
@@ -1920,6 +1923,14 @@ export function openDifferences(run: Run): number[] {
   );
 }
 
+/** The open notes that hold back CI and review: what the change should do isn't settled. A known gap only holds back `ready`. */
+export function openSpecDifferences(run: Run): number[] {
+  return openDifferences(run).filter((num) => SPEC_DIFFERENCE.test(run.notes[num - 1]!));
+}
+
+const numbered = (run: Run, open: readonly number[]): string[] =>
+  open.map((num) => `${num}: ${run.notes[num - 1]}`);
+
 /** Return unwaived, undeferred blocker findings from `review`. */
 export function openBlockers(review: Review): Finding[] {
   return review.findings.filter(
@@ -2003,10 +2014,10 @@ function nextAfterTasks(
           step: "ask",
           reason:
             "These differences from the spec and known gaps still need a decision:\n" +
-            open.map((num) => `${num}: ${run.notes[num - 1]}`).join("\n"),
+            numbered(run, open).join("\n"),
         }
       : null;
-  if (undecided && !landing) {
+  if (undecided && !landing && openSpecDifferences(run).length > 0) {
     return undecided;
   }
   if (run.ci?.head !== revision) {
@@ -2024,10 +2035,10 @@ function nextAfterTasks(
       ...(blockers.length > 0 ? { blockers } : {}),
     };
   }
-  if (undecided) {
-    return undecided;
-  }
   if (landing) {
+    if (undecided) {
+      return undecided;
+    }
     if (landing.reviewed === revision && ownerOk(run, revision)) {
       return { step: "land" };
     }
@@ -2052,7 +2063,7 @@ function nextAfterTasks(
     return { step: "review", ...(run.review?.head ? { since: run.review.head } : {}) };
   }
   const blockers = openBlockers(run.review);
-  return blockers.length > 0 ? { step: "fix-review", blockers } : { step: "ready" };
+  return blockers.length > 0 ? { step: "fix-review", blockers } : (undecided ?? { step: "ready" });
 }
 
 /** Compute the deterministic next delivery step for `root`, using `findPrFn` for PR state when provided. */
@@ -2067,6 +2078,7 @@ export function status(
   const lookupPr = findPrFn ?? (() => null);
   const config = loadBaseConfig(root, run.base, run.allowedRuleFiles);
   const deferred = run.review?.findings.filter((finding) => finding.deferred) ?? [];
+  const undecided = numbered(run, openDifferences(run));
   const report = (next: Next, pr: PullRequestLike | null = null): Status => ({
     mode: run.mode,
     ...(run.spec ? { spec: run.spec } : {}),
@@ -2078,6 +2090,7 @@ export function status(
     next,
     rounds: run.rounds,
     notes: run.notes,
+    ...(undecided.length > 0 ? { undecided } : {}),
     pr,
     ...(run.landing ? { landing: run.landing } : {}),
     ...(run.resolved ? { resolved: run.resolved } : {}),
