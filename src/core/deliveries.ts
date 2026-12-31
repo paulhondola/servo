@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 
-import { cardNumber, isLive, starts, type Queue, type WaitingCard } from "./queue.ts";
+import { isLive, starts, type Queue, type WaitingCard } from "./queue.ts";
 import { collectRunHistoryPaths, load, readMergedRunHistory, type Run } from "./run.ts";
 import { listWorkspaces, type PhaseWorkspace } from "./workspace.ts";
 
@@ -12,6 +12,8 @@ export interface Delivery {
   branch: string;
   card: string | null;
   item: string | null;
+  /** The bugs of a fix. */
+  fixes: readonly number[];
   /** Started by Servo, so Servo may resume it. */
   own: boolean;
   /** Changes with every accepted step, and not with notes, dispatches or refusals. */
@@ -44,6 +46,7 @@ export function deliveries(
         branch: run.branch,
         card: run.card ?? workspace.card ?? null,
         item: run.itemId ?? null,
+        fixes: run.fixes ?? [],
         own: Boolean(run.itemId || run.queued),
         mark: progressMark(run),
         lastEntryAt: history.entries.at(-1)?.at ?? null,
@@ -74,8 +77,8 @@ export function usedSlots(
     if (!isLive(action, now) || (except !== undefined && action.worktree === except)) {
       return false;
     }
-    return action.kind === "start"
-      ? !runs.some((run) => starts(action, cardNumber(run.card)))
+    return action.kind === "start" || action.kind === "fix"
+      ? !runs.some((run) => starts(action, run.card))
       : action.kind === "resume" &&
           runs.some((run) => run.waiting && run.worktree === action.worktree);
   });

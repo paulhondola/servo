@@ -207,8 +207,9 @@ if (args[0] === "issue") {
   const label = args[args.indexOf("--label") + 1];
   console.log(JSON.stringify(board.cards
     .filter((card) => !card.closed && card.labels?.includes(label))
-    .map(({ number, title, labels, author }) => ({
-      number, title, labels: labels.map((name) => ({ name })), author: { login: author ?? "octocat" },
+    .map(({ number, title, labels, author, parent, blockedBy }) => ({
+      number, title, body: "", parent: parent ? { number: parent } : null,
+      blockedBy: { nodes: (blockedBy ?? []).map((number) => ({ number, state: "OPEN" })) }, labels: labels.map((name) => ({ name })), author: { login: author ?? "octocat" },
     }))));
   process.exit(0);
 }

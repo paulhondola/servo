@@ -1123,6 +1123,14 @@ export interface Bug {
   title: string;
 }
 
+interface ListedBug extends Bug {
+  body: string;
+  labels: { name: string }[];
+  author: { login: string };
+  parent?: { number: number } | null;
+  blockedBy?: { nodes?: { state: string }[] | null } | null;
+}
+
 /**
  * Up to `[fixes].max_issues` open bugs of the board's owner, by priority and number, without those in
  * `busy`. Anyone can open an issue in a public repository, so nobody else's counts.
@@ -1144,15 +1152,16 @@ export function fixableBugs(root: string, config: ServoConfig, busy: ReadonlySet
       "--limit",
       "100",
       "--json",
-      "number,title,labels,author",
+      "number,title,body,labels,author,parent,blockedBy",
     ),
-  ) as (Bug & { labels: { name: string }[]; author: { login: string } })[];
+  ) as ListedBug[];
   const excluded = [laterLabel, IDEA_LABEL, NEEDS_PLANNING_LABEL, ...board.exclusiveLabels];
-  const candidates = issues.filter(({ number, labels, author }) => {
+  const candidates = issues.filter(({ number, labels, author, blockedBy }) => {
     const names = labels.map(({ name }) => name);
     return (
       author.login.toLowerCase() === owner.toLowerCase() &&
       !busy.has(number) &&
+      !blockedBy?.nodes?.some((node) => node.state.toUpperCase() === "OPEN") &&
       !excluded.some((label) => hasLabel(names, label))
     );
   });
@@ -1161,7 +1170,28 @@ export function fixableBugs(root: string, config: ServoConfig, busy: ReadonlySet
   }
   const slug = resolveRepoSlug(root);
   const snapshot = loadProjectSnapshot(root, config, slug, { requireAll: true });
+  const { inProgress, inReview, done } = board.statuses;
+  const taken = [inProgress, inReview, done].map((status) => status.toLowerCase());
   const itemOf = ({ number }: Bug) => snapshot.itemsByNumber.get(number);
+  const cardKeysOf = new Map<number, string[]>();
+  /** A card that its component's spec names waits for the approval of that component. */
+  const isPlanned = (bug: ListedBug): boolean => {
+    if (!bug.parent) {
+      return false;
+    }
+    let keys = cardKeysOf.get(bug.parent.number);
+    if (!keys) {
+      const component = fetchComponent(root, slug, bug.parent.number);
+      try {
+        keys = cardKeys(readSharedSpec(root, config, slug, component).content);
+      } catch {
+        // Without its spec, nobody can say that the bug needs no approval.
+        return true;
+      }
+      cardKeysOf.set(bug.parent.number, keys);
+    }
+    return keys.includes(deriveCardKey(bug.number, bug) ?? "");
+  };
   const bugs: Bug[] = [];
   for (const bug of candidates.sort((a, b) =>
     byPriority(
@@ -1172,16 +1202,9 @@ export function fixableBugs(root: string, config: ServoConfig, busy: ReadonlySet
     if (bugs.length === config.fixes.maxIssues) {
       break;
     }
-    if (itemOf(bug)?.statusName?.toLowerCase() === board.statuses.inProgress.toLowerCase()) {
-      continue;
+    if (!taken.includes(itemOf(bug)?.statusName?.toLowerCase() ?? "") && !isPlanned(bug)) {
+      bugs.push({ number: bug.number, title: bug.title.replace(/\s+/g, " ").trim() });
     }
-    const issue = fetchIssue(root, slug, bug.number);
-    try {
-      judgeCard(config, issue, snapshot);
-    } catch {
-      continue;
-    }
-    bugs.push({ number: bug.number, title: bug.title.replace(/\s+/g, " ").trim() });
   }
   return bugs;
 }

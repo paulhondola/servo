@@ -26,11 +26,10 @@ const REFUSED = [
   "servo next --check",
   "servo next --posted",
   "servo next --retry",
+  "servo next --release",
   "orca orchestration send",
   "orca orchestration worker-start",
-  "orca automations create",
-  "orca automations edit",
-  "orca automations run",
+  "orca automations",
 ];
 
 describe("the Head's settings", () => {

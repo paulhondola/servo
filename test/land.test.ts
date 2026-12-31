@@ -1860,6 +1860,41 @@ describe("landing a fix of small bugs", () => {
     expect(mergeCalls(gh)).toHaveLength(0);
   });
 
+  test("counts every line of a renamed file, and none that came with the default branch", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const pr = setupFix(root, ON.replace("12", "2"));
+    advanceOriginMain(origin, "BIG.md", "line\n".repeat(50), "grow main");
+    git(root, "fetch", "-q", "origin");
+    git(root, "merge", "-q", "--no-edit", "origin/main");
+    git(root, "mv", "README.md", "READ.md");
+    git(root, "commit", "-qm", "rename");
+    const run = load(root)!;
+    const base = git(root, "rev-parse", "origin/main");
+    save(root, {
+      ...run,
+      base,
+      head: head(root),
+      landing: { ...run.landing!, reviewed: head(root) },
+    });
+    passCi(root);
+    installFakeGh({ ...pr, headRefOid: head(root) });
+    // One line of src/feature.ts, and the only line of README.md twice.
+    const reason = "the change has 3 lines, more than a small fix (2)";
+    expect(land(root).next).toMatchObject({ step: "held", reason });
+  });
+
+  test("waits for the owner when it has a binary file", () => {
+    const { root } = createRepoWithOrigin();
+    const pr = setupFix(root);
+    commitFile(root, "logo.png", "\0\0", "add a picture");
+    const run = load(root)!;
+    save(root, { ...run, head: head(root), landing: { ...run.landing!, reviewed: head(root) } });
+    passCi(root);
+    const gh = installFakeGh({ ...pr, headRefOid: head(root) });
+    expect(land(root).next).toMatchObject({ reason: expect.stringContaining("binary file") });
+    expect(mergeCalls(gh)).toHaveLength(0);
+  });
+
   test("waits for the owner once the default branch turns fixes off", () => {
     const { root, origin } = createRepoWithOrigin();
     const pr = setupFix(root);

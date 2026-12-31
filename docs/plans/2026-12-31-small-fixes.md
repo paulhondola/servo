@@ -21,11 +21,11 @@
 
 ## Review Focus
 
-- A bug that somebody else wrote, or that got its label from somebody else, is never chosen.
+- A bug that somebody else wrote is never chosen.
 - The setting is turned off while a fix run is going: it must not merge by itself.
 - A dropped bug: the plan has fewer bugs than the reservation, possibly without the first one.
 - Failing `gh` during the choice is an error, never "no bugs".
-- A fix run that is parked, stalled or held still counts as the one fix run.
+- A fix run that is parked, stalled or held still counts as the one fix run, until its owner leaves it alone.
 
 ---
 

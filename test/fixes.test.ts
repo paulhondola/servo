@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { git } from "../src/adapters/git.ts";
 import { loadBaseConfig } from "../src/core/config.ts";
+import { recordApproval } from "../src/core/approvals.ts";
+import { usedSlots } from "../src/core/deliveries.ts";
+import { chooseNext, releaseFix } from "../src/core/next.ts";
 import { park } from "../src/core/park.ts";
-import { loadQueue } from "../src/core/queue.ts";
+import { loadQueue, reservedStart, restCard, settleStart } from "../src/core/queue.ts";
 import { withWritableResourcesDb } from "../src/core/resources.ts";
-import { start } from "../src/core/run.ts";
-import { registerCurrentWorkspace } from "../src/core/workspace.ts";
+import { load, runCards, start } from "../src/core/run.ts";
+import { registerCurrentWorkspace, stateDirectory } from "../src/core/workspace.ts";
 import {
   BOARD_CONFIG,
   commitFile,
@@ -89,6 +92,40 @@ describe("which bugs are taken", () => {
   });
 });
 
+describe("bugs of a component", () => {
+  test("a card that the spec names waits for its approval, whatever its status", () => {
+    const named = (number: number, key: string, status: string): BoardCard =>
+      card(number, key, { labels: ["bug"], status });
+    const { next } = setup({
+      cards: [named(11, "card-a", "Backlog"), named(12, "card-b", "Ready")],
+      approved: false,
+      config: ON,
+    });
+    expect(next()).toMatchObject({ action: "ask-approval" });
+    expect(next()).toEqual({ action: "none" });
+  });
+
+  test("any other bug is taken, whatever its status", () => {
+    const { next, why } = setup({
+      cards: [bug(30, { parent: 7, status: "Ready" }), bug(31, { parent: 7 })],
+      approved: false,
+      config: ON,
+    });
+    expect(why(30)).toBeUndefined();
+    expect(next()).toMatchObject({ action: "fix", bugs: [{ number: 30 }, { number: 31 }] });
+  });
+
+  test("a bug waits when the spec of its component can't be read", () => {
+    const { next, board, gh } = setup({
+      cards: [bug(30, { parent: 7 }), bug(31)],
+      approved: false,
+      config: ON,
+    });
+    gh.publish({ ...board, components: { 7: "No spec yet" } });
+    expect(next()).toMatchObject({ action: "fix", bugs: [{ number: 31 }] });
+  });
+});
+
 describe("the setting", () => {
   test("is off unless the default branch turns it on", () => {
     const { root, next, gh } = setup({ cards: [bug(22)] });
@@ -125,42 +162,75 @@ describe("when a fix is chosen", () => {
     expect(next()).toEqual({ action: "none" });
   });
 
-  test("not while an earlier fix is unfinished, even one that waits for the owner", () => {
-    const { root, next } = setup({ slots: 3, cards: [bug(22), bug(23)], config: ON });
+  test("not while an earlier fix is unfinished, until its owner leaves it alone", () => {
+    const { root, next, facts } = setup({ slots: 3, cards: [bug(22), bug(23)], config: ON });
     const fix = createDelivery(root, "one", {
       card: "fixes, #22",
       item: "1",
       change: { fixes: [22] },
     });
     park(fix, { item: "1", why: "held" });
-    expect(next()).toEqual({ action: "none" });
+    const { action, skipped } = chooseNext(root, facts(), { job: "main", reserve: false });
+    expect(action).toEqual({ action: "none" });
+    expect(skipped).toContainEqual({
+      card: "small bugs",
+      why: `The fix in ${fix} is unfinished.`,
+    });
+    restCard(fix, "1");
+    expect(next()).toMatchObject({ action: "fix", bugs: [{ number: 23 }] });
   });
 });
 
 describe("tries", () => {
-  test("two a day, and then nobody is asked", () => {
-    const { next } = setup({ cards: [bug(22), bug(23)], config: ON });
-    expect(next("main", minutesBefore(100))).toMatchObject({ action: "fix", try: 1 });
-    expect(next("main", minutesBefore(60))).toEqual({ action: "none" });
-    expect(next("backup", minutesBefore(60))).toMatchObject({ action: "fix", try: 2 });
-    expect(next("main", minutesBefore(20))).toEqual({ action: "none" });
-    expect(next("backup", minutesBefore(20))).toEqual({ action: "none" });
-    const tomorrow = minutesBefore(-24 * 60);
-    expect(next("main", tomorrow)).toMatchObject({ action: "fix", try: 1 });
+  test("two a day of 90 minutes each, then other bugs come next, and nobody is asked", () => {
+    const { next, why } = setup({
+      cards: [bug(22), bug(23)],
+      config: "[fixes]\nmax_issues = 1\n",
+    });
+    expect(next("main", minutesBefore(300))).toMatchObject({ card: "fixes, #22", try: 1 });
+    expect(next("backup", minutesBefore(215))).toEqual({ action: "none" });
+    expect(next("main", minutesBefore(205))).toEqual({ action: "none" });
+    expect(next("backup", minutesBefore(205))).toMatchObject({ card: "fixes, #22", try: 2 });
+    expect(next("main", minutesBefore(100))).toMatchObject({ card: "fixes, #23", try: 1 });
+    expect(why(22)).toContain("failed today");
+    expect(next("main", minutesBefore(-24 * 60))).toMatchObject({ card: "fixes, #22", try: 1 });
   });
 
-  test("a second try uses the worktree that the first one made", () => {
+  test("a released fix frees its slot, and its bugs come back another day", () => {
+    const { root, next } = setup({ slots: 1, cards: [bug(22)], config: ON });
+    const { id } = next() as { id: number };
+    releaseFix(root, id);
+    expect(usedSlots([], loadQueue(root), { now: NOW })).toBe(0);
+    expect(next()).toEqual({ action: "none" });
+    expect(next("main", minutesBefore(-24 * 60))).toMatchObject({ action: "fix" });
+    expect(() => releaseFix(root, id)).toThrow("isn't a reserved fix");
+  });
+
+  test("the worktree of an earlier fix is used again, whichever bug it was for", () => {
     const { root, next } = setup({ cards: [bug(22)], config: ON });
-    expect(next("main", minutesBefore(40))).toMatchObject({ action: "fix", worktree: null });
-    const left = createWorktree(root, "bugs-22", "fixes, #22");
-    expect(next("backup", NOW)).toMatchObject({ action: "fix", try: 2, worktree: left });
+    const left = createWorktree(root, "bugs-99", "fixes, #99");
+    expect(next()).toMatchObject({ worktree: left, branch: "feat/bugs-99", card: "fixes, #22" });
+  });
+});
+
+describe("worktrees of others", () => {
+  test("an approved card never gets the worktree of a fix with its number", () => {
+    const { root, next } = setup({ cards: [card(11, "card-a")], config: ON });
+    createWorktree(root, "bugs-11", "fixes, #11");
+    expect(next()).toMatchObject({ action: "start", card: "card-a, #11", worktree: null });
+  });
+
+  test("a bug that the owner has a worktree for is left out, and the others are taken", () => {
+    const { root, next } = setup({ cards: [bug(22), bug(23)], config: ON });
+    createWorktree(root, "login", "login, #22");
+    expect(next()).toMatchObject({ worktree: null, bugs: [{ number: 23 }] });
   });
 });
 
 describe("starting a fix", () => {
   const PLAN = "docs/plans/fix.md";
   const plan = (header: string, task = "Change `src/a.ts`."): string =>
-    `# Fixes\n\n${header}\n\n### Task 1: Fix it\n\n- [ ] ${task}\n`;
+    `# Fixes\n\n${header}\n\n### Task 1: Fix it\n\n- [ ] ${task}\n\n### Task 2: And that\n\n- [ ] Do it\n`;
 
   /** The chat of a chosen fix has its worktree and has committed `text` as its plan. */
   function begin(text: string, config = ON): { root: string; worktree: string } {
@@ -183,6 +253,58 @@ describe("starting a fix", () => {
       allowedRuleFiles: [],
     });
     expect(loadQueue(root).actions.every((action) => action.settledAt !== null)).toBe(true);
+    expect(runCards(worktree, load(worktree)!)).toEqual([22, 23]);
+  });
+
+  test("uses a reservation only once", () => {
+    const { worktree } = begin(plan("**Fixes:** #22"));
+    start(worktree, PLAN);
+    rmSync(join(stateDirectory(worktree), "run.json"));
+    expect(() => start(worktree, PLAN)).toThrow("no reserved fix");
+  });
+
+  test("refuses a branch that already has other changes", () => {
+    const { worktree } = begin(plan("**Fixes:** #22"));
+    commitFile(worktree, "src/own.ts", "x\n");
+    expect(() => start(worktree, PLAN)).toThrow("also changes src/own.ts");
+  });
+
+  test("starts after a rebase when main moved", () => {
+    const { root, worktree } = begin(plan("**Fixes:** #22"));
+    commitFile(root, "OTHER.md", "x\n");
+    git(root, "push", "-q", "origin", "main");
+    expect(() => start(worktree, PLAN)).toThrow("doesn't contain the current origin/main");
+    git(worktree, "rebase", "-q", "origin/main");
+    expect(start(worktree, PLAN).fixes).toEqual([22]);
+  });
+
+  test("a run by hand for one of the bugs doesn't use up the reservation", () => {
+    const { root } = begin(plan("**Fixes:** #22"));
+    settleStart(root, "by-hand, #23");
+    expect(reservedStart(root, "by-hand, #23")).toBe(false);
+    expect(reservedStart(root, "fixes, #23")).toBe(true);
+  });
+
+  test("once the owner approved a changed plan, only that approval counts", () => {
+    const { worktree } = begin(plan("**Fixes:** #22"));
+    start(worktree, PLAN);
+    commitFile(worktree, PLAN, plan("**Fixes:** #22", "Change `src/b.ts`."));
+    expect(() => start(worktree, PLAN, { accept: true })).toThrow("No green-flag approval");
+    recordApproval({
+      root: worktree,
+      artifactPath: PLAN,
+      mode: "fast",
+      autoMerge: true,
+      source: "tty",
+      isTty: true,
+    });
+    expect(start(worktree, PLAN, { accept: true }).fixes).toBeUndefined();
+  });
+
+  test("a longer path that ends in the name of a changed file is another file", () => {
+    const { root, worktree } = begin(plan("**Fixes:** #22", "Change `docs/README.md`."));
+    writeFileSync(join(root, "README.md"), "edited\n");
+    expect(start(worktree, PLAN).fixes).toEqual([22]);
   });
 
   test("may leave bugs out, even the first one", () => {
@@ -194,6 +316,12 @@ describe("starting a fix", () => {
   test.each([
     ["a bug that wasn't reserved", plan("**Fixes:** #22, #24"), "#24"],
     ["no bugs", plan("**Goal:** fix"), "names no bugs"],
+    ["more bugs than tasks", plan("**Fixes:** #22, #23").replace(/### Task 2[^]*/, ""), "2 bugs"],
+    [
+      "a budget for real runs",
+      plan("**Fixes:** #22\n**Approved runs:** 3 Claude runs"),
+      "approved runs",
+    ],
     ["a rule file", plan("**Fixes:** #22\n**Rule files changed:** `AGENTS.md`"), "rule file"],
   ])("refuses a plan with %s", (_name, text, refusal) => {
     const { worktree } = begin(text);

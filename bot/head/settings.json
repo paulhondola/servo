@@ -82,16 +82,14 @@
       "Bash(servo next --posted *)",
       "Bash(servo next --retry)",
       "Bash(servo next --retry *)",
+      "Bash(servo next --release)",
+      "Bash(servo next --release *)",
       "Bash(orca orchestration send)",
       "Bash(orca orchestration send *)",
       "Bash(orca orchestration worker-start)",
       "Bash(orca orchestration worker-start *)",
-      "Bash(orca automations create)",
-      "Bash(orca automations create *)",
-      "Bash(orca automations edit)",
-      "Bash(orca automations edit *)",
-      "Bash(orca automations run)",
-      "Bash(orca automations run *)"
+      "Bash(orca automations)",
+      "Bash(orca automations *)"
     ]
   }
 }
