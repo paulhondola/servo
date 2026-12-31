@@ -25,6 +25,7 @@ import { parseCardKey, sameCard } from "../adapters/board.ts";
 import { runHooks } from "../adapters/hooks.ts";
 import { requireApproval } from "./approvals.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
+import { endWaiting, reservedStart } from "./queue.ts";
 import { cardKeys, parsePlan, parseSpec, type DocumentHeaders, type Plan } from "./plan.ts";
 import {
   matchesUiGlobs,
@@ -112,6 +113,8 @@ export interface Run {
   plan?: string;
   planBlob?: string;
   itemId?: string;
+  /** Started from a `servo next` reservation, so Servo may resume it before its item is bound. */
+  queued?: true;
   /** The one card this run builds, as registered or as named by its spec or plan. */
   card?: string;
   allowedRuleFiles: string[];
@@ -1524,10 +1527,16 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
     review: { heads: [], limit: BASE_LIMITS.review },
   };
 
+  // An earlier run in this worktree may still be listed as waiting.
+  endWaiting(root);
+  const origin = {
+    ...(card !== undefined ? { card } : {}),
+    ...(reservedStart(root, card) ? { queued: true as const } : {}),
+  };
   if (inferredMode === "full") {
     return save(root, {
       mode: "full",
-      ...(card !== undefined ? { card } : {}),
+      ...origin,
       spec: effectivePath,
       specBlob: artifactBlob,
       allowedRuleFiles: [...approval.allowedRuleFiles],
@@ -1549,7 +1558,7 @@ export function start(root: string, artifactPath?: string, options?: { accept?: 
 
   return save(root, {
     mode: "fast",
-    ...(card !== undefined ? { card } : {}),
+    ...origin,
     plan: effectivePath,
     planBlob: artifactBlob,
     allowedRuleFiles: [...approval.allowedRuleFiles],

@@ -1,0 +1,136 @@
+import type { Database } from "bun:sqlite";
+import { realpathSync } from "node:fs";
+
+import { repoKey } from "./approvals.ts";
+import { releaseLease, withReadableResourcesDb, withWritableResourcesDb } from "./resources.ts";
+
+const RESERVATION_MS = 30 * 60_000;
+
+/** A card that waits for its owner and uses no slot. */
+export interface WaitingCard {
+  worktree: string;
+  item: string;
+  why: string;
+  parkedAt: string;
+  /** The owner answered, but no slot was free yet. */
+  answeredAt: string | null;
+  /** The owner chose to leave the PR open, so nothing resumes the card. */
+  rests: boolean;
+}
+
+/** Return the issue number in a card such as `<key>, #<number>`. */
+export function cardNumber(card: string | null): number | null {
+  const match = /#(\d+)\b/.exec(card ?? "");
+  return match ? Number(match[1]) : null;
+}
+
+export interface QueuedAction {
+  id: number;
+  key: string;
+  kind: string;
+  mark: string;
+  card: number | null;
+  worktree: string | null;
+  reservedAt: string;
+  settledAt: string | null;
+}
+
+export interface Queue {
+  waiting: WaitingCard[];
+  actions: QueuedAction[];
+}
+
+function hasTable(db: Database, name: string): boolean {
+  return (
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== null
+  );
+}
+
+/** Read the repository's waiting cards and reservations, oldest first. */
+export function readQueue(db: Database, repoRoot: string): Queue {
+  // A database from before these tables has nothing in the queue.
+  if (!hasTable(db, "waiting_cards") || !hasTable(db, "next_actions")) {
+    return { waiting: [], actions: [] };
+  }
+  const waiting = db
+    .prepare("SELECT * FROM waiting_cards WHERE repo_root = ? ORDER BY parked_at")
+    .all(repoRoot) as Record<string, string | number | null>[];
+  const actions = db
+    .prepare("SELECT * FROM next_actions WHERE repo_root = ? ORDER BY id")
+    .all(repoRoot) as Record<string, string | number | null>[];
+  return {
+    waiting: waiting.map((row) => ({
+      worktree: String(row.worktree_path),
+      item: String(row.item),
+      why: String(row.why),
+      parkedAt: String(row.parked_at),
+      answeredAt: row.answered_at === null ? null : String(row.answered_at),
+      rests: row.rests === 1,
+    })),
+    actions: actions.map((row) => ({
+      id: Number(row.id),
+      key: String(row.key),
+      kind: String(row.kind),
+      mark: String(row.mark),
+      card: row.card === null ? null : Number(row.card),
+      worktree: row.worktree_path === null ? null : String(row.worktree_path),
+      reservedAt: String(row.reserved_at),
+      settledAt: row.settled_at === null ? null : String(row.settled_at),
+    })),
+  };
+}
+
+/** Read the queue without creating the database. */
+export function loadQueue(root: string): Queue {
+  const repoRoot = repoKey(root);
+  return withReadableResourcesDb<Queue>((db) => readQueue(db, repoRoot), {
+    waiting: [],
+    actions: [],
+  });
+}
+
+/** Return the waiting state of the worktree at `root`, or `null`. */
+export function waitingCard(root: string): WaitingCard | null {
+  const worktree = realpathSync(root);
+  return loadQueue(root).waiting.find((card) => card.worktree === worktree) ?? null;
+}
+
+/** A reservation holds its place for 30 minutes. After that its try has failed. */
+export function isLive(action: QueuedAction, now: Date): boolean {
+  return (
+    action.settledAt === null && now.getTime() - Date.parse(action.reservedAt) < RESERVATION_MS
+  );
+}
+
+/** A run belongs to Servo when its card was reserved within the last hour, which covers both tries. */
+export function reservedStart(root: string, card: string | undefined): boolean {
+  const number = cardNumber(card ?? null);
+  return loadQueue(root).actions.some(
+    (action) =>
+      action.kind === "start" &&
+      action.card === number &&
+      Date.now() - Date.parse(action.reservedAt) < 2 * RESERVATION_MS,
+  );
+}
+
+/** Stop waiting without asking for a slot, because landing needs no workers. */
+export function endWaiting(root: string): void {
+  if (waitingCard(root)) {
+    withWritableResourcesDb((db) => {
+      db.prepare("DELETE FROM waiting_cards WHERE worktree_path = ?").run(realpathSync(root));
+    });
+  }
+}
+
+/** Leave a held PR to its owner, who chose not to merge it now. */
+export function restCard(root: string, item: string): void {
+  const now = new Date().toISOString();
+  withWritableResourcesDb((db) => {
+    db.prepare(
+      `INSERT INTO waiting_cards VALUES (?, ?, ?, 'The owner left the PR open.', ?, ?, 1)
+       ON CONFLICT(worktree_path) DO UPDATE SET
+         why = excluded.why, answered_at = excluded.answered_at, rests = 1`,
+    ).run(realpathSync(root), repoKey(root), item, now, now);
+  });
+  releaseLease(root, "all");
+}

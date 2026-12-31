@@ -26,6 +26,7 @@ import { loadBaseConfig, type BoardStatusKey, type ServoConfig } from "../src/co
 import { gatherContext } from "../src/core/context.ts";
 import { clearFailover, failoverStatus, setFailover } from "../src/core/failover.ts";
 import { gatherFleet } from "../src/core/fleet.ts";
+import { park, unpark } from "../src/core/park.ts";
 import { land, landAnswer, landAsk, update } from "../src/core/land.ts";
 import { parsePlan, parseSpec } from "../src/core/plan.ts";
 import { prepare, prepareRetro, summarizePrepareOutcome } from "../src/core/prepare.ts";
@@ -1861,6 +1862,23 @@ async function main(): Promise<void> {
         return;
       }
       throw new Error("Usage: servo item bind <id>.");
+    }
+
+    case "park": {
+      const usage = "Usage: servo park --item <id> --why <text>.";
+      const [first, item, second, why, ...more] = rest;
+      requireCondition(
+        first === "--item" && item && second === "--why" && why && more.length === 0,
+        usage,
+      );
+      printJson(runGuarded(root, token, argv, () => park(root, { item, why })));
+      return;
+    }
+
+    case "unpark": {
+      requireCondition(rest.length === 0, "Usage: servo unpark.");
+      printJson(runGuarded(root, token, argv, () => unpark(root)));
+      return;
     }
 
     case "review": {

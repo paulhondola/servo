@@ -12,9 +12,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { git, head } from "../src/adapters/git.ts";
-import { recordApproval, recordComponentDecision } from "../src/core/approvals.ts";
+import { recordApproval, recordComponentDecision, repoKey } from "../src/core/approvals.ts";
 import { loadConfig } from "../src/core/config.ts";
 import { update } from "../src/core/land.ts";
+import { restCard, waitingCard } from "../src/core/queue.ts";
+import { withWritableResourcesDb } from "../src/core/resources.ts";
 import {
   BASE_LIMITS,
   approvedPlan,
@@ -959,6 +961,27 @@ describe("one card of a shared spec per run", () => {
     const other = unapprovedWorktree(root, "card-b", "card-b, #12");
     expect(() => start(other, SHARED)).toThrow(/No green-flag approval covers/);
     expect(load(other)).toBeNull();
+  });
+
+  test("a run started from a reservation is Servo's own before its item is bound", () => {
+    const root = createRepoWithSpec();
+    approveComponent(root);
+    const wt = unapprovedWorktree(root, "card-a", "card-a, #11");
+    withWritableResourcesDb((db) => {
+      db.prepare(
+        "INSERT INTO next_actions VALUES (NULL, ?, 'start:#11', 'start', '', 11, NULL, ?, NULL)",
+      ).run(repoKey(root), new Date().toISOString());
+    });
+    expect(start(wt, SHARED).queued).toBe(true);
+  });
+
+  test("a run started without a reservation isn't marked, and forgets an older run's waiting", () => {
+    const root = createRepoWithSpec();
+    approveComponent(root);
+    const wt = unapprovedWorktree(root, "card-a", "card-a, #11");
+    restCard(wt, "7");
+    expect(start(wt, SHARED).queued).toBeUndefined();
+    expect(waitingCard(wt)).toBeNull();
   });
 
   test("a branch can't start on an older approved version", () => {

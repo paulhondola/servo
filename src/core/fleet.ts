@@ -6,8 +6,10 @@ import { listOrcaWorkers, type OrcaRunner, type OrcaWorkerSummary } from "../ada
 import { repoKey } from "./approvals.ts";
 import { currentClaim, type Activity } from "./claim.ts";
 import { loadBaseConfig } from "./config.ts";
+import { deliveries, usedSlots } from "./deliveries.ts";
 import { failoverStatus, type FailoverStatus } from "./failover.ts";
 import { parsePlan, parseSpec } from "./plan.ts";
+import { loadQueue, type WaitingCard } from "./queue.ts";
 import { listLeases, type ExclusiveLeaseRow, type PortBlockRow } from "./resources.ts";
 import { load, runLandsAfter, status, type PullRequestLike, type Run } from "./run.ts";
 import { listWorkspaces, type DeliveryMode, type PhaseWorkspace } from "./workspace.ts";
@@ -33,6 +35,8 @@ export interface FleetWorkspaceEntry {
   dirty: boolean | null;
   nextStep: string | null;
   itemId: string | null;
+  /** What the card waits for from its owner. It uses no slot meanwhile. */
+  waiting: WaitingCard | null;
   pr: PullRequestLike | null;
   landsAfter: string[];
   claim: FleetClaimSummary | null;
@@ -226,6 +230,7 @@ export function gatherFleet(
     }
   }
 
+  const queue = loadQueue(root);
   const activeWorkersByRoot = groupActiveWorkers(workersResult.workers);
   const prLookup = options?.noGithub ? () => null : (options?.findPr ?? findPr);
 
@@ -244,6 +249,7 @@ export function gatherFleet(
       dirty: null,
       nextStep: null,
       itemId: null,
+      waiting: null,
       pr: null,
       landsAfter: [],
       claim: null,
@@ -261,6 +267,8 @@ export function gatherFleet(
         entry.spec = run.spec ?? entry.spec;
         entry.plan = run.plan ?? entry.plan;
         entry.itemId = run.itemId ?? null;
+        entry.waiting =
+          (entry.active && queue.waiting.find((card) => card.worktree === wsRoot)) || null;
         entry.landsAfter = runLandsAfter(ws.root, run);
         const runStatus = status(ws.root, prLookup);
         if (runStatus) {
@@ -280,7 +288,15 @@ export function gatherFleet(
 
   const maxConcurrent = config.concurrency.maxDeliveries;
   const activeDeliveries = workspaces.filter((ws) => ws.active).length;
-  const availableSlots = Math.max(0, maxConcurrent - activeDeliveries);
+  let availableSlots = 0;
+  try {
+    const now = options?.now ?? new Date();
+    const used = usedSlots(deliveries(root, queue), queue, { now });
+    availableSlots = Math.max(0, maxConcurrent - used);
+  } catch (error: unknown) {
+    const reason = error instanceof Error ? error.message : String(error);
+    warnings.push(`Free slots are unknown, because a run can't be read: ${reason}`);
+  }
 
   return {
     repoRoot,

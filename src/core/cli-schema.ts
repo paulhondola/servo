@@ -388,6 +388,29 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
     ],
   },
   {
+    name: "park",
+    usage: "servo park --item <id> --why <text>",
+    summary: "Set a card aside until its owner answers the question on its Bot item.",
+    requiresClaim: true,
+    requiresGitRepo: true,
+    mutatesState: true,
+    notes: [
+      "Releases the worktree's ports, surfaces and landing lock. The claim and the worktree stay.",
+      "A waiting card uses no slot, and servo prepare gives it no workers.",
+    ],
+  },
+  {
+    name: "unpark",
+    usage: "servo unpark",
+    summary: "Continue a waiting card after its owner's answer, if a slot is free.",
+    requiresClaim: true,
+    requiresGitRepo: true,
+    mutatesState: true,
+    notes: [
+      "With resumed: false the card is marked as answered, and servo next resumes it before it starts a new one.",
+    ],
+  },
+  {
     name: "review",
     usage: "servo review <report.json>",
     summary: "Ingest and validate a structured multi-role review report JSON file.",

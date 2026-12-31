@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { git, head } from "../src/adapters/git.ts";
 import { recordApproval } from "../src/core/approvals.ts";
 import { update } from "../src/core/land.ts";
+import { park } from "../src/core/park.ts";
 import {
   parseAgentSpec,
   prepare,
@@ -22,6 +23,7 @@ import {
   type PrepareManifest,
   type AgentSpec,
 } from "../src/core/prepare.ts";
+import { endWaiting } from "../src/core/queue.ts";
 import { load, round, save, start, type PullRequestLike, type Review } from "../src/core/run.ts";
 import { stateDirectory } from "../src/core/workspace.ts";
 
@@ -231,6 +233,12 @@ describe("prepare", () => {
       "full",
     );
     const run = save(root, { ...start(root, "docs/specs/sample.md"), card: CARD });
+
+    park(root, { item: "3", why: "Which name?" });
+    expect(() => prepare(root, { step: "plan" })).toThrow(
+      /waits for the owner: Which name\?.*servo unpark/,
+    );
+    endWaiting(root);
 
     const planManifest = prepare(root, { step: "plan" });
     expectCard(planManifest);

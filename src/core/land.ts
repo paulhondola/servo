@@ -16,6 +16,7 @@ import { findApproval, repoKey } from "./approvals.ts";
 import { askCode, ownerAnswer, type Ask } from "./ask.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
 import { parsePlan } from "./plan.ts";
+import { endWaiting, restCard } from "./queue.ts";
 import { acquireLease, releaseOwnLease } from "./resources.ts";
 import {
   blobAt,
@@ -778,10 +779,13 @@ export function landAnswer(
 ): LandResult {
   const { label, item, questionEvent, answerEvent } = ownerAnswer(itemId, landAsk(root), options);
   if (label !== "Merge") {
+    restCard(root, item);
     return requireStatus(root);
   }
   const run = loadActive(root);
   const ok = { head: run.head, item, questionEvent, answerEvent };
   save(root, { ...run, landing: { ...run.landing!, ok } });
+  // Landing needs CI and no workers, so it doesn't wait for a slot.
+  endWaiting(root);
   return land(root);
 }
