@@ -38,7 +38,13 @@ describe("the Head's settings", () => {
       expect(deny).toContain(`Bash(${command} *)`);
     }
     // The same commands with options before the subcommand, such as `gh pr -R <repo> merge`.
-    for (const command of ["gh pr * merge", "gh pr * review", "git * push"]) {
+    for (const command of [
+      "gh * pr merge",
+      "gh * pr review",
+      "gh pr * merge",
+      "gh pr * review",
+      "git * push",
+    ]) {
       expect(deny).toContain(`Bash(${command})`);
       expect(deny).toContain(`Bash(${command} *)`);
     }
