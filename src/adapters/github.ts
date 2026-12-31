@@ -4,6 +4,7 @@ import {
   checkFiles,
   CONFLICT_HOLD,
   conflictHold,
+  hasRead,
   knownBlockers,
   load,
   loadActive,
@@ -833,7 +834,7 @@ export async function ready(
     // A full review at this commit has read the resolved conflicts. Otherwise the hold reviewers
     // read everything since the first of them.
     const roles = config.reviewers.holdRoles;
-    const covered = new Set(latest.review?.coverage.map((entry) => entry.role));
+    const covered = new Set(latest.review?.coverage.filter(hasRead).map((entry) => entry.role));
     const checked =
       Boolean(latest.resolved?.length) &&
       roles.length > 0 &&

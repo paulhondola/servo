@@ -186,7 +186,7 @@ A card **waits for Paul** when its next step needs an answer: `ask`, `held`, `re
 
 **A resolved conflict merges by itself.** After an agent resolves a conflict, or fixes something while landing, the `correctness`, `requirements` and `testing` reviewers read that change. If they leave no blocker open and CI is green, Servo merges. The PR waits for Paul only when:
 
-- a blocker was waived, or one is still open after its fix;
+- a blocker was waived, or one is still open after its fix (a later fix can still close it);
 - the conflict changed a protected file, or a pre-land hook reported it, such as two uses of one database version;
 - the conflict was resolved outside Servo's steps, so Servo can't tell what it touched;
 - the approval didn't allow merging, or the repo has no `hold_roles`.

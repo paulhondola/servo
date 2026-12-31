@@ -4,6 +4,7 @@ import { loadBaseConfig, type ServoConfig } from "./config.ts";
 import {
   loadActive,
   openBlockers,
+  hasRead,
   pendingTask,
   reviewersCanClear,
   save,
@@ -37,7 +38,7 @@ export function requiredRoles(
   openBlockerRoles: Set<string>,
 ): string[] {
   if (run.landing?.hold) {
-    return [...new Set(config.reviewers.holdRoles)];
+    return [...new Set([...config.reviewers.holdRoles, ...openBlockerRoles])];
   }
   if (!run.review?.head) {
     return [...new Set([...config.reviewers.activeCore, ...config.reviewers.extra])];
@@ -378,6 +379,13 @@ export function review(
     };
   });
 
+  const unread = normalizedCoverage.filter(
+    (entry) => neededRoles.includes(entry.role) && !hasRead(entry),
+  );
+  requireCondition(
+    unread.length === 0,
+    `Review is incomplete: ${unread.map(({ role, status }) => `${role} reported "${status}"`).join(", ")}. Run these reviewers again.`,
+  );
   const missingRoles = neededRoles.filter((role) => !seenRoles.has(role));
   requireCondition(
     missingRoles.length === 0,

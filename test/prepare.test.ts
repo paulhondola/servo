@@ -603,10 +603,11 @@ describe("prepare", () => {
     expect(byRole.get("performance")!.scope).toBe("since");
     expect(byRole.get("performance")!.since).toBe(taskHead);
 
-    // 3. Held landing review: dispatches hold_roles with scope "hold-delta"
+    // 3. Held landing review: dispatches hold_roles and open blockers' roles with scope "hold-delta"
     save(root, {
       ...run,
       head: nextHead,
+      resolved: [nextHead],
       ci: { head: nextHead, result: "passed", runId: 101, attempt: 1 },
       review: prevReview,
       landing: {
@@ -621,8 +622,10 @@ describe("prepare", () => {
       "correctness",
       "requirements",
       "testing",
+      "performance",
     ]);
     for (const d of held.batches.flat()) {
+      expect(readFileSync(d.specFile, "utf8")).toContain(`git show --remerge-diff ${nextHead}`);
       expect(d.scope).toBe("hold-delta");
       expect(d.since).toBe(taskHead);
     }

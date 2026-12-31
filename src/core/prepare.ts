@@ -952,6 +952,14 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
         `- **diffBase:** \`${scopeInfo.base}\``,
         `- **uiDetected:** ${isUi}`,
       );
+      const merges = (run.resolved ?? []).filter(
+        (merge) => isAncestor(root, merge, run.head) && !isAncestor(root, merge, scopeInfo.base),
+      );
+      if (merges.length > 0) {
+        contextLines.push(
+          `- **resolvedConflicts:** an agent resolved these merges. Read what it changed: ${merges.map((merge) => `\`git show --remerge-diff ${merge}\``).join(", ")}`,
+        );
+      }
       if (isEarlyOverlapReview) {
         contextLines.push("- **earlyOverlapReview:** true (CI may still be running)");
       }
