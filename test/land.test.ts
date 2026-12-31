@@ -1860,6 +1860,23 @@ describe("CI after a clean merge of the default branch", () => {
     expect(mergeCalls(gh)).toHaveLength(0);
   });
 
+  test("is needed again after a submodule change that git is told to hide", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root, { configToml: UNTESTED });
+    git(root, "config", "diff.ignoreSubmodules", "all");
+    const clone = makeTempDir("servo-land-main-");
+    git(clone, "clone", "-b", "main", origin, ".");
+    git(clone, "config", "user.name", "Main User");
+    git(clone, "config", "user.email", "main@example.com");
+    git(clone, "update-index", "--add", "--cacheinfo", `160000,${head(clone)},vendor/lib`);
+    git(clone, "commit", "-m", "add submodule");
+    git(clone, "push", "origin", "main");
+    installFakeGh(pr);
+    expect(land(root).next.step).toBe("publish");
+    installFakeGh({ ...pr, headRefOid: head(root) });
+    expect(land(root).next.step).toBe("ci");
+  });
+
   test("a failed run is never carried over", () => {
     const { root, origin } = createRepoWithOrigin();
     const { doneHead, pr } = setupFastLanding(root, { configToml: UNTESTED });

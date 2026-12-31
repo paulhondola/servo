@@ -322,6 +322,17 @@ function readStringArray(
   });
 }
 
+/** A glob that starts with "!" matches everything else, so it would let untested code count as tested. */
+function readUntestedPaths(rawCi: Record<string, unknown>, fallback: readonly string[]): string[] {
+  const globs = readStringArray(rawCi, "untested_paths", fallback, "ci.untested_paths");
+  const excluding = globs.find((glob) => glob.startsWith("!"));
+  requireCondition(
+    excluding === undefined,
+    `Config field "ci.untested_paths" can't exclude files: "${excluding}". List only the files that no CI job reads.`,
+  );
+  return globs;
+}
+
 function readBoolean(
   obj: Record<string, unknown>,
   key: string,
@@ -781,12 +792,7 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
         base.ci.earlyReviewOnShortJobs,
         "ci.early_review_on_short_jobs",
       ),
-      untestedPaths: readStringArray(
-        rawCi,
-        "untested_paths",
-        base.ci.untestedPaths,
-        "ci.untested_paths",
-      ),
+      untestedPaths: readUntestedPaths(rawCi, base.ci.untestedPaths),
     },
     reviewers: {
       preset,

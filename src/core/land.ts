@@ -656,7 +656,16 @@ export function land(root: string): LandResult {
   /** The passed CI run counts for a merge that brought only files which no CI job reads. */
   const ciAfter = (mergeHead: string): Run["ci"] => {
     const globs = config.ci.untestedPaths.map((pattern) => new Bun.Glob(pattern));
-    const brought = git(root, "diff", "--name-only", "--no-renames", "-z", run.head, mergeHead);
+    const brought = git(
+      root,
+      "diff",
+      "--name-only",
+      "--no-renames",
+      "--ignore-submodules=none",
+      "-z",
+      run.head,
+      mergeHead,
+    );
     const files = brought.split("\0").filter(Boolean);
     return run.ci?.result === "passed" &&
       run.ci.head === run.head &&

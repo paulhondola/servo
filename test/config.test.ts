@@ -223,6 +223,12 @@ exclusive_labels = ["page"]
     expect(() => loadConfig(badPresetRepo)).toThrow(/preset/i);
   });
 
+  test("rejects an excluding pattern in ci.untested_paths, which would match nearly every file", () => {
+    const root = makeTempDir("servo-untested-");
+    writeRepoConfig(root, '[ci]\nuntested_paths = ["docs/**", "!docs/api/**"]\n');
+    expect(() => loadConfig(root)).toThrow(/ci\.untested_paths.*"!docs\/api\/\*\*"/);
+  });
+
   test("rejects path traversal, absolute paths, and symlinked config files", () => {
     const traversalRepo = makeTempDir("servo-trav-");
     writeRepoConfig(traversalRepo, 'schema_version = 1\n[paths]\nspecs_dir = "../escape"\n');
