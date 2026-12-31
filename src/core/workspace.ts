@@ -412,6 +412,24 @@ export function workspaceRoots(root: string): string[] {
   });
 }
 
+/** List the repository's worktrees by the branch that each has checked out. */
+export function worktreesByBranch(root: string): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const entry of git(root, "worktree", "list", "--porcelain", "-z").split("\0\0")) {
+    const field = (name: string): string | undefined =>
+      entry
+        .split("\0")
+        .find((line) => line.startsWith(`${name} `))
+        ?.slice(name.length + 1);
+    const path = field("worktree");
+    const ref = field("branch");
+    if (path && ref && existsSync(path)) {
+      found.set(ref.replace(/^refs\/heads\//, ""), realpathSync(path));
+    }
+  }
+  return found;
+}
+
 /** Read and return the registered phase workspace metadata for `root`, or `null` if unregistered. */
 export function phaseWorkspace(root: string): PhaseWorkspace | null {
   const filePath = metadataPath(root);

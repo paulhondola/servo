@@ -27,7 +27,8 @@ export interface Orca {
   live: string[];
   /** Item to its events. */
   items: Record<string, unknown[]>;
-  down?: boolean;
+  /** Every call fails, with this reason. */
+  down?: boolean | string;
   scope?: string;
 }
 
@@ -35,7 +36,12 @@ export function runnerFor(orca: Orca): OrcaRunner {
   return (args) => {
     const item = args[0] === "bot" ? args[3]! : null;
     if (orca.down || (item !== null && !orca.items[item])) {
-      return { ok: false, stdout: "", stderr: "", error: "Orca is closed" };
+      return {
+        ok: false,
+        stdout: "",
+        stderr: "",
+        error: typeof orca.down === "string" ? orca.down : "Orca is closed",
+      };
     }
     const result =
       item === null

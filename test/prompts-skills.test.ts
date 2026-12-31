@@ -430,7 +430,15 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
 
   test("the playbook tells a scheduled chat what to do with every action", () => {
     const soul = readFileSync(join(REPO_ROOT, "bot", "SOUL.md"), "utf8");
-    for (const action of ["start", "resume", "ask-approval", "stuck", "error", "none"]) {
+    for (const action of [
+      "start",
+      "resume",
+      "ask-approval",
+      "record-answer",
+      "stuck",
+      "error",
+      "none",
+    ]) {
       expect(soul).toMatch(new RegExp(`\\| \`${action}\``));
     }
     for (const text of [

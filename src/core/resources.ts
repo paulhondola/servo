@@ -61,15 +61,17 @@ const SCHEMA_SQL = `
   );
 
   CREATE TABLE IF NOT EXISTS next_actions (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     repo_root TEXT NOT NULL,
+    job TEXT NOT NULL,
     key TEXT NOT NULL,
     kind TEXT NOT NULL,
     mark TEXT NOT NULL,
     card INTEGER,
     worktree_path TEXT,
     reserved_at TEXT NOT NULL,
-    settled_at TEXT
+    settled_at TEXT,
+    item TEXT
   );
 
   CREATE TABLE IF NOT EXISTS next_checks (

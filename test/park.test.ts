@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import type { OrcaRunner } from "../src/adapters/orca.ts";
-import { repoKey } from "../src/core/approvals.ts";
 import { acquireClaim, currentClaim } from "../src/core/claim.ts";
 import { gatherFleet } from "../src/core/fleet.ts";
 import { park, unpark } from "../src/core/park.ts";
@@ -17,6 +16,7 @@ import {
   createDelivery,
   createRepo,
   freshState,
+  insertAction,
   minutesBefore,
   NOW,
   resetState,
@@ -34,18 +34,6 @@ function repoWithSlots(slots: number): string {
 
 function freeSlots(repo: string, now = NOW): number {
   return gatherFleet(repo, { noGithub: true, now, orcaRunner: orca }).availableSlots;
-}
-
-function reserve(repo: string, kind: string, worktree: string | null, card: number | null): void {
-  withWritableResourcesDb((db) => {
-    db.prepare("INSERT INTO next_actions VALUES (NULL, ?, 'key', ?, '', ?, ?, ?, NULL)").run(
-      repoKey(repo),
-      kind,
-      card,
-      worktree,
-      NOW.toISOString(),
-    );
-  });
 }
 
 beforeEach(freshState);
@@ -119,13 +107,13 @@ describe("unpark", () => {
     const repo = repoWithSlots(1);
     const wt = createDelivery(repo, "one");
     park(wt, { item: "7", why: "x", now: NOW });
-    reserve(repo, "start", null, 12);
+    insertAction(repo, { kind: "start", card: 12 });
     expect(unpark(wt, { now: NOW }).resumed).toBe(false);
     expect(unpark(wt, { now: minutesBefore(-31) }).resumed).toBe(true);
 
     park(wt, { item: "7", why: "x", now: NOW });
     withWritableResourcesDb((db) => db.exec("DELETE FROM next_actions"));
-    reserve(repo, "resume", wt, null);
+    insertAction(repo, { kind: "resume", worktree: wt });
     expect(freeSlots(repo)).toBe(0);
     expect(unpark(wt, { now: NOW }).resumed).toBe(true);
   });

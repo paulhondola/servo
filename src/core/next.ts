@@ -4,10 +4,12 @@ import { readyCards, type ReadyCard } from "../adapters/board.ts";
 import { fetchMain, requireCondition } from "../adapters/git.ts";
 import { listOrcaWorkers, readOrcaItem, type OrcaRunner } from "../adapters/orca.ts";
 import { componentCode, componentState, findApproval, repoKey } from "./approvals.ts";
+import { currentClaim } from "./claim.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
 import { deliveries, QUIET_MS, usedSlots, type Delivery } from "./deliveries.ts";
 import { failoverStatus, parseAgentSpec } from "./failover.ts";
 import {
+  absentSince,
   cardNumber,
   clockFrom,
   isLive,
@@ -16,18 +18,21 @@ import {
   type Queue,
   type QueuedAction,
 } from "./queue.ts";
-import { withWritableResourcesDb } from "./resources.ts";
+import { withReadableResourcesDb, withWritableResourcesDb } from "./resources.ts";
 import { load } from "./run.ts";
-import { listWorkspaces, type PhaseWorkspace } from "./workspace.ts";
+import { listWorkspaces, worktreesByBranch, type PhaseWorkspace } from "./workspace.ts";
 
 /** Orca wakes the chat that asked. Only an answer older than this woke nobody. */
 const ANSWER_MS = 10 * 60_000;
+/** A question that was posted but whose card still holds its slot is raised again after this. */
+const REPEAT_MS = 30 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const MAX_UNANSWERED = 3;
 const QUESTION_KINDS = ["ask", "stuck", "error"];
 
 /** The main job runs on `agents.default`, the backup job on `agents.failover`. */
 export type Job = "main" | "backup";
+export const JOBS: readonly Job[] = ["main", "backup"];
 
 interface Reserved {
   /** `null` in a preview, which reserves nothing. */
@@ -54,6 +59,8 @@ export type Action =
       why: "answered" | "stalled";
     })
   | (Reserved & { action: "ask-approval"; component: number })
+  /** The owner answered this item's approval question, and no chat has recorded it. */
+  | (Reserved & { action: "record-answer"; component: number; item: string })
   | (Reserved & {
       action: "stuck";
       card: string | null;
@@ -80,9 +87,13 @@ export interface Facts {
   liveWorktrees: ReadonlySet<string>;
   /** Waiting worktrees whose owner answered a while ago, with the time of the answer. */
   answered: ReadonlyMap<string, string>;
-  /** Waiting cards whose item can't be read. */
+  /** Components whose posted question was answered a while ago, with its item. */
+  approvals: ReadonlyMap<number, string>;
+  /** Cards and components whose item can't be read. */
   unreadable: Skipped[];
   cooling: Readonly<Record<Job, boolean>>;
+  /** Jobs whose chats don't come, so the other job takes their tries too. */
+  absent: Readonly<Record<Job, boolean>>;
   /** Nothing before this moment counts toward "stalled". `null` while no check has run. */
   clockFrom: Date | null;
 }
@@ -94,7 +105,7 @@ export interface Choice {
 
 /** One thing that could be done. Its tries belong to `(key, mark)`. */
 interface Candidate {
-  kind: "start" | "resume" | "ask" | "stuck";
+  kind: "start" | "resume" | "ask" | "record" | "stuck";
   key: string;
   mark: string;
   card: number | null;
@@ -155,6 +166,7 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
   const queue = loadQueue(root);
   const workspaces = listWorkspaces(root);
   const runs = deliveries(root, queue, workspaces);
+  const isOld = (at: number): boolean => now.getTime() - at >= ANSWER_MS;
   const answered = new Map<string, string>();
   const unreadable: Skipped[] = [];
   for (const { worktree, card, waiting } of runs) {
@@ -164,7 +176,7 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
     const answer = answeredAt(waiting.item, runner);
     if ("why" in answer) {
       unreadable.push({ card: card ?? worktree, why: answer.why });
-    } else if (answer.at !== null && now.getTime() - answer.at >= ANSWER_MS) {
+    } else if (answer.at !== null && isOld(answer.at)) {
       answered.set(worktree, new Date(answer.at).toISOString());
     }
   }
@@ -181,6 +193,28 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
   );
   const cards = readyCards(root, config, [...runCards, ...begun.map((action) => action.card!)]);
 
+  const approvals = new Map<number, string>();
+  for (const scope of new Set(cards.flatMap((card) => card.scope ?? []))) {
+    const posted = queue.actions.findLast(
+      (action) =>
+        action.key === `ask:#${scope.component}` &&
+        action.mark === componentCode(root, scope) &&
+        action.item !== null,
+    );
+    if (!posted?.item || componentState(root, scope) !== "asked") {
+      continue;
+    }
+    const answer = answeredAt(posted.item, runner);
+    if ("why" in answer) {
+      unreadable.push({ card: `component #${scope.component}`, why: answer.why });
+    } else if (answer.at !== null && isOld(answer.at)) {
+      approvals.set(scope.component, posted.item);
+    }
+  }
+  const repoRoot = repoKey(root);
+  const isAbsent = (job: Job): boolean =>
+    withReadableResourcesDb((db) => absentSince(db, repoRoot, job, now) !== null, false);
+
   return {
     now,
     config,
@@ -190,8 +224,10 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
       workers.workers.flatMap((worker) => (worker.active ? (worker.workspacePath ?? []) : [])),
     ),
     answered,
+    approvals,
     unreadable,
     cooling: coolingJobs(config, now),
+    absent: { main: isAbsent("main"), backup: isAbsent("backup") },
     clockFrom: clockFrom(root, now),
   };
 }
@@ -201,7 +237,7 @@ function triesOf(queue: Queue, key: string, mark: string, now: Date) {
   const open = tries.filter((action) => action.settledAt === null);
   return {
     live: open.some((action) => isLive(action, now)),
-    settled: tries.length > open.length,
+    settledAt: tries.findLast((action) => action.settledAt !== null)?.settledAt ?? null,
     failed: open.length,
   };
 }
@@ -258,14 +294,16 @@ function candidates(
     })
     .map((run) => resume(run, "stalled", run.mark));
 
+  const known = [...facts.cards, ...facts.running];
+  const isClosed = (run: Delivery): boolean =>
+    known.some((card) => card.number === cardNumber(run.card) && !card.open);
   const unanswered = runs.filter(
-    (run) => run.waiting && !run.waiting.rests && answerOf(run) === null,
+    (run) => run.waiting && !run.waiting.rests && answerOf(run) === null && !isClosed(run),
   ).length;
   const reserved = queue.actions.flatMap((action) =>
     action.kind === "start" && action.card !== null && isLive(action, now) ? action.card : [],
   );
   const runCards = runs.flatMap((run) => cardNumber(run.card) ?? []);
-  const known = [...facts.cards, ...facts.running];
   // A closed card's change is on the default branch, so it holds no label.
   const atWork = known.filter(
     (card) => card.open && (runCards.includes(card.number) || reserved.includes(card.number)),
@@ -273,6 +311,8 @@ function candidates(
   const unstarted = unstartedWorktrees(workspaces);
   const kind = config.branchKinds.includes("feat") ? "feat" : config.branchKinds[0]!;
 
+  const byBranch = worktreesByBranch(root);
+  const records = new Map<number, Candidate>();
   const asks = new Map<number, Candidate>();
   const starts: Candidate[] = [];
   const stuckStarts: Candidate[] = [];
@@ -298,7 +338,22 @@ function candidates(
       const state = componentState(root, scope);
       // "Asked" is written before the question is posted, so it counts only without a try of ours.
       const ours = queue.actions.some((action) => action.key === key && action.mark === mark);
-      if (state === null || (state === "asked" && ours)) {
+      const item = facts.approvals.get(scope.component);
+      if (state === "asked" && item !== undefined) {
+        records.set(scope.component, {
+          kind: "record",
+          key: `record:#${scope.component}`,
+          mark,
+          card: null,
+          worktree: null,
+          action: (tried) => ({
+            ...tried,
+            action: "record-answer",
+            component: scope.component,
+            item,
+          }),
+        });
+      } else if (state === null || (state === "asked" && ours)) {
         asks.set(scope.component, {
           kind: "ask",
           key,
@@ -314,12 +369,26 @@ function candidates(
       skip(card.skip);
       continue;
     }
+    const key = `start:#${number}`;
+    const registered = unstarted.get(number)?.worktree;
+    const leftover = registered === undefined ? byBranch.get(branch) : undefined;
+    // Only a worktree that an earlier try made is Servo's to use.
+    if (leftover !== undefined && !queue.actions.some((action) => action.key === key)) {
+      skip(`Its branch ${branch} is checked out in a worktree that isn't registered for it.`);
+      continue;
+    }
+    const worktree = registered ?? leftover ?? null;
+    const activity = worktree === null ? undefined : currentClaim(worktree)?.activity;
+    if (activity !== undefined && activity !== "deliver") {
+      skip(`Its worktree is in use for "${activity}".`);
+      continue;
+    }
     const start: Candidate = {
       kind: "start",
-      key: `start:#${number}`,
+      key,
       mark: "",
       card: number,
-      worktree: unstarted.get(number)?.worktree ?? null,
+      worktree,
       action: (tried) => ({
         ...tried,
         action: "start",
@@ -328,7 +397,7 @@ function candidates(
         component: scope.component,
         spec: scope.specPath,
         branch,
-        worktree: unstarted.get(number)?.worktree ?? null,
+        worktree,
       }),
     };
     const rival = atWork
@@ -383,7 +452,14 @@ function candidates(
       };
     });
   return {
-    list: [...(slotIsFree ? answered : []), ...stalled, ...stuck, ...asks.values(), ...starts],
+    list: [
+      ...(slotIsFree ? answered : []),
+      ...stalled,
+      ...stuck,
+      ...records.values(),
+      ...asks.values(),
+      ...starts,
+    ],
     skipped,
   };
 }
@@ -403,13 +479,21 @@ export function chooseNext(
   const choose = (queue: Queue, store: ((chosen: Candidate) => number) | null): Choice => {
     const { list, skipped } = candidates(root, facts, queue);
     for (const candidate of cooling[job] ? [] : list) {
-      const { live, settled, failed } = triesOf(queue, candidate.key, candidate.mark, now);
-      // A posted question is finished. A settled start is an earlier run of the card.
-      if (live || failed >= 2 || (settled && candidate.kind !== "start")) {
+      const { kind, key, mark, worktree } = candidate;
+      const { live, settledAt, failed } = triesOf(queue, key, mark, now);
+      // Work that failed twice becomes a stuck card. A question is raised until it is posted.
+      if (live || (failed >= 2 && (kind === "start" || kind === "resume"))) {
         continue;
       }
-      const owner: Job = failed === 0 ? "main" : "backup";
-      if (owner === job || cooling[owner]) {
+      if (settledAt !== null && (kind === "ask" || kind === "stuck")) {
+        // A stuck run holds its slot until it is parked, so its posted question isn't enough.
+        const holdsSlot = kind === "stuck" && worktree !== null && key.startsWith("stuck:resume:");
+        if (!holdsSlot || now.getTime() - Date.parse(settledAt) < REPEAT_MS) {
+          continue;
+        }
+      }
+      const owner: Job = failed % 2 === 0 ? "main" : "backup";
+      if (owner === job || cooling[owner] || facts.absent[owner]) {
         const id = store?.(candidate) ?? null;
         return { action: candidate.action({ id, try: failed === 0 ? 1 : 2 }), skipped };
       }
@@ -420,22 +504,24 @@ export function chooseNext(
     return choose(loadQueue(root), null);
   }
   return withWritableResourcesDb((db) =>
-    choose(readQueue(db, repoRoot), (chosen) => insertAction(db, repoRoot, chosen, now)),
+    choose(readQueue(db, repoRoot), (chosen) => insertAction(db, repoRoot, job, chosen, now)),
   );
 }
 
-function insertAction(db: Database, repoRoot: string, chosen: Candidate, now: Date): number {
+function insertAction(
+  db: Database,
+  repoRoot: string,
+  job: Job,
+  chosen: Candidate,
+  now: Date,
+): number {
+  const { key, kind, mark, card, worktree } = chosen;
   const { lastInsertRowid } = db
-    .prepare("INSERT INTO next_actions VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, NULL)")
-    .run(
-      repoRoot,
-      chosen.key,
-      chosen.kind,
-      chosen.mark,
-      chosen.card,
-      chosen.worktree,
-      now.toISOString(),
-    );
+    .prepare(
+      `INSERT INTO next_actions (repo_root, job, key, kind, mark, card, worktree_path, reserved_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(repoRoot, job, key, kind, mark, card, worktree, now.toISOString());
   return Number(lastInsertRowid);
 }
 
@@ -463,8 +549,13 @@ function findAction(db: Database, repoRoot: string, id: number): QueuedAction {
   return action;
 }
 
-/** Record that the question of an action was posted, so it isn't asked again. */
-export function settlePosted(root: string, id: number): { posted: number } {
+/** Record that the question of an action was posted, and on which item, so it isn't asked again. */
+export function settlePosted(
+  root: string,
+  id: number,
+  options?: { item?: string; now?: Date },
+): { posted: number } {
+  const item = options?.item ?? null;
   const repoRoot = repoKey(root);
   return withWritableResourcesDb((db) => {
     const { kind } = findAction(db, repoRoot, id);
@@ -472,8 +563,14 @@ export function settlePosted(root: string, id: number): { posted: number } {
       QUESTION_KINDS.includes(kind),
       `Action ${id} is a ${kind}, which has no question to post.`,
     );
-    db.prepare("UPDATE next_actions SET settled_at = ? WHERE id = ?").run(
-      new Date().toISOString(),
+    // Servo reads the answer from the item if it wakes no chat.
+    requireCondition(
+      kind !== "ask" || (item !== null && /^\d+$/.test(item)),
+      `Name the item that holds the question: servo next --posted ${id} --item <n>.`,
+    );
+    db.prepare("UPDATE next_actions SET settled_at = ?, item = ? WHERE id = ?").run(
+      (options?.now ?? new Date()).toISOString(),
+      item,
       id,
     );
     return { posted: id };

@@ -148,13 +148,14 @@ describe("approvals", () => {
 
   test("Not now and a posted question aren't asked again, and an unposted one gets a second try", () => {
     const later = minutesBefore(-31);
-    const { root, scope, next, why } = setup({ approved: false });
+    const { root, orca, scope, next, why } = setup({ approved: false });
     const first = next();
     expect(first).toMatchObject({ action: "ask-approval", try: 1 });
     // The question was written, but the chat died before it posted it.
     recordComponentAsked(root, scope());
     expect(next("backup", later, false)).toMatchObject({ action: "ask-approval", try: 2 });
-    settlePosted(root, (first as { id: number }).id);
+    settlePosted(root, (first as { id: number }).id, { item: "1" });
+    orca.items["1"] = [question("q", NOW)];
     expect(next("backup", later)).toEqual({ action: "none" });
     expect(why(11)).toMatch(/approval of component #7/);
   });

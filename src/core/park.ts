@@ -8,10 +8,13 @@ import { readQueue, waitingCard, type WaitingCard } from "./queue.ts";
 import { releaseLease, withWritableResourcesDb } from "./resources.ts";
 import { bindItem, loadActive } from "./run.ts";
 
-/** Set the active run aside until its owner answers. It keeps its worktree and its writer claim. */
+/**
+ * Set the active run aside until its owner answers. It keeps its worktree and its writer claim. With
+ * `rest` the owner chose to leave it alone, so only `unpark` continues it.
+ */
 export function park(
   root: string,
-  options: { item: string; why: string; now?: Date },
+  options: { item: string; why: string; rest?: boolean; now?: Date },
 ): WaitingCard {
   const run = loadActive(root);
   const item = options.item.trim();
@@ -26,12 +29,14 @@ export function park(
   }
   const parkedAt = (options.now ?? new Date()).toISOString();
   withWritableResourcesDb((db) => {
-    db.prepare("INSERT OR REPLACE INTO waiting_cards VALUES (?, ?, ?, ?, ?, NULL, 0)").run(
+    db.prepare("INSERT OR REPLACE INTO waiting_cards VALUES (?, ?, ?, ?, ?, ?, ?)").run(
       realpathSync(root),
       repoKey(root),
       item,
       why,
       parkedAt,
+      options.rest ? parkedAt : null,
+      options.rest ? 1 : 0,
     );
   });
   releaseLease(root, "all");
@@ -53,6 +58,10 @@ export function unpark(root: string, options?: { now?: Date }): { resumed: boole
     );
     if (usedSlots(deliveries(root, queue), queue, { now, except: worktree }) < maxDeliveries) {
       db.prepare("DELETE FROM waiting_cards WHERE worktree_path = ?").run(worktree);
+      // The owner's answer is a new start, also for a card that had used up its tries.
+      db.prepare(
+        "DELETE FROM next_actions WHERE worktree_path = ? AND kind IN ('resume', 'stuck')",
+      ).run(worktree);
       return { resumed: true };
     }
     db.prepare(

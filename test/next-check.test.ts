@@ -135,6 +135,15 @@ describe("servo next --check", () => {
     expect(check(80).needed).toBe(false);
   });
 
+  test("a request id doesn't make it a different error", () => {
+    const { root, orca, check, next } = prepare();
+    orca.down = "HTTP 502 (request 9A3F:C0DE:1b2c)";
+    [10, 20, 30, 40].forEach((minutes) => check(minutes));
+    settlePosted(root, (next(41) as { id: number }).id);
+    orca.down = "HTTP 502 (request 77BE:F00D:9e8d)";
+    expect(check(80).needed).toBe(false);
+  });
+
   test("an error whose chat died before it posted is raised again", () => {
     const { check, next, fail } = prepare();
     fail("project");
@@ -204,6 +213,7 @@ test("fleet shows the last checks, gaps over an hour, and failed tries", () => {
   const { queue } = gatherFleet(root, { noGithub: true, now: NOW, orcaRunner: runner });
   const at = (minutes: number): string => minutesBefore(minutes).toISOString();
   expect(queue).toEqual({
+    absentJobs: [],
     lastChecks: { main: { at: at(100), result: "nothing", error: null }, backup: null },
     gaps: [
       { from: at(26 * 60), to: at(20 * 60) },

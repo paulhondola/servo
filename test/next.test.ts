@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { resolve } from "node:path";
 
-import { repoKey } from "../src/core/approvals.ts";
 import { retryAction, type Action } from "../src/core/next.ts";
 import { park } from "../src/core/park.ts";
 import { loadQueue, restCard } from "../src/core/queue.ts";
@@ -10,6 +9,7 @@ import { load, save } from "../src/core/run.ts";
 import {
   createDelivery,
   freshState,
+  insertAction,
   minutesBefore,
   NOW,
   resetState,
@@ -35,13 +35,9 @@ describe("the order", () => {
     orca.items["1"] = [question("q", minutesBefore(41)), answer("q", minutesBefore(30))];
     const lastEntry = minutesBefore(90);
     const stalled = createDelivery(root, "two", { card: "card-b, #12", lastEntry });
-    withWritableResourcesDb((db) => {
-      const insert = db.prepare(
-        "INSERT INTO next_actions VALUES (NULL, ?, 'start:#13', 'start', '', 13, NULL, ?, NULL)",
-      );
-      insert.run(repoKey(root), minutesBefore(80).toISOString());
-      insert.run(repoKey(root), minutesBefore(45).toISOString());
-    });
+    for (const minutes of [80, 45]) {
+      insertAction(root, { kind: "start", key: "start:#13", card: 13, at: minutesBefore(minutes) });
+    }
 
     expect(next()).toMatchObject({ action: "resume", why: "answered", worktree: answered });
     expect(next()).toMatchObject({ action: "resume", why: "stalled", worktree: stalled });

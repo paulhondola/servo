@@ -122,9 +122,10 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       },
       {
         name: "recover",
-        usage: "servo claim recover <owner> <activity> <session>",
-        summary: "Take over a stale claim owned by <owner>.",
-        flags: [],
+        usage: "servo claim recover <owner> <activity> <session> [--force]",
+        summary:
+          "Take over a stale claim owned by <owner>. Refuses while a worker lives in the worktree, and without --force also when Orca can't say.",
+        flags: ["--force"],
       },
       {
         name: "release",
@@ -389,7 +390,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
   },
   {
     name: "park",
-    usage: "servo park --item <id> --why <text>",
+    usage: "servo park --item <id> --why <text> [--rest]",
     summary: "Set a card aside until its owner answers the question on its Bot item.",
     requiresClaim: true,
     requiresGitRepo: true,
@@ -397,6 +398,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
     notes: [
       "Releases the worktree's ports, surfaces and landing lock. The claim and the worktree stay.",
       "A waiting card uses no slot, and servo prepare gives it no workers.",
+      "--rest is for a card that its owner wants left alone: only servo unpark continues it.",
     ],
   },
   {
@@ -412,7 +414,8 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
   },
   {
     name: "next",
-    usage: "servo next [--check] [--backup] | --dry-run | --posted <id> | --retry <id>",
+    usage:
+      "servo next [--check] [--backup] | --dry-run | --posted <id> [--item <n>] | --retry <id>",
     summary: "Choose and reserve the next action for approved work, and print it.",
     requiresClaim: false,
     requiresGitRepo: true,
@@ -422,7 +425,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       "--backup is for the second job, on [agents].failover. It takes second tries, and every try while [agents].default is in cooldown.",
       "--check is for a scheduled job's precheck: it exits 0 if a chat should start and 1 if not, prints JSON either way, and reserves nothing. After three failed checks in a row it exits 0, and servo next returns the reason as an error action.",
       "--dry-run shows both jobs' next action and why each other card waits. It reserves nothing.",
-      "--posted <id> records that an action's question is on its card. --retry <id> gives a stuck card two new tries.",
+      "--posted <id> records that an action's question is on its card. An approval question needs --item <n>, so that Servo can read the answer itself. --retry <id> gives a stuck card two new tries.",
     ],
   },
   {

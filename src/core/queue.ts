@@ -5,6 +5,7 @@ import { repoKey } from "./approvals.ts";
 import { releaseLease, withReadableResourcesDb, withWritableResourcesDb } from "./resources.ts";
 
 const RESERVATION_MS = 30 * 60_000;
+const ABSENT_CHECKS = 3;
 const CHECK_GAP_MS = 30 * 60_000;
 
 /** A card that waits for its owner and uses no slot. */
@@ -34,6 +35,10 @@ export interface QueuedAction {
   worktree: string | null;
   reservedAt: string;
   settledAt: string | null;
+  /** The job that reserved it. */
+  job: string;
+  /** The Bot item that holds its question. */
+  item: string | null;
 }
 
 export interface Queue {
@@ -77,6 +82,8 @@ export function readQueue(db: Database, repoRoot: string): Queue {
       worktree: row.worktree_path === null ? null : String(row.worktree_path),
       reservedAt: String(row.reserved_at),
       settledAt: row.settled_at === null ? null : String(row.settled_at),
+      job: String(row.job),
+      item: row.item === null ? null : String(row.item),
     })),
   };
 }
@@ -106,6 +113,33 @@ export function clockFrom(root: string, now: Date): Date | null {
     }
     return rows.length === 0 ? null : new Date(from);
   }, null);
+}
+
+/**
+ * Since when a job's checks have asked for chats that reserved nothing, or `null`. Such a chat never
+ * ran, for example because its agent's quota is used up, or `servo next` refuses there. A reported
+ * error isn't work, so it doesn't end this.
+ */
+export function absentSince(db: Database, repoRoot: string, job: string, now: Date): string | null {
+  if (!hasTable(db, "next_checks") || !hasTable(db, "next_actions")) {
+    return null;
+  }
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS count, MIN(started_at) AS since FROM next_checks
+       WHERE repo_root = $repo AND job = $job AND result = 'action' AND started_at <= $now
+         AND started_at > COALESCE((SELECT MAX(reserved_at) FROM next_actions
+           WHERE repo_root = $repo AND job = $job AND kind <> 'error'), '')`,
+    )
+    .get({ $repo: repoRoot, $job: job, $now: now.toISOString() }) as {
+    count: number;
+    since: string | null;
+  };
+  return row.since !== null &&
+    row.count >= ABSENT_CHECKS &&
+    now.getTime() - Date.parse(row.since) >= RESERVATION_MS
+    ? row.since
+    : null;
 }
 
 /** Read the queue without creating the database. */

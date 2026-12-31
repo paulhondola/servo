@@ -5,6 +5,7 @@ const DEFAULT_QUERY_TIMEOUT_MS = 10_000;
 const DEFAULT_TRANSCRIPT_LIMIT = 1_000;
 const DEFAULT_TRANSCRIPT_MAX_PAGES = 10;
 const MAX_ITEM_PAGES = 100;
+const MAX_WORKER_PAGES = 100;
 const DEFAULT_SEARCH_LIMIT = 20;
 const MAX_LOCAL_TRANSCRIPT_BYTES = 32 * 1024 * 1024;
 const USER_PROMPT_ROLES = new Set(["user", "human", "system", "developer"]);
@@ -260,21 +261,55 @@ export function listOrcaPorts(options?: {
   };
 }
 
-/** Query Orca's read-only worker inventory (`orca orchestration worker-list --json`). */
+/**
+ * Query Orca's read-only worker inventory (`orca orchestration worker-list --json`). A partial list
+ * is unavailable, because a missing worker looks like a dead one.
+ */
 export function listOrcaWorkers(options?: {
   runner?: OrcaRunner;
   timeoutMs?: number;
 }): OrcaWorkersResult {
   const runner = options?.runner ?? defaultOrcaRunner;
-  const outcome = runner(["orchestration", "worker-list", "--json"], {
-    timeoutMs: options?.timeoutMs,
+  const unavailable = (warning: string): OrcaWorkersResult => ({
+    available: false,
+    workers: [],
+    warning,
   });
-  const envelope = parseOrcaEnvelope(outcome, "workers");
-  if (!envelope.ok) {
-    return { available: false, workers: [], warning: envelope.warning };
+  const rawWorkers: unknown[] = [];
+  const seen = new Set<string>();
+  let source: string | null = null;
+  let after: string[] = [];
+  for (;;) {
+    const envelope = parseOrcaEnvelope(
+      runner(["orchestration", "worker-list", ...after, "--json"], {
+        timeoutMs: options?.timeoutMs,
+      }),
+      "workers",
+    );
+    if (!envelope.ok) {
+      return unavailable(envelope.warning);
+    }
+    const { workers: page, nextCursor, scope } = envelope.result;
+    if (!Array.isArray(page)) {
+      return unavailable("Orca workers unavailable: the answer has no worker list.");
+    }
+    rawWorkers.push(...page);
+    source ??= isRecord(scope) ? nonEmptyString(scope.source) : null;
+    if (nextCursor === undefined || nextCursor === null) {
+      break;
+    }
+    if (
+      typeof nextCursor !== "string" ||
+      !/^\w[\w+/=-]*$/.test(nextCursor) ||
+      seen.has(nextCursor) ||
+      seen.size >= MAX_WORKER_PAGES
+    ) {
+      return unavailable("Orca workers unavailable: the list has an unusable page cursor.");
+    }
+    seen.add(nextCursor);
+    after = ["--cursor", nextCursor];
   }
 
-  const rawWorkers = Array.isArray(envelope.result.workers) ? envelope.result.workers : [];
   const workers: OrcaWorkerSummary[] = [];
   for (const entry of rawWorkers) {
     if (!isRecord(entry)) {
@@ -300,8 +335,6 @@ export function listOrcaWorkers(options?: {
     });
   }
 
-  const { scope } = envelope.result;
-  const source = isRecord(scope) ? nonEmptyString(scope.source) : null;
   return {
     available: true,
     workers,

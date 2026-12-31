@@ -12,6 +12,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { git, head } from "../src/adapters/git.ts";
+import { repoKey } from "../src/core/approvals.ts";
+import { withWritableResourcesDb } from "../src/core/resources.ts";
 import { BASE_LIMITS, save, type Run } from "../src/core/run.ts";
 import { registerCurrentWorkspace, stateDirectory } from "../src/core/workspace.ts";
 
@@ -132,6 +134,26 @@ export function writeHistory(
     `${JSON.stringify(entry)}\n`,
     "utf8",
   );
+}
+
+/** Store a reservation of the main job as an earlier `servo next` would have. */
+export function insertAction(
+  repo: string,
+  action: { kind: string; key?: string; card?: number; worktree?: string; at?: Date },
+): void {
+  withWritableResourcesDb((db) => {
+    db.prepare(
+      `INSERT INTO next_actions (repo_root, job, key, kind, mark, card, worktree_path, reserved_at)
+       VALUES (?, 'main', ?, ?, '', ?, ?, ?)`,
+    ).run(
+      repoKey(repo),
+      action.key ?? "key",
+      action.kind,
+      action.card ?? null,
+      action.worktree ?? null,
+      (action.at ?? NOW).toISOString(),
+    );
+  });
 }
 
 export interface BoardCard {

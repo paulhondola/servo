@@ -300,6 +300,11 @@ describe("listOrcaWorkers", () => {
     expect(malformed.workers).toEqual([]);
     expect(malformed.warning).toBeTruthy();
 
+    const missing = listOrcaWorkers({
+      runner: () => ({ ok: true, stdout: JSON.stringify({ ok: true, result: {} }), stderr: "" }),
+    });
+    expect(missing).toMatchObject({ available: false, workers: [] });
+
     const notOkRunner: OrcaRunner = () => ({
       ok: true,
       stdout: JSON.stringify({ ok: false, error: "server unavailable" }),
@@ -310,6 +315,29 @@ describe("listOrcaWorkers", () => {
     expect(notOk.workers).toEqual([]);
     expect(notOk.warning).toContain("server unavailable");
   });
+});
+
+test("listOrcaWorkers reads every page or is unavailable", () => {
+  const list = (pages: Record<string, string | undefined>) =>
+    listOrcaWorkers({
+      runner: (args) => {
+        const cursor = args[2] === "--cursor" ? args[3]! : "first";
+        const result = {
+          workers: [{ dispatchId: cursor, state: "running" }],
+          nextCursor: pages[cursor],
+        };
+        return cursor in pages
+          ? { ok: true, stdout: JSON.stringify({ ok: true, result }), stderr: "" }
+          : { ok: false, stdout: "", stderr: "", error: "socket closed" };
+      },
+    });
+  expect(list({ first: "c2", c2: undefined }).workers.map((entry) => entry.dispatchId)).toEqual([
+    "first",
+    "c2",
+  ]);
+  expect(list({ first: "c2" })).toMatchObject({ available: false, workers: [] });
+  expect(list({ first: "c2", c2: "c2" })).toMatchObject({ available: false, workers: [] });
+  expect(list({ first: "--help", "--help": undefined }).available).toBe(false);
 });
 
 describe("readOrcaItem", () => {

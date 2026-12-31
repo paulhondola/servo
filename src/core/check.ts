@@ -8,12 +8,13 @@ import {
   coolingJobs,
   failedTries,
   gatherFacts,
+  JOBS,
   type Action,
   type Facts,
   type Job,
   type Skipped,
 } from "./next.ts";
-import { isLive, loadQueue, readQueue, type WaitingCard } from "./queue.ts";
+import { absentSince, isLive, loadQueue, readQueue, type WaitingCard } from "./queue.ts";
 import { withReadableResourcesDb, withWritableResourcesDb } from "./resources.ts";
 
 const MINUTE_MS = 60_000;
@@ -39,6 +40,8 @@ export interface CheckResult {
 }
 
 export interface QueueHealth {
+  /** Jobs whose checks asked for chats that reserved nothing for 30 minutes. */
+  absentJobs: Job[];
   lastChecks: Record<Job, { at: string; result: string; error: string | null } | null>;
   /** Stretches of more than an hour without a check of either job. */
   gaps: { from: string; to: string }[];
@@ -62,9 +65,9 @@ function errorText(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).replace(/\s+/g, " ").trim();
 }
 
-/** Numbers such as ids and times don't make it another error. */
+/** Ids and times, which contain digits, don't make it another error. */
 function errorMark(why: string): string {
-  return why.replace(/\d+/g, "#");
+  return why.replace(/[\w:.-]*\d[\w:.-]*/g, "#");
 }
 
 /** Read the repository's checks up to `now`, newest first. */
@@ -93,14 +96,7 @@ function failures(checks: readonly CheckRow[], job: Job, now: Date): CheckRow[] 
 }
 
 /** Whether this error already has a posted question or a chat that is about to post it. */
-function isRaised(
-  db: Database,
-  repoRoot: string,
-  why: string,
-  failed: readonly CheckRow[],
-  now: Date,
-): boolean {
-  const since = failed.at(-1)?.startedAt ?? now.toISOString();
+function isRaised(db: Database, repoRoot: string, why: string, since: string, now: Date): boolean {
   return readQueue(db, repoRoot).actions.some(
     (action) =>
       action.key === ERROR_KEY &&
@@ -163,8 +159,9 @@ export function checkNext(root: string, options: Options): CheckResult {
         return { needed: result === "action", result };
       }
       const failed = failures(readChecks(db, repoRoot, now), job, now);
+      const since = failed.at(-1)?.startedAt ?? now.toISOString();
       return {
-        needed: failed.length > MAX_FAILURES && !isRaised(db, repoRoot, error, failed, now),
+        needed: failed.length > MAX_FAILURES && !isRaised(db, repoRoot, error, since, now),
         result,
       };
     });
@@ -186,18 +183,23 @@ export function nextAction(root: string, options: Options): Action {
       const repoRoot = repoKey(root);
       reserved = withWritableResourcesDb((db) => {
         const failed = failures(readChecks(db, repoRoot, now), job, now);
-        if (failed.length < MAX_FAILURES || isRaised(db, repoRoot, why, failed, now)) {
+        // The checks may work while every chat they ask for is refused here.
+        const absent = absentSince(db, repoRoot, job, now);
+        const since = failed.length >= MAX_FAILURES ? failed.at(-1)!.startedAt : absent;
+        if (since === null || isRaised(db, repoRoot, why, since, now)) {
           return null;
         }
         const mark = errorMark(why);
-        const since = failed.at(-1)!.startedAt;
         const again = readQueue(db, repoRoot).actions.some(
           (action) =>
             action.key === ERROR_KEY && action.mark === mark && action.reservedAt >= since,
         );
         const { lastInsertRowid } = db
-          .prepare("INSERT INTO next_actions VALUES (NULL, ?, ?, 'error', ?, NULL, NULL, ?, NULL)")
-          .run(repoRoot, ERROR_KEY, mark, now.toISOString());
+          .prepare(
+            `INSERT INTO next_actions (repo_root, job, key, kind, mark, reserved_at)
+             VALUES (?, ?, ?, 'error', ?, ?)`,
+          )
+          .run(repoRoot, job, ERROR_KEY, mark, now.toISOString());
         return { id: Number(lastInsertRowid), try: again ? 2 : 1, action: "error", why };
       });
     } catch {
@@ -223,6 +225,10 @@ export function queueHealth(root: string, now: Date): QueueHealth {
   const from = now.getTime() - DAY_MS;
   const times = [now.toISOString(), ...checks.map((check) => check.startedAt)];
   return {
+    absentJobs: withReadableResourcesDb<Job[]>(
+      (db) => JOBS.filter((job) => absentSince(db, repoRoot, job, now) !== null),
+      [],
+    ),
     lastChecks: { main: last("main"), backup: last("backup") },
     gaps: times
       .slice(1)
