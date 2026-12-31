@@ -227,13 +227,14 @@ They need `[github.board]` and a component whose shared spec is on the default b
 
 ### Head Bot Setup
 
-The Head is a second bot, for the overview. It reports every morning what is done, next and stuck, and changes the board when you ask. It never merges, approves or starts a delivery: its settings refuse those commands. That stops accidents, not an agent that sets out to cheat.
+The Head is a second bot, for the overview. It reports every morning what is done, next and stuck, plans the next wave of cards with you, collects ideas, and changes the board when you agree. It never merges, approves or starts a delivery: its settings refuse those commands. That stops accidents, not an agent that sets out to cheat.
 
 Create a bot named `Head` on Claude Code in Orca's UI. Then link its playbook and its settings, where `<servo>` is this checkout, and create the report:
 
 ```sh
 ln -sf <servo>/bot/head/SOUL.md ~/.orca/bots/head/SOUL.md
 ln -sf <servo>/bot/head/settings.json ~/.orca/bots/head/.claude/settings.json
+gh label create idea --description "Something new that nobody has decided on"
 orca automations create --bot head --name "Morning report" --trigger daily --time 08:00 --runs-in chat --missed-run-grace-minutes 720 --prompt "Morning report for <repo>: follow 'Report' in your playbook." --disabled
 ```
 

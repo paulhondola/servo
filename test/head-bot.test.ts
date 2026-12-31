@@ -60,6 +60,33 @@ describe("the Head's settings", () => {
 });
 
 describe("the Head's playbook", () => {
+  test("plans a wave with the owner and hands it over on the board", () => {
+    const soul = read("bot/head/SOUL.md");
+    for (const text of [
+      "## 3. Plan a Wave",
+      "Next wave",
+      "`maxConcurrent`",
+      "`exclusive_labels`",
+      "Change nothing before the owner says yes",
+      "memory/wave.md",
+      "Servo goes on with the other Ready cards",
+    ]) {
+      expect(soul).toContain(text);
+    }
+  });
+
+  test("keeps an idea out of the work until the owner decides", () => {
+    const soul = read("bot/head/SOUL.md");
+    for (const text of [
+      "--add-label idea",
+      "**now**, **later** or **no**",
+      "Never set an idea to Ready",
+    ]) {
+      expect(soul).toContain(text);
+    }
+    expect(read("README.md")).toContain("gh label create idea");
+  });
+
   test("reports what a source would otherwise hide", () => {
     const soul = read("bot/head/SOUL.md");
     for (const text of [
