@@ -1401,7 +1401,7 @@ describe("the owner's OK for a held PR", () => {
     expect(JSON.parse(servo("--ask").stdout.toString()).question).toContain("Merge PR #42");
     const item = servo("--item", "3");
     expect(item.exitCode).toBe(1);
-    expect(item.stderr.toString()).toMatch(/claim/i);
+    expect(item.stderr.toString()).toContain("Workspace writer");
     for (const args of [["--ask", "--item", "3"], ["--item"], ["now"]]) {
       expect(servo(...args).stderr.toString(), args.join(" ")).toContain("Usage: servo land");
     }
