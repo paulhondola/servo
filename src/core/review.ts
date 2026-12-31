@@ -293,6 +293,11 @@ export function review(
     "The review report must be a JSON object.",
   );
   requireCondition(report.head === run.head, `Review report head does not match ${run.head}.`);
+  // Taking a newer spec doesn't move HEAD, so the commit alone can't tell an older review apart.
+  requireCondition(
+    !run.specFrom || report.specBlob === run.specBlob,
+    `Review report specBlob does not match ${run.specBlob}, the spec that this run took.`,
+  );
   const expectedBase = git(root, "merge-base", `origin/${config.defaultBranch}`, run.head).trim();
   requireCondition(
     report.mergeBase === expectedBase,

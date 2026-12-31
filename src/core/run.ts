@@ -73,6 +73,8 @@ export interface Finding {
 export interface Review {
   head: string;
   mergeBase: string;
+  /** The spec version that the reviewers read. */
+  specBlob?: string;
   coverage: {
     role: string;
     head: string;
@@ -1206,7 +1208,8 @@ export function draftPlan(
   const plan = parsePlan(readFileSync(join(root, path), "utf8"));
   checkPlan(plan);
   const started = plan.tasks.find((item) => item.marks.includes(true));
-  requireCondition(!started, `Task ${started?.number} has boxes already ticked.`);
+  const checkedAgain = current?.plan === path && !current.done && !current.planBlob;
+  requireCondition(!started || checkedAgain, `Task ${started?.number} has boxes already ticked.`);
 
   const warnings: string[] = [];
   if (config.hooks.prePlanCheck.length > 0) {
@@ -1583,6 +1586,7 @@ export function start(
     const stands = specStands(root, current, defaultBranch);
     if (newSpec) {
       requireCondition(!current.landing, "The PR is already landing, so the run keeps its spec.");
+      requireCondition(head(root) === current.head, "HEAD has commits this run hasn't accepted.");
       requireCondition(stands, "The card's own commits changed the spec.");
       requireCondition(
         blobAt(root, "HEAD", targetPath) !== current.specBlob,
@@ -1637,6 +1641,10 @@ export function start(
       if (current.reviewPlan || approval.reviewPlan) {
         nextPlanReviewed = true;
       }
+    }
+
+    if (current.mode === "full" && current.plan && !nextPlanBlob) {
+      checkTicks(root, current, current.plan, readCommittedPlan(root, current.plan));
     }
 
     const acceptConfig = loadBaseConfig(root, base, approval.allowedRuleFiles);
@@ -2172,7 +2180,7 @@ export function status(
     return report({ step: "resolve", target, conflicts });
   }
   if (run.mode === "full" && !run.planBlob) {
-    const drafted = draftedPlanPath(root, run, config);
+    const drafted = run.plan ?? draftedPlanPath(root, run, config);
     return report(drafted ? { step: "check-plan", plan: drafted } : { step: "plan" });
   }
   if (run.reviewPlan && !run.planReviewed) {
