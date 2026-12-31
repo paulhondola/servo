@@ -621,6 +621,52 @@ describe("servo delivery state machine", () => {
     expect(mergedMain(root, loadActive(root))).toBeNull();
   });
 
+  test("a known gap stops the run before CI and review until its owner decides, and can't be auto-deferred", () => {
+    const { root } = createRepoWithOrigin();
+    git(root, "checkout", "-b", "feat/known-gap");
+    commitFile(root, "docs/plans/demo.md", planMarkdown(), "add plan");
+    recordApproval({
+      root,
+      artifactPath: "docs/plans/demo.md",
+      mode: "fast",
+      autoMerge: false,
+      allowedRuleFiles: [],
+      source: "chat",
+    });
+    start(root, "docs/plans/demo.md");
+    commitFile(root, "docs/plans/demo.md", planMarkdown({ task1Done: true }), "task 1");
+    task(root, 1);
+    commitFile(
+      root,
+      "docs/plans/demo.md",
+      planMarkdown({ task1Done: true, task2Done: true }),
+      "task 2",
+    );
+    const { head: headRefOid } = task(root, 2);
+    const pr: PullRequestLike = {
+      number: 42,
+      url: "https://github.com/example/repo/pull/42",
+      state: "OPEN",
+      baseRefName: "main",
+      headRefOid,
+    };
+    expect(status(root, () => pr)?.next).toEqual({ step: "ci" });
+
+    const gap = "Known gap: a 4 MiB line peaks at 442 MiB of memory. Breaks: none";
+    note(root, gap);
+    expect(status(root, () => pr)?.next).toEqual({
+      step: "ask",
+      reason: expect.stringContaining(`1: ${gap}`),
+    });
+    expect(() =>
+      note(root, "Decided 1: deferred, https://github.com/example/repo/issues/7"),
+    ).toThrow(/Note 1 is a known gap, so its owner decides it/);
+    expect(status(root, () => pr)?.next.step).toBe("ask");
+
+    note(root, "Decided 1: owner: deferred to #7");
+    expect(status(root, () => pr)?.next).toEqual({ step: "ci" });
+  });
+
   test("registerPhasePlan binds workspace phase.json when run inside a linked worktree", () => {
     const { root } = createRepoWithOrigin();
     const wtRoot = join(makeTempDir("servo-wt-"), "phase-a");

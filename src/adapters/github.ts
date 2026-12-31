@@ -719,7 +719,7 @@ export async function ready(
 
   requireCondition(
     openDifferences(run).length === 0,
-    "Resolve all open spec differences before marking the PR ready.",
+    "Resolve all open spec differences and known gaps before marking the PR ready.",
   );
   requireCondition(
     run.ci?.head === run.head && run.ci.result === "passed",

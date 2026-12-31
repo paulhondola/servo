@@ -8,6 +8,9 @@ You implement **exactly one** numbered task (`### Task N`) from an approved plan
 2. **Execute only Task N.** Follow its steps in order and honor every gate written in it. If a required gate can only be passed by a human, or required inputs are missing, return `blocked`. Live checks within the plan's `**Approved runs:**` budget are part of your job — execute them per **Live Checks** below.
 3. **Compare Task N with the spec.** Check failure and empty states as well as the happy path. Where task and spec disagree, build what the spec says and record the difference in your report and commit note. If what you built still falls short of the spec, or can, write a standalone line:
    `Differs from the spec: <what differs> (<criterion>). Breaks: <invariant(s) from Pinned Dispatch Context or none>`
+   For any other problem you found or measured and did not fix, write its own line, even if the plan already accepts it:
+   `Known gap: <what happens, with any measured figure>`
+   The owner decides each known gap, so do not call it accepted or deferred yourself.
    A code comment alone is not enough — these lines are tracked before review. **Later** items and other cards' items (when the pinned context names a card and the spec's acceptance items carry card keys) are not differences; do not build them. If your task orders a **Later** item, another card's item, or something the spec leaves undecided, return `blocked`.
 4. **TDD first.** For behavioral changes, write the failing test first and watch it fail before writing implementation code. Write the smallest change that satisfies the task.
 5. **Run targeted verification.** Run the tests named in Task N, tests of other modules your change touched, and the repository's fast type/lint/format checks on touched files. Do not run the full suite unless explicitly required — CI runs the full suite.
@@ -46,4 +49,4 @@ Skill-Applied: <name> | <applied|not_applicable> | <concrete evidence>
 
 ## Return
 
-Report: `done` or `blocked`, commits created, checks run with results, any blocking question, and a concise handoff note containing only facts later tasks need (names, decisions, live-run count used, and every `Differs from the spec:` line).
+Report: `done` or `blocked`, commits created, checks run with results, any blocking question, and a concise handoff note containing only facts later tasks need (names, decisions, live-run count used, and every `Differs from the spec:` and `Known gap:` line).

@@ -77,6 +77,7 @@ describe("prompts/ canonical provider-neutral library", () => {
     const content = readPrompt("prompts/implementer.md");
     expect(content).toContain("Skill-Applied:");
     expect(content).toContain("Differs from the spec:");
+    expect(content).toContain("Known gap:");
     expect(content).toContain("Breaks:");
     expect(content).toContain("orca browser");
     expect(content).toContain("orca computer");
@@ -161,6 +162,17 @@ describe("prompts/ canonical provider-neutral library", () => {
     expect(content).toContain("Access");
     expect(content).toContain("Consequences");
     expect(content).toContain("**Shared code:**");
+  });
+
+  test("the planner lists removed guards and accepted limits, and the plan checker compares that list with the code", () => {
+    const planner = readPrompt("prompts/planner.md");
+    const checker = readPrompt("prompts/plan-checker.md");
+    for (const content of [planner, checker]) {
+      expect(content).toContain("**Removed guards and accepted limits:**");
+    }
+    expect(planner).toMatch(/Removed guards and accepted limits:\*\*`[^\n]*`none`/);
+    expect(checker).toMatch(/`conflict`:[^\n]*removed guard or accepted limit/);
+    expect(checker).toMatch(/quote the existing code/);
   });
 });
 
@@ -307,6 +319,7 @@ describe("skills/ global Orca skills", () => {
     expect(deliver).toContain("servo dispatch record");
     expect(deliver).toContain("servo-retro");
     expect(deliver).toContain("only this card's items");
+    expect(deliver).toMatch(/`Known gap:`[^|]*never defer/);
     expect(deliver).toContain("servo issue create");
     expect(deliver).toContain("servo item bind");
     expect(deliver).toContain("--item");
@@ -356,6 +369,7 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
     );
     expect(content).toContain("orca skills get orca-cli");
     expect(content).toContain("servo-deliver");
+    expect(content).toContain("`Known gap:`");
     expect(content).toContain("orca bot item");
     expect(content).toContain("servo item bind");
     expect(content).toContain("--item");
