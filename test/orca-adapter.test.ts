@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   listOrcaPorts,
   listOrcaWorkers,
+  readOrcaItem,
   resolveOrcaCommand,
   type OrcaRunner,
 } from "../src/adapters/orca.ts";
@@ -308,5 +309,65 @@ describe("listOrcaWorkers", () => {
     expect(notOk.available).toBe(false);
     expect(notOk.workers).toEqual([]);
     expect(notOk.warning).toContain("server unavailable");
+  });
+});
+
+describe("readOrcaItem", () => {
+  const event = (id: string): unknown => ({
+    id,
+    kind: "commented",
+    actor: { kind: "owner" },
+    data: { text: "Approve", answers: "e0" },
+  });
+  const page = (events: unknown, nextCursor?: unknown): string =>
+    JSON.stringify({ ok: true, result: { item: { number: 3 }, events, nextCursor } });
+
+  function pagesRunner(pages: string[]): { runner: OrcaRunner; calls: (readonly string[])[] } {
+    const calls: (readonly string[])[] = [];
+    const runner: OrcaRunner = (args) => {
+      const stdout = pages[calls.length];
+      calls.push(args);
+      return stdout === undefined
+        ? { ok: false, stdout: "", stderr: "", error: "socket closed" }
+        : { ok: true, stdout, stderr: "" };
+    };
+    return { runner, calls };
+  }
+
+  test("reads every page", () => {
+    const { runner, calls } = pagesRunner([
+      page([event("e1"), event("e2")], "e2"),
+      page([event("e3")]),
+    ]);
+    const result = readOrcaItem("3", { runner });
+    expect(result.available && result.events.map((entry) => entry.id)).toEqual(["e1", "e2", "e3"]);
+    expect(calls).toEqual([
+      ["bot", "item", "show", "3", "--json"],
+      ["bot", "item", "show", "3", "--after", "e2", "--json"],
+    ]);
+  });
+
+  test("is unavailable unless it read everything", () => {
+    const endless = Array.from({ length: 200 }, (_, index) => page([], `e${index + 1}`));
+    const cases: Record<string, string[]> = {
+      "failing second page": [page([event("e1")], "e1")],
+      "repeated cursor": [page([event("e1")], "e1"), page([event("e2")], "e1"), page([], null)],
+      "too many pages": endless,
+      "invalid JSON": ["not json"],
+      "ok false": [JSON.stringify({ ok: false, error: "no such item" })],
+      "missing events": [page(undefined, null)],
+      "cursor that is an option": [page([event("e1")], "--help"), page([], null)],
+    };
+    for (const [name, pages] of Object.entries(cases)) {
+      expect(readOrcaItem("3", { runner: pagesRunner(pages).runner }).available, name).toBe(false);
+    }
+  });
+
+  test("refuses an item id that isn't a number", () => {
+    for (const id of ["--help", "3 4", ""]) {
+      const { runner, calls } = pagesRunner([page([], null)]);
+      expect(readOrcaItem(id, { runner }).available, id).toBe(false);
+      expect(calls).toHaveLength(0);
+    }
   });
 });

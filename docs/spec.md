@@ -16,7 +16,7 @@ Preserve a disciplined, human-directed interactive front end (**Explore → Gril
 
 1. **Approach A — Thin Deterministic CLI + Orca-Native Rules/Bot (No Custom Daemon):**
    - The `servo` CLI owns deterministic state, invariant enforcement, GitHub/board helpers, local Mac resource leases, and a deterministic `servo prepare` step that computes _what_ runs next and renders self-contained `--spec-file` payloads.
-   - Global `servo` skills (`skills/`) and a thin Orca Bot playbook (`bot/SOUL.md`) invoke **Orca's native mutating CLI** (`orca worktree`, `orca orchestration worker-start`, `orca automations`, `orca bot`, `orca browser`, `orca computer`, `orca emulator`) directly using Orca's own version-matched bundled skill guides. The `servo` CLI does **not** wrap mutating Orca lifecycle commands in TypeScript; only strictly **read-only**, fail-safe runtime queries (`orca ports --all --json`, `orca orchestration worker-list --json`, and M5 transcript reads) live in a thin `src/adapters/orca.ts` adapter honoring `ORCA_CLI_COMMAND`.
+   - Global `servo` skills (`skills/`) and a thin Orca Bot playbook (`bot/SOUL.md`) invoke **Orca's native mutating CLI** (`orca worktree`, `orca orchestration worker-start`, `orca automations`, `orca bot`, `orca browser`, `orca computer`, `orca emulator`) directly using Orca's own version-matched bundled skill guides. The `servo` CLI does **not** wrap mutating Orca lifecycle commands in TypeScript; only strictly **read-only**, fail-safe runtime queries (`orca ports --all --json`, `orca orchestration worker-list --json`, `orca bot item show <id> --json`, and M5 transcript reads) live in a thin `src/adapters/orca.ts` adapter honoring `ORCA_CLI_COMMAND`.
 2. **Runtime & Zero-Dependency Packaging:**
    - **Bun >= 1.5** native TypeScript with zero runtime dependencies, zero build step locally (optional `bun build --compile` for single-binary distribution), built-in `bun:sqlite` / `node:sqlite`, built-in `bun test`, and native `Bun.TOML.parse`.
    - Per-repo configuration lives in `.servo/config.toml` (with zero-config defaults so any repo works immediately).
@@ -355,7 +355,7 @@ servo/
 │   │   ├── git.ts              # git/gh runners, ownMerge, ancestry
 │   │   ├── github.ts           # PRs, early short-job CI, ready, scrubbed issues
 │   │   ├── board.ts            # Opt-in GitHub Projects v2, Component/Card, blockedBy
-│   │   ├── orca.ts             # Strictly read-only Orca queries (ports, worker-list, M5 transcripts)
+│   │   ├── orca.ts             # Strictly read-only Orca queries (ports, worker-list, item events, M5 transcripts)
 │   │   └── hooks.ts            # Fail-closed JSON stdin/stdout repo hook runner
 │   └── core/
 │       ├── cli-schema.ts       # Declarative CLI catalog (`agent-context`, `help`)
