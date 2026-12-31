@@ -177,7 +177,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
   },
   {
     name: "start",
-    usage: "servo start [<spec-or-plan>] [--accept]",
+    usage: "servo start [<spec-or-plan>] [--accept [--new-spec]]",
     summary: "Start an autonomous delivery run from an approved spec or plan.",
     requiresClaim: true,
     requiresGitRepo: true,

@@ -165,7 +165,7 @@ Today both `servo update` and `servo land` refuse a merge that brings in a chang
 
 - **A new version needs a new approval.** No further card of the component starts until then, and Servo asks (§7.2). The question shows what changed since the approved version.
 - **A running card finishes on the version it started with.** A changed spec that arrives by merging the default branch is accepted when the card's own commits didn't touch it. The run keeps its pinned version for planning, review and approval.
-- **A card takes the new version** in two cases: its own question caused the change, or a numbered line with its key changed. It then waits for the approval, merges the default branch and goes back to `check-plan`. Accepted tasks stay accepted. The plan is revised only if the checkers find a gap.
+- **A card takes the new version** in two cases: its own question caused the change, or a numbered line with its key changed. It then waits for the approval, merges the default branch and goes back to `check-plan` (`servo start --accept --new-spec`, which the card's chat runs in these two cases). Accepted tasks stay accepted. The plan is revised only if the checkers find a gap.
 
 **When a card finds that its spec doesn't settle something,** it waits for Paul (§6) with the question. If the answer leaves the spec as it is, it becomes a note on the run. If it changes the spec, Servo opens a PR and asks for the component's approval again, naming that PR. On `Approve`, Servo merges the PR and records the approval, so it costs one tap. Servo merges such a PR only when it changes nothing outside `specs_dir`, its CI is green, and its commit is the one in the question.
 
@@ -350,10 +350,10 @@ Live checks, which no hermetic test can replace:
 | 3    | groundly | #119, attended                                                                       | Merged by Servo, and its defects are fixed or filed                    |
 | 4    | servo    | Component approval, OK for a held PR, running cards keep their spec version (§5, §6) | One component approved by phone                                        |
 | 5    | servo    | Parking, `servo next`, both jobs (§6, §7)                                            | The first night below                                                  |
-| 6    | servo    | A card takes a new spec version, and spec PRs merged by a tap (§5.4)                 | A question that changes a spec costs one tap                           |
+| 6    | servo    | A card takes a new spec version (built), and spec PRs merged by a tap (§5.4)         | A question that changes a spec costs one tap                           |
 | any  | servo    | The Head (§8)                                                                        | A morning report and a refused merge                                   |
 
-Each step is its own PR. Until step 6, a card whose question changes its spec waits until Paul settles it in a chat. The first night runs with the default of three slots.
+Each step is its own PR. Until spec PRs are merged by a tap, Paul merges them. The first night runs with the default of three slots.
 
 ---
 
