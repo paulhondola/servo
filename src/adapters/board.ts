@@ -118,6 +118,8 @@ interface SnapshotItem {
   issueNumber: number;
   statusName: string | null;
   labels: string[];
+  priority?: string | null;
+  state?: string;
 }
 
 interface ProjectSnapshot {
@@ -145,6 +147,21 @@ export interface BoardCheckResult {
     specPath?: string;
   };
   exclusiveOk?: true;
+}
+
+/** A card that may start, with what stands in its way. */
+export interface ReadyCard {
+  number: number;
+  key: string | null;
+  title: string;
+  priority: string | null;
+  labels: string[];
+  open: boolean;
+  component: number | null;
+  /** What an approval of the component covers now, or `null` if it can't be approved. */
+  scope: ComponentScope | null;
+  /** Why the card can't start, or `null`. */
+  skip: string | null;
 }
 
 /** What an approval of a component covers, as GitHub and the default branch have it now. */
@@ -459,6 +476,7 @@ function loadProjectSnapshot(
   root: string,
   config: ServoConfig,
   slug: { owner: string; name: string },
+  options?: { requireAll?: boolean },
 ): ProjectSnapshot {
   const { projectNumber, owner } = requireBoardConfig(config);
   const { ownerType, statusField } = config.github.board;
@@ -525,23 +543,16 @@ function loadProjectSnapshot(
           continue;
         }
       }
-      let statusName: string | null = null;
-      const fieldValues = item.fieldValues?.nodes ?? [];
-      for (const fv of fieldValues) {
-        if (
-          fv &&
-          typeof fv.name === "string" &&
-          fv.field?.name?.trim().toLowerCase() === wantedFieldLower
-        ) {
-          statusName = fv.name;
-          break;
-        }
-      }
+      const valueOf = (field: string): string | null =>
+        item.fieldValues?.nodes?.find((fv) => fv?.field?.name?.trim().toLowerCase() === field)
+          ?.name ?? null;
       itemsByNumber.set(item.content.number, {
         itemId: item.id,
         issueNumber: item.content.number,
-        statusName,
+        statusName: valueOf(wantedFieldLower),
         labels: extractLabelNames(item.content.labels),
+        priority: valueOf("priority"),
+        state: item.content.state,
       });
     }
 
@@ -550,6 +561,10 @@ function loadProjectSnapshot(
       break;
     }
     cursor = pageInfo.endCursor;
+    requireCondition(
+      !options?.requireAll || page + 1 < MAX_PROJECT_ITEM_PAGES,
+      `GitHub project #${projectNumber} has more items than Servo reads (${MAX_PROJECT_ITEM_PAGES} pages).`,
+    );
   }
 
   return {
@@ -851,6 +866,25 @@ export function addSubIssue(
   }
 }
 
+type ComponentNode = Omit<ParentIssueNode, "subIssues"> & {
+  subIssues: { totalCount: number; nodes: IssueNode[] };
+};
+
+function fetchComponent(
+  root: string,
+  slug: { owner: string; name: string },
+  component: number,
+): ComponentNode {
+  const data = graphql<{ repository?: { issue?: ComponentNode | null } | null }>(
+    root,
+    COMPONENT_QUERY,
+    { owner: slug.owner, name: slug.name, number: component },
+  );
+  const parent = data.repository?.issue;
+  requireCondition(parent, `GitHub issue #${component} was not found.`);
+  return parent;
+}
+
 /**
  * Read which cards, spec version and rule files an approval of `component` covers. Finished cards
  * stay listed, so a merge doesn't change the version. Follow-up issues have the key of the card they
@@ -866,17 +900,16 @@ export function componentScope(
     "Approving a component needs [github.board] to be enabled.",
   );
   const slug = resolveRepoSlug(root);
-  const data = graphql<{
-    repository?: {
-      issue?:
-        | (Omit<ParentIssueNode, "subIssues"> & {
-            subIssues: { totalCount: number; nodes: IssueNode[] };
-          })
-        | null;
-    } | null;
-  }>(root, COMPONENT_QUERY, { owner: slug.owner, name: slug.name, number: component });
-  const parent = data.repository?.issue;
-  requireCondition(parent, `GitHub issue #${component} was not found.`);
+  return judgeComponent(root, config, slug, fetchComponent(root, slug, component));
+}
+
+function judgeComponent(
+  root: string,
+  config: ServoConfig,
+  slug: { owner: string; name: string },
+  parent: ComponentNode,
+): ComponentScope {
+  const component = parent.number;
   const { componentLabel } = config.github.board;
   requireCondition(
     hasLabel(extractLabelNames(parent.labels), componentLabel),
@@ -928,25 +961,12 @@ export function componentScope(
   };
 }
 
-/** Run the strict fail-closed pre-flight board gate for a card issue before opening a worktree. */
-export function boardCheck(
-  root: string,
-  cardInput: string | number,
-  options?: { key?: string; config?: ServoConfig },
-): BoardCheckResult {
-  const cfg = options?.config ?? loadConfig(root);
-  if (!cfg.github.board.enabled) {
-    return { enabled: false, ok: true };
-  }
-
-  const cardNumber = resolveCardNumber(cardInput);
-  const slug = resolveRepoSlug(root);
-  const issue = fetchIssue(root, slug, cardNumber);
-  const snapshot = loadProjectSnapshot(root, cfg, slug);
-  const { statuses, exclusiveLabels, componentLabel } = cfg.github.board;
+/** Refuse a card that is closed, already in review, blocked, or in conflict with an active card. */
+function judgeCard(config: ServoConfig, issue: IssueNode, snapshot: ProjectSnapshot): void {
+  const cardNumber = issue.number;
+  const { statuses, exclusiveLabels } = config.github.board;
   const labels = extractLabelNames(issue.labels);
-  const boardItem = snapshot.itemsByNumber.get(cardNumber);
-  const boardStatus = boardItem?.statusName ?? null;
+  const boardStatus = snapshot.itemsByNumber.get(cardNumber)?.statusName ?? null;
 
   // 1. Issue must be open.
   requireCondition(
@@ -996,8 +1016,118 @@ export function boardCheck(
       }
     }
   }
+}
 
-  // 5. Multi-card Component requires a verified shared spec on origin/<defaultBranch>.
+/**
+ * Every card in Ready, and those in `also`, by priority and number. Only a refusal becomes a `skip`:
+ * a failure to read GitHub is thrown, so a caller never takes it for "nothing to do".
+ */
+export function readyCards(
+  root: string,
+  config: ServoConfig,
+  also: readonly number[] = [],
+): ReadyCard[] {
+  requireCondition(
+    config.github.board.enabled,
+    "Choosing the next card needs [github.board] to be enabled.",
+  );
+  const slug = resolveRepoSlug(root);
+  const snapshot = loadProjectSnapshot(root, config, slug, { requireAll: true });
+  const { statuses, componentLabel } = config.github.board;
+  const numbers = new Set(also);
+  for (const item of snapshot.itemsByNumber.values()) {
+    if (
+      item.statusName?.toLowerCase() === statuses.ready.toLowerCase() &&
+      item.state?.toUpperCase() === "OPEN"
+    ) {
+      numbers.add(item.issueNumber);
+    }
+  }
+
+  const refusal = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+  const components = new Map<number, { scope: ComponentScope | null; why: string }>();
+  const readComponent = (number: number) => {
+    let entry = components.get(number);
+    if (!entry) {
+      const node = fetchComponent(root, slug, number);
+      try {
+        entry = { scope: judgeComponent(root, config, slug, node), why: "" };
+      } catch (err: unknown) {
+        entry = { scope: null, why: refusal(err) };
+      }
+      components.set(number, entry);
+    }
+    return entry;
+  };
+
+  const cards: ReadyCard[] = [];
+  for (const number of numbers) {
+    const issue = fetchIssue(root, slug, number);
+    const labels = extractLabelNames(issue.labels);
+    if (hasLabel(labels, componentLabel)) {
+      continue;
+    }
+    const parent = issue.parent;
+    const component =
+      parent && hasLabel(extractLabelNames(parent.labels), componentLabel) ? parent.number : null;
+    const { scope, why } =
+      component === null
+        ? { scope: null, why: `Card #${number} belongs to no component.` }
+        : readComponent(component);
+    let skip: string | null = null;
+    try {
+      judgeCard(config, issue, snapshot);
+      if (!scope) {
+        skip = `needs planning: ${why}`;
+      } else if (!scope.cards.some((card) => card.number === number)) {
+        skip = `needs planning: ${scope.specPath} doesn't name card #${number}.`;
+      }
+    } catch (err: unknown) {
+      skip = refusal(err);
+    }
+    cards.push({
+      number,
+      key: deriveCardKey(number, issue),
+      title: issue.title,
+      priority: snapshot.itemsByNumber.get(number)?.priority ?? null,
+      labels,
+      open: issue.state.toUpperCase() === "OPEN",
+      component,
+      scope,
+      skip,
+    });
+  }
+  // Priority options sort by name, so "P0" comes before "P1" and a card without one comes last.
+  return cards.sort(
+    (a, b) =>
+      Number(a.priority === null) - Number(b.priority === null) ||
+      (a.priority ?? "").localeCompare(b.priority ?? "") ||
+      a.number - b.number,
+  );
+}
+
+/** Run the strict fail-closed pre-flight board gate for a card issue before opening a worktree. */
+export function boardCheck(
+  root: string,
+  cardInput: string | number,
+  options?: { key?: string; config?: ServoConfig },
+): BoardCheckResult {
+  const cfg = options?.config ?? loadConfig(root);
+  if (!cfg.github.board.enabled) {
+    return { enabled: false, ok: true };
+  }
+
+  const cardNumber = resolveCardNumber(cardInput);
+  const slug = resolveRepoSlug(root);
+  const issue = fetchIssue(root, slug, cardNumber);
+  const snapshot = loadProjectSnapshot(root, cfg, slug);
+  const { componentLabel } = cfg.github.board;
+  const labels = extractLabelNames(issue.labels);
+  const boardStatus = snapshot.itemsByNumber.get(cardNumber)?.statusName ?? null;
+
+  judgeCard(cfg, issue, snapshot);
+
+  // A multi-card Component requires a verified shared spec on origin/<defaultBranch>.
   let component: BoardCheckResult["component"];
   const parent = issue.parent;
   if (parent && hasLabel(extractLabelNames(parent.labels), componentLabel)) {

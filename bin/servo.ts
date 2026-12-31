@@ -26,6 +26,10 @@ import { loadBaseConfig, type BoardStatusKey, type ServoConfig } from "../src/co
 import { gatherContext } from "../src/core/context.ts";
 import { clearFailover, failoverStatus, setFailover } from "../src/core/failover.ts";
 import { gatherFleet } from "../src/core/fleet.ts";
+import { listOrcaWorkers } from "../src/adapters/orca.ts";
+import { checkNext, nextAction, previewNext } from "../src/core/check.ts";
+import { gatherFacts, retryAction, settlePosted } from "../src/core/next.ts";
+import { park, unpark } from "../src/core/park.ts";
 import { land, landAnswer, landAsk, update } from "../src/core/land.ts";
 import { parsePlan, parseSpec } from "../src/core/plan.ts";
 import { prepare, prepareRetro, summarizePrepareOutcome } from "../src/core/prepare.ts";
@@ -1336,6 +1340,49 @@ async function runGreenFlag(root: string, rest: string[]): Promise<unknown> {
   return record;
 }
 
+/** A worker of the old writer would edit the worktree together with the new one's. */
+function requireNoWorker(root: string, force: boolean): void {
+  const { available, workers, scope, warning } = listOrcaWorkers();
+  const worktree = realpathSync(root);
+  const alive = workers.filter((worker) => worker.active && worker.workspacePath === worktree);
+  requireCondition(
+    alive.length === 0,
+    `This worktree still has a live worker: ${alive.map((worker) => worker.dispatchId).join(", ")}.`,
+  );
+  const reason = scope === "bound" ? "Orca listed the workers of only one run" : warning;
+  requireCondition(
+    (available && scope !== "bound") || force,
+    `Servo can't tell whether a worker is alive here (${reason}). Pass --force once you have checked.`,
+  );
+}
+
+function runNext(root: string, args: readonly string[]): unknown {
+  const job = args.includes("--backup") ? "backup" : "main";
+  const [mode, id, ...more] = args.filter((arg) => arg !== "--backup");
+  const usage =
+    "Usage: servo next [--check] [--backup], servo next --dry-run, servo next --posted <id> [--item <n>], or servo next --retry <id>.";
+  if (mode === undefined) {
+    return nextAction(root, { job });
+  }
+  if (mode === "--check" && id === undefined) {
+    const result = checkNext(root, { job });
+    // Orca's precheck starts a chat on exit 0 and skips the run on anything else.
+    process.exitCode = result.needed ? 0 : 1;
+    return result;
+  }
+  requireCondition(job === "main", usage);
+  if (mode === "--posted" && more[0] === "--item" && more.length === 2) {
+    requireCondition(/^\d+$/.test(id ?? ""), usage);
+    return settlePosted(root, Number(id), { item: more[1]! });
+  }
+  requireCondition(more.length === 0, usage);
+  if (mode === "--dry-run" && id === undefined) {
+    return previewNext(root, gatherFacts(root));
+  }
+  requireCondition((mode === "--posted" || mode === "--retry") && /^\d+$/.test(id ?? ""), usage);
+  return mode === "--posted" ? settlePosted(root, Number(id)) : retryAction(root, Number(id));
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const [command, ...rest] = argv;
@@ -1531,8 +1578,12 @@ async function main(): Promise<void> {
         printJson(acquireClaim(root, activity, args[1]!, undefined, token || undefined));
         return;
       }
-      if (sub === "recover" && args.length === 3) {
+      if (
+        sub === "recover" &&
+        (args.length === 3 || (args.length === 4 && args[3] === "--force"))
+      ) {
         const activity = parseActivity(args[1]);
+        requireNoWorker(root, args[3] === "--force");
         printJson(acquireClaim(root, activity, args[2]!, args[0]!));
         return;
       }
@@ -1542,7 +1593,7 @@ async function main(): Promise<void> {
         return;
       }
       throw new Error(
-        "Usage: servo claim <acquire <activity> <session>|recover <owner> <activity> <session>|release>.",
+        "Usage: servo claim <acquire <activity> <session>|recover <owner> <activity> <session> [--force]|release>.",
       );
     }
 
@@ -1861,6 +1912,29 @@ async function main(): Promise<void> {
         return;
       }
       throw new Error("Usage: servo item bind <id>.");
+    }
+
+    case "park": {
+      const usage = "Usage: servo park --item <id> --why <text> [--rest].";
+      const rests = rest.at(-1) === "--rest";
+      const [first, item, second, why, ...more] = rests ? rest.slice(0, -1) : rest;
+      requireCondition(
+        first === "--item" && item && second === "--why" && why && more.length === 0,
+        usage,
+      );
+      printJson(runGuarded(root, token, argv, () => park(root, { item, why, rest: rests })));
+      return;
+    }
+
+    case "unpark": {
+      requireCondition(rest.length === 0, "Usage: servo unpark.");
+      printJson(runGuarded(root, token, argv, () => unpark(root)));
+      return;
+    }
+
+    case "next": {
+      printJson(runNext(root, rest));
+      return;
     }
 
     case "review": {

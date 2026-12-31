@@ -428,6 +428,53 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
     expect(content).toContain("+5m");
   });
 
+  test("the playbook tells a scheduled chat what to do with every action", () => {
+    const soul = readFileSync(join(REPO_ROOT, "bot", "SOUL.md"), "utf8");
+    for (const action of [
+      "start",
+      "resume",
+      "ask-approval",
+      "record-answer",
+      "stuck",
+      "error",
+      "none",
+    ]) {
+      expect(soul).toMatch(new RegExp(`\\| \`${action}\``));
+    }
+    for (const text of [
+      "servo next",
+      "servo next --posted",
+      "servo next --retry",
+      "servo park --item",
+      "servo unpark",
+      "--for 45m",
+    ]) {
+      expect(soul).toContain(text);
+    }
+    expect(soul).not.toContain("--for 2h");
+    expect(soul).not.toContain("Deliver <slug>");
+
+    const readme = readFileSync(join(REPO_ROOT, "README.md"), "utf8");
+    expect(readme).toContain('--precheck "cd <repo> && servo next --check"');
+    expect(readme).toContain('--precheck "cd <repo> && servo next --check --backup"');
+  });
+
+  test("every place that handles owner checks says when they are due", () => {
+    const deliver = readFileSync(join(REPO_ROOT, "skills/servo-deliver/SKILL.md"), "utf8");
+    expect(deliver).toContain("servo park");
+    expect(deliver).toContain('--title "Checks for the owner"');
+    for (const file of [
+      "prompts/planner.md",
+      "prompts/plan-checker.md",
+      "skills/servo-phase/SKILL.md",
+    ]) {
+      expect(readFileSync(join(REPO_ROOT, file), "utf8"), file).toContain("before the merge");
+    }
+    const cli = readFileSync(join(REPO_ROOT, "skills/servo-cli/SKILL.md"), "utf8");
+    expect(cli).toContain("`servo next`");
+    expect(cli).toContain("`servo park`");
+  });
+
   test("runSetup reports botSoulPath pointing to bot/SOUL.md", () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), "servo-soul-setup-"));
     const tmpBin = join(tmpRoot, "bin");

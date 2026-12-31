@@ -20,6 +20,7 @@ import {
   type FailoverResolution,
 } from "./failover.ts";
 import { extractTaskSection, parsePlan, parseSpec, type DocumentHeaders } from "./plan.ts";
+import { waitingCard } from "./queue.ts";
 import { getActivePortBlock, type PortBlockRow } from "./resources.ts";
 import { auditRetro, resolveRetro, type RetroAuditResult, type RetroResolution } from "./retro.ts";
 import { requiredRoles, reviewScopeBase } from "./review.ts";
@@ -625,6 +626,11 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
   }
 
   const run = loadActive(root);
+  const waiting = waitingCard(root);
+  requireCondition(
+    waiting === null,
+    `This card waits for the owner: ${waiting?.why} Run servo unpark after the answer.`,
+  );
   const config = loadBaseConfig(root, run.base, run.allowedRuleFiles);
   const currentStatus = status(root, options?.findPr);
   requireCondition(currentStatus !== null, "No delivery run is in progress.");

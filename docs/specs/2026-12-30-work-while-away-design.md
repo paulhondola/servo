@@ -199,12 +199,12 @@ So each check says when it is due:
 
 ### 7.1 Commands
 
-| Command                | Used by           | Effect                                                                       |
-| ---------------------- | ----------------- | ---------------------------------------------------------------------------- |
-| `servo next`           | The scheduled run | Picks one action, reserves it, prints it                                     |
-| `servo next --dry-run` | The Head, Paul    | Prints the action, and every skipped card with its reason. Reserves nothing. |
-| `servo next --check`   | Orca's precheck   | Exit `0` if an agent is needed, `1` if not                                   |
-| `--second-try`         | The backup job    | With either command above: only actions whose first try failed               |
+| Command                | Used by           | Effect                                                                                                |
+| ---------------------- | ----------------- | ----------------------------------------------------------------------------------------------------- |
+| `servo next`           | The scheduled run | Picks one action, reserves it, prints it                                                              |
+| `servo next --dry-run` | The Head, Paul    | Prints the action, and every skipped card with its reason. Reserves nothing.                          |
+| `servo next --check`   | Orca's precheck   | Exit `0` if an agent is needed, `1` if not                                                            |
+| `--backup`             | The backup job    | With `servo next` or `--check`: second tries, and every try while the main job's agent is in cooldown |
 
 ### 7.2 The rule
 
@@ -216,7 +216,7 @@ The first that applies wins:
 4. **Start a card**, if a slot is free and fewer than three cards wait. It must be Ready, pass `servo board check` and be covered by an approval. Priority decides (`P0` first), then the lowest number.
 5. **Nothing.**
 
-While every provider is in cooldown, only rule 3 applies.
+While both agents are in cooldown, nothing applies. An approval question needs a chat too, and its tries would be used up for nothing.
 
 **Slots** are `[concurrency].max_deliveries` minus running cards that aren't waiting, minus live reservations.
 
@@ -228,7 +228,7 @@ While every provider is in cooldown, only rule 3 applies.
 
 **Tries.** Each action gets two, counted until the card's next accepted step:
 
-1. The first goes to Servo's own agent.
+1. The first goes to the main job, on `[agents].default`.
 2. If a reservation expired unused, or a resumed card has no new history entry after 30 minutes, the second goes to the backup job on the other agent (§7.3).
 3. After that a card with a run is parked, a card without one is skipped, and Paul gets one question about it.
 
@@ -238,7 +238,7 @@ A card without an approved spec is skipped with "needs planning". That includes 
 
 One Orca automation on the Servo bot runs every ten minutes, in a new chat, with `servo next --check` as its precheck. A check that finds nothing starts no agent. There is no automation for merges: ten minutes is soon enough, and Orca runs prechecks only on schedules.
 
-A **backup job** runs five minutes after it, on Claude (Servo's own agent is Antigravity), with `servo next --check --second-try`. It acts only on second tries. Without it, one used-up quota on Servo's own agent would stop every card, and nobody would be left to say so.
+A **backup job** runs five minutes after it on `[agents].failover`, with `servo next --check --backup`. It acts on second tries, and on every try while the main job's agent is in cooldown. The main job covers for the backup job in the same way. Without it, one used-up quota would stop every card, and nobody would be left to say so.
 
 The chat runs `servo next` and does what it says:
 

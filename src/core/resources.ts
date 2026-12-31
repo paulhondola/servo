@@ -49,6 +49,41 @@ const SCHEMA_SQL = `
     set_at TEXT NOT NULL,
     set_by TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS waiting_cards (
+    worktree_path TEXT PRIMARY KEY,
+    repo_root TEXT NOT NULL,
+    item TEXT NOT NULL,
+    why TEXT NOT NULL,
+    parked_at TEXT NOT NULL,
+    answered_at TEXT,
+    rests INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS next_actions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_root TEXT NOT NULL,
+    job TEXT NOT NULL,
+    key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    mark TEXT NOT NULL,
+    card INTEGER,
+    worktree_path TEXT,
+    reserved_at TEXT NOT NULL,
+    settled_at TEXT,
+    item TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS next_checks (
+    id INTEGER PRIMARY KEY,
+    repo_root TEXT NOT NULL,
+    job TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    result TEXT,
+    error TEXT,
+    exhausted INTEGER NOT NULL DEFAULT 0
+  );
 `;
 
 const EXPECTED_TABLES = ["port_blocks", "provider_cooldowns", "resource_leases"] as const;
@@ -173,7 +208,7 @@ export function resourcesDbPath(): string {
   return join(stateHome(), "resources.sqlite");
 }
 
-/** Create all global coordination tables (`port_blocks`, `resource_leases`, `provider_cooldowns`). */
+/** Create all global coordination tables. */
 export function ensureResourcesSchema(db: Database): void {
   db.exec(SCHEMA_SQL);
 }

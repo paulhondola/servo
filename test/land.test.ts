@@ -18,6 +18,8 @@ import { acquireClaim } from "../src/core/claim.ts";
 import { CORE_REVIEWERS } from "../src/core/config.ts";
 import type { Ask } from "../src/core/ask.ts";
 import { land, landAnswer, landAsk, update } from "../src/core/land.ts";
+import { park } from "../src/core/park.ts";
+import { waitingCard } from "../src/core/queue.ts";
 import { review } from "../src/core/review.ts";
 import {
   fix,
@@ -1391,6 +1393,22 @@ describe("the owner's OK for a held PR", () => {
     expect(landAnswer(root, "3", tap(landAsk(root), "Not now")).next.step).toBe("held");
     expect(load(root)?.landing?.ok).toBeUndefined();
     expect(mergeCalls(gh)).toHaveLength(0);
+  });
+
+  test("Merge ends the waiting without a free slot, and Not now lets the card rest", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { pr } = setupFastLanding(root, { approvalSource: "chat" });
+    const gh = installFakeGh(pr);
+    park(root, { item: "3", why: "held" });
+
+    landAnswer(root, "3", tap(landAsk(root), "Not now"));
+    expect(waitingCard(root)?.rests).toBe(true);
+    expect(mergeCalls(gh)).toHaveLength(0);
+
+    // The merge has to wait for CI first, so the card isn't done yet.
+    advanceOriginMain(origin, "other.md", "other\n", "other work");
+    expect(landAnswer(root, "3", tap(landAsk(root))).next.step).not.toBe("done");
+    expect(waitingCard(root)).toBeNull();
   });
 
   test("an open blocker can't be answered away", () => {

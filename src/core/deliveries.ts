@@ -1,0 +1,83 @@
+import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
+
+import { cardNumber, isLive, type Queue, type WaitingCard } from "./queue.ts";
+import { collectRunHistoryPaths, load, readMergedRunHistory, type Run } from "./run.ts";
+import { listWorkspaces, type PhaseWorkspace } from "./workspace.ts";
+
+export const QUIET_MS = 60 * 60_000;
+
+export interface Delivery {
+  worktree: string;
+  branch: string;
+  card: string | null;
+  item: string | null;
+  /** Started by Servo, so Servo may resume it. */
+  own: boolean;
+  /** Changes with every accepted step, and not with notes, dispatches or refusals. */
+  mark: string;
+  lastEntryAt: string | null;
+  waiting: WaitingCard | null;
+}
+
+function progressMark(run: Run): string {
+  const { notes: _notes, dispatches: _dispatches, itemId: _item, queued: _queued, ...rest } = run;
+  return createHash("sha256").update(JSON.stringify(rest)).digest("hex");
+}
+
+/** List every unfinished run of the repository. */
+export function deliveries(
+  root: string,
+  queue: Queue,
+  workspaces: readonly PhaseWorkspace[] = listWorkspaces(root),
+): Delivery[] {
+  return workspaces.flatMap((workspace) => {
+    const run = load(workspace.root);
+    if (!run || run.done) {
+      return [];
+    }
+    const worktree = realpathSync(workspace.root);
+    const history = readMergedRunHistory(collectRunHistoryPaths(workspace.root, run));
+    return [
+      {
+        worktree,
+        branch: run.branch,
+        card: run.card ?? workspace.card ?? null,
+        item: run.itemId ?? null,
+        own: Boolean(run.itemId || run.queued),
+        mark: progressMark(run),
+        lastEntryAt: history.entries.at(-1)?.at ?? null,
+        waiting: queue.waiting.find((card) => card.worktree === worktree) ?? null,
+      },
+    ];
+  });
+}
+
+/**
+ * Count the slots in use: running cards that don't wait, and reservations whose card isn't running
+ * yet. A run started by hand holds its slot only while something happens in it. `except` names a
+ * worktree whose own reservation doesn't count.
+ */
+export function usedSlots(
+  runs: readonly Delivery[],
+  queue: Queue,
+  options: { now: Date; except?: string },
+): number {
+  const { now, except } = options;
+  const running = runs.filter(
+    (run) =>
+      !run.waiting &&
+      (run.own ||
+        (run.lastEntryAt !== null && now.getTime() - Date.parse(run.lastEntryAt) < QUIET_MS)),
+  );
+  const reserved = queue.actions.filter((action) => {
+    if (!isLive(action, now) || (except !== undefined && action.worktree === except)) {
+      return false;
+    }
+    return action.kind === "start"
+      ? !runs.some((run) => cardNumber(run.card) === action.card)
+      : action.kind === "resume" &&
+          runs.some((run) => run.waiting && run.worktree === action.worktree);
+  });
+  return running.length + reserved.length;
+}

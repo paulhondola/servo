@@ -1,7 +1,16 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { git } from "../src/adapters/git.ts";
 import type { OrcaRunner } from "../src/adapters/orca.ts";
@@ -648,5 +657,18 @@ describe("expired auto-prune and safe stale-lease recovery", () => {
     expect(remaining.portBlocks.map((p) => p.worktreePath)).toEqual([wtLive]);
     expect(remaining.exclusive.map((e) => e.resourceKey)).toEqual(["ios-simulator"]);
     expect(remaining.exclusive[0]?.worktreePath).toBe(wtLive);
+  });
+
+  test("leases and cooldowns of a database without the newer tables stay visible", () => {
+    mkdirSync(dirname(resourcesDbPath()), { recursive: true });
+    const db = new Database(resourcesDbPath());
+    db.exec(`
+      CREATE TABLE port_blocks (worktree_path TEXT PRIMARY KEY, repo_root TEXT NOT NULL, branch TEXT NOT NULL, base_port INTEGER NOT NULL, port_count INTEGER NOT NULL, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+      CREATE TABLE resource_leases (resource_key TEXT PRIMARY KEY, kind TEXT NOT NULL, worktree_path TEXT NOT NULL, repo_root TEXT NOT NULL, branch TEXT NOT NULL, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+      CREATE TABLE provider_cooldowns (provider TEXT PRIMARY KEY, until TEXT NOT NULL, reason TEXT NOT NULL, set_at TEXT NOT NULL, set_by TEXT NOT NULL);
+      INSERT INTO resource_leases VALUES ('benchmark', 'surface', '/wt', '/repo', 'feat/a', 'o', '2026-12-31T10:00:00Z', '2099-01-01T00:00:00Z');
+    `);
+    db.close();
+    expect(listLeases(null).exclusive.map((lease) => lease.resourceKey)).toEqual(["benchmark"]);
   });
 });

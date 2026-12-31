@@ -300,6 +300,11 @@ describe("listOrcaWorkers", () => {
     expect(malformed.workers).toEqual([]);
     expect(malformed.warning).toBeTruthy();
 
+    const missing = listOrcaWorkers({
+      runner: () => ({ ok: true, stdout: JSON.stringify({ ok: true, result: {} }), stderr: "" }),
+    });
+    expect(missing).toMatchObject({ available: false, workers: [] });
+
     const notOkRunner: OrcaRunner = () => ({
       ok: true,
       stdout: JSON.stringify({ ok: false, error: "server unavailable" }),
@@ -312,10 +317,34 @@ describe("listOrcaWorkers", () => {
   });
 });
 
+test("listOrcaWorkers reads every page or is unavailable", () => {
+  const list = (pages: Record<string, string | undefined>) =>
+    listOrcaWorkers({
+      runner: (args) => {
+        const cursor = args[2] === "--cursor" ? args[3]! : "first";
+        const result = {
+          workers: [{ dispatchId: cursor, state: "running" }],
+          nextCursor: pages[cursor],
+        };
+        return cursor in pages
+          ? { ok: true, stdout: JSON.stringify({ ok: true, result }), stderr: "" }
+          : { ok: false, stdout: "", stderr: "", error: "socket closed" };
+      },
+    });
+  expect(list({ first: "c2", c2: undefined }).workers.map((entry) => entry.dispatchId)).toEqual([
+    "first",
+    "c2",
+  ]);
+  expect(list({ first: "c2" })).toMatchObject({ available: false, workers: [] });
+  expect(list({ first: "c2", c2: "c2" })).toMatchObject({ available: false, workers: [] });
+  expect(list({ first: "--help", "--help": undefined }).available).toBe(false);
+});
+
 describe("readOrcaItem", () => {
   const event = (id: string): unknown => ({
     id,
     kind: "commented",
+    at: 1798673765203,
     actor: { kind: "owner" },
     data: { text: "Approve", answers: "e0" },
   });
@@ -341,6 +370,7 @@ describe("readOrcaItem", () => {
     ]);
     const result = readOrcaItem("3", { runner });
     expect(result.available && result.events.map((entry) => entry.id)).toEqual(["e1", "e2", "e3"]);
+    expect(result.available && result.events[0]?.at).toBe(1798673765203);
     expect(calls).toEqual([
       ["bot", "item", "show", "3", "--json"],
       ["bot", "item", "show", "3", "--after", "e2", "--json"],

@@ -216,6 +216,15 @@ ln -sf <botSoulPath> ~/.orca/bots/servo/SOUL.md
 
 After running a local interactive TTY `servo greenflag <spec>` (or `servo greenflag <plan> --fast`), hand the worktree off to the `servo` Bot. It binds a Bot Item (`servo item bind <id>`), dispatches live watchable workers with `--item <id>`, waits at zero tokens with `servo ci --once` + `watch-pr` / `github.workflow_finished`, and batches `Human-Only` checks and escalations into `Needs you` quick-reply cards.
 
+To let the Bot start and resume approved cards by itself, create two scheduled jobs. `<default>` and `<failover>` are the agents of `[agents]` in the repository's config, and `<repo>` is its path:
+
+```sh
+orca automations create --bot servo --name "Servo: next" --trigger "*/10 * * * *" --runs-in new --agent <default> --missed-run-grace-minutes 10 --precheck "cd <repo> && servo next --check" --precheck-timeout 120 --prompt "Scheduled run for <repo>: run servo next there and follow 'Scheduled Runs' in your playbook." --disabled
+orca automations create --bot servo --name "Servo: next (backup)" --trigger "5-59/10 * * * *" --runs-in new --agent <failover> --missed-run-grace-minutes 10 --precheck "cd <repo> && servo next --check --backup" --precheck-timeout 120 --prompt "Scheduled run for <repo>: run servo next --backup there and follow 'Scheduled Runs' in your playbook." --disabled
+```
+
+They need `[github.board]` and a component whose shared spec is on the default branch. Look at `servo next --dry-run`, then turn both on in Orca. To stop new work, turn both off: running cards finish.
+
 ### Configuration (`.servo/config.toml`)
 
 Any repository works with **zero configuration** using lean universal defaults (`core` 4 reviewers: `correctness`, `requirements`, `security`, `testing`; universal invariants: `main path`, `data integrity`, `privacy`, `security`).
@@ -247,6 +256,10 @@ Reference configs and Layer 4 deterministic example hooks live under `examples/`
 | `servo land [--ask \| --item <id>]`                                                                                           | Merge guardedly or hold. For a held PR, `--ask` prints the question for a Needs you card, and `--item` verifies the owner's answer for that commit and merges               |
 | `servo context [--area <keyword>]... [--no-github]`                                                                           | Hydrate repo rules, open `later`/bug issues (tagged `untrusted: true`), global `watch.jsonl`, and repo retro `Watch` items                                                  |
 | `servo item bind <id>`                                                                                                        | Persist the active Orca Bot Item ID on `run.json` (requires `SERVO_CLAIM`, surfaced on `servo status`)                                                                      |
+| `servo park --item <id> --why <text> [--rest]`, `servo unpark`                                                                | Set a card aside until its owner answers, so it uses no slot, and continue it afterwards                                                                                    |
+| `servo next [--backup]`, `servo next --dry-run`                                                                               | Choose and reserve the next action for approved work, or only show it with the reason why each other card waits                                                             |
+| `servo next --check [--backup]`                                                                                               | Exit `0` if a scheduled job should start a chat, and `1` if not. Three failures in a row count as work too                                                                  |
+| `servo next --posted <id> [--item <n>]`, `servo next --retry <id>`                                                            | Record that an action's question was posted, or give a stuck card two new tries                                                                                             |
 | `servo board check <card> [--key <card-key>]`                                                                                 | Fail-closed pre-flight gate on card status, open `blockedBy`, exclusive labels, and multi-card shared specs                                                                 |
 | `servo board sync <card> [--status <backlog\|ready\|in_progress\|in_review\|done>] [--unblock]`                               | Fail-soft GitHub Projects v2 column update and downstream `blockedBy` unblock                                                                                               |
 | `servo board link-spec <component> <spec-path>`                                                                               | Idempotently link a merged shared spec onto a Component issue and unblock eligible child cards                                                                              |
