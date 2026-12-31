@@ -452,7 +452,6 @@ The session that finishes the branch does these.
 
 - [ ] Before the PR: run the branch's `servo next --dry-run` in `~/Developer/groundly` with `SERVO_STATE_HOME` set to a temporary folder that holds copies of the state databases. It names the three components with a shared spec for approval, skips #113 with `needs planning`, and takes under 30 seconds.
 - [ ] Open the PR. **Paul** merges it. Then update `~/Developer/servo` to `main`.
-- [ ] In Groundly, open a PR that sets `[concurrency] max_deliveries = 2`. **Paul** merges it.
 - [ ] In Groundly, create the issue "Checks for the owner" with the `later` label, and link it from #127.
 - [ ] Create both jobs disabled. Run the handoff once: a new chat of the bot sends one to an item that another chat owns, and that chat wakes.
 - [ ] **Paul** turns both jobs on in Orca. The first cards that arrive ask for the approval of a component.

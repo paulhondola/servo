@@ -1342,17 +1342,16 @@ async function runGreenFlag(root: string, rest: string[]): Promise<unknown> {
 
 /** A worker of the old writer would edit the worktree together with the new one's. */
 function requireNoWorker(root: string, force: boolean): void {
-  const { available, workers, scope, warning } = listOrcaWorkers();
+  const { available, workers, warning } = listOrcaWorkers();
   const worktree = realpathSync(root);
   const alive = workers.filter((worker) => worker.active && worker.workspacePath === worktree);
   requireCondition(
     alive.length === 0,
     `This worktree still has a live worker: ${alive.map((worker) => worker.dispatchId).join(", ")}.`,
   );
-  const reason = scope === "bound" ? "Orca listed the workers of only one run" : warning;
   requireCondition(
-    (available && scope !== "bound") || force,
-    `Servo can't tell whether a worker is alive here (${reason}). Pass --force once you have checked.`,
+    available || force,
+    `Servo can't tell whether a worker is alive here (${warning}). Pass --force once you have checked.`,
   );
 }
 

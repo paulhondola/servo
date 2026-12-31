@@ -342,7 +342,7 @@ Live checks, which no hermetic test can replace:
 | 6    | servo    | A card takes a new spec version, and spec PRs merged by a tap (§5.4)                 | A question that changes a spec costs one tap                           |
 | any  | servo    | The Head (§8)                                                                        | A morning report and a refused merge                                   |
 
-Each step is its own PR. Until step 6, a card whose question changes its spec waits until Paul settles it in a chat. The first night runs with `max_deliveries = 2`, and three slots follow after a night without a lost card.
+Each step is its own PR. Until step 6, a card whose question changes its spec waits until Paul settles it in a chat. The first night runs with the default of three slots.
 
 ---
 
