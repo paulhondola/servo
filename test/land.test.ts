@@ -1827,6 +1827,54 @@ describe("what an agent changed while landing", () => {
   });
 });
 
+describe("CI after a clean merge of the default branch", () => {
+  const UNTESTED = '[ci]\nuntested_paths = ["docs/specs/*.md", "docs/plans/**"]\n';
+
+  function merged(files: Record<string, string>, configToml = UNTESTED) {
+    const { root, origin } = createRepoWithOrigin();
+    const { doneHead, pr } = setupFastLanding(root, { configToml });
+    for (const [path, content] of Object.entries(files)) {
+      advanceOriginMain(origin, path, content, `change ${path}`);
+    }
+    const gh = installFakeGh(pr);
+    expect(land(root).next.step).toBe("publish");
+    expect(head(root)).not.toBe(doneHead);
+    return { root, pr, gh, doneHead };
+  }
+
+  test("isn't needed again when the merge brought only files that no test reads", () => {
+    const { root, pr } = merged({ "docs/specs/a.md": "a\n", "docs/plans/x/b.md": "b\n" });
+    const gh = installFakeGh({ ...pr, headRefOid: head(root) });
+    expect(land(root).next.step).toBe("done");
+    expect(mergeCalls(gh)[0]).toContain(head(root));
+  });
+
+  test.each([
+    ["one other file", { "docs/specs/a.md": "a\n", "src/other.ts": "x\n" }, UNTESTED],
+    ["a file below a folder that one star doesn't cover", { "docs/specs/x/a.md": "a\n" }, UNTESTED],
+    ["docs in a repository that names no such files", { "docs/specs/a.md": "a\n" }, ""],
+  ])("is needed again after %s", (_, files, configToml) => {
+    const { root, pr } = merged(files, `schema_version = 1\n${configToml}`);
+    const gh = installFakeGh({ ...pr, headRefOid: head(root) });
+    expect(land(root).next.step).toBe("ci");
+    expect(mergeCalls(gh)).toHaveLength(0);
+  });
+
+  test("a failed run is never carried over", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { doneHead, pr } = setupFastLanding(root, { configToml: UNTESTED });
+    save(root, {
+      ...load(root)!,
+      ci: { head: doneHead, result: "failed", runId: 100, attempt: 1 },
+    });
+    advanceOriginMain(origin, "docs/specs/a.md", "a\n", "docs");
+    installFakeGh(pr);
+    land(root);
+    installFakeGh({ ...pr, headRefOid: head(root) });
+    expect(load(root)?.ci?.head).toBe(doneHead);
+  });
+});
+
 describe("landing a fix of small bugs", () => {
   const ON = "[fixes]\nmax_issues = 3\nmax_lines = 12\n";
 

@@ -37,6 +37,8 @@ export interface ServoCiConfig {
   fastWorkflow: string;
   slowJobs: readonly string[];
   earlyReviewOnShortJobs: boolean;
+  /** Globs of files that no CI job reads. */
+  untestedPaths: readonly string[];
 }
 
 export interface ServoReviewersConfig {
@@ -172,6 +174,7 @@ export const DEFAULT_CONFIG: Omit<ServoConfig, "name"> = deepFreeze({
     fastWorkflow: "",
     slowJobs: [],
     earlyReviewOnShortJobs: true,
+    untestedPaths: [],
   },
   reviewers: {
     preset: "core",
@@ -777,6 +780,12 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
         "early_review_on_short_jobs",
         base.ci.earlyReviewOnShortJobs,
         "ci.early_review_on_short_jobs",
+      ),
+      untestedPaths: readStringArray(
+        rawCi,
+        "untested_paths",
+        base.ci.untestedPaths,
+        "ci.untested_paths",
       ),
     },
     reviewers: {

@@ -653,6 +653,18 @@ export function land(root: string): LandResult {
     return nextStatus;
   };
 
+  /** The passed CI run counts for a merge that brought only files which no CI job reads. */
+  const ciAfter = (mergeHead: string): Run["ci"] => {
+    const globs = config.ci.untestedPaths.map((pattern) => new Bun.Glob(pattern));
+    const brought = git(root, "diff", "--name-only", "--no-renames", "-z", run.head, mergeHead);
+    const files = brought.split("\0").filter(Boolean);
+    return run.ci?.result === "passed" &&
+      run.ci.head === run.head &&
+      files.every((file) => globs.some((glob) => glob.match(file)))
+      ? { ...run.ci, head: mergeHead }
+      : run.ci;
+  };
+
   const acceptLandMerge = (mergedTarget: string, mergeHead: string, resolving: boolean): void => {
     const { resolved, ownerConflict } = resolving
       ? withResolved(root, run, config, mergedTarget, mergeHead)
@@ -679,6 +691,7 @@ export function land(root: string): LandResult {
       ...run,
       base: mergedTarget,
       head: mergeHead,
+      ci: resolving ? run.ci : ciAfter(mergeHead),
       landing: nextLanding,
       resolved,
       ownerConflict,

@@ -15,6 +15,7 @@ forbidden_delivery = [".servo/hooks", ".mcp.json"]
 workflow = "ci.yml"
 fast_workflow = "" # optional separate fast CI workflow for native workflow_finished overlap
 slow_jobs = ["workspace", "browser", "macos", "macos-models"]
+untested_paths = ["docs/superpowers/plans/**"]
 early_review_on_short_jobs = true
 
 [reviewers]

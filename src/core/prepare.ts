@@ -28,7 +28,7 @@ import {
   blobAt,
   loadActive,
   openBlockers,
-  openDifferences,
+  openSpecDifferences,
   pendingTask,
   status,
   type Finding,
@@ -642,7 +642,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     (!run.landing || Boolean(run.landing.hold)) &&
     config.ci.earlyReviewOnShortJobs &&
     pendingTask(root, run) === null &&
-    openDifferences(run).length === 0 &&
+    openSpecDifferences(run).length === 0 &&
     currentStatus.pr?.headRefOid === run.head;
 
   let step: DispatchStep;

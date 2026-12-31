@@ -162,6 +162,26 @@ describe("when a fix is chosen", () => {
     expect(next()).toEqual({ action: "none" });
   });
 
+  test("not in the first 30 minutes after a card asked its owner something", () => {
+    const { root, next, facts } = setup({ slots: 3, cards: [bug(22)], config: ON });
+    const asked = createDelivery(root, "one", { card: "card-a, #11", item: "1" });
+    park(asked, { item: "1", why: "a question", now: minutesBefore(29) });
+    const { action, skipped } = chooseNext(root, facts(), { job: "main", reserve: false });
+    expect(action).toEqual({ action: "none" });
+    expect(skipped).toContainEqual({
+      card: "small bugs",
+      why: "card-a, #11 asked its owner something, so its slot stays free for 30 minutes.",
+    });
+    expect(next("main", minutesBefore(-2))).toMatchObject({ action: "fix" });
+  });
+
+  test("a card that its owner left alone keeps no slot free", () => {
+    const { root, next } = setup({ slots: 3, cards: [bug(22)], config: ON });
+    const asked = createDelivery(root, "one", { card: "card-a, #11", item: "1" });
+    park(asked, { item: "1", why: "left alone", rest: true, now: minutesBefore(5) });
+    expect(next()).toMatchObject({ action: "fix" });
+  });
+
   test("not while an earlier fix is unfinished, until its owner leaves it alone", () => {
     const { root, next, facts } = setup({ slots: 3, cards: [bug(22), bug(23)], config: ON });
     const fix = createDelivery(root, "one", {

@@ -21,7 +21,7 @@ A bug is taken when all of these hold:
 - It has none of the board's `exclusive_labels`.
 - It isn't a card that the spec of its component names: that one waits for the component's approval. If that spec can't be read, the bug waits too.
 
-Priority decides, then the lowest number, as for cards. One fix run exists at a time in a repo, and it uses one slot. A run that Paul left alone ("Not now") doesn't count. Approved cards always go first.
+Priority decides, then the lowest number, as for cards. One fix run exists at a time in a repo, and it uses one slot. A run that Paul left alone ("Not now") doesn't count. In the first 30 minutes after a card asked Paul something, no fix starts, so that the card finds a slot after a quick answer. Approved cards always go first.
 
 Groundly today: #182, #185, #186 and #142 qualify. #78 and #138 have `later`.
 
