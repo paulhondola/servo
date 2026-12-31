@@ -79,9 +79,11 @@ describe("tries", () => {
 
   test("a card that started once and is Ready again starts from zero", () => {
     const { root, next } = setup({ cards: only });
-    next("main", NOW);
+    // `settleStart` reads the real clock.
+    next("main", new Date());
     settleStart(root, "card-a, #11");
-    expect(next("main", later(600))).toMatchObject({ action: "start", try: 1 });
+    const tenHoursLater = new Date(Date.now() + 10 * 60 * 60_000);
+    expect(next("main", tenHoursLater)).toMatchObject({ action: "start", try: 1 });
   });
 
   test("a resumed card that stalls at the same mark has used a try, and one that moved on has not", () => {
