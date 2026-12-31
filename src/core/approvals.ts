@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { parseCardKey } from "../adapters/board.ts";
 import { branch, git, head, requireCondition } from "../adapters/git.ts";
-import { askCode, type OwnerAnswer } from "./ask.ts";
+import { askCode, askDigest, type OwnerAnswer } from "./ask.ts";
 import { stateHome } from "./config.ts";
 import { commonGitDir, type DeliveryMode } from "./workspace.ts";
 
@@ -64,7 +64,7 @@ const SCHEMA_SQL = `
 const COMPONENT_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS component_approvals (
     repo_root TEXT NOT NULL,
-    code TEXT NOT NULL,
+    digest TEXT NOT NULL,
     component INTEGER NOT NULL,
     spec_path TEXT NOT NULL,
     spec_blob TEXT NOT NULL,
@@ -76,7 +76,7 @@ const COMPONENT_SCHEMA_SQL = `
     question_event TEXT,
     answer_event TEXT,
     decided_at TEXT,
-    PRIMARY KEY (repo_root, code)
+    PRIMARY KEY (repo_root, digest)
   )
 `;
 
@@ -411,9 +411,8 @@ export function revokeApproval(root: string, branchName: string, artifactPath: s
   });
 }
 
-/** Return the code of a question about `pins`. It changes with everything the approval covers. */
-export function componentCode(root: string, pins: ComponentPins): string {
-  return askCode([
+function pinnedParts(root: string, pins: ComponentPins): unknown[] {
+  return [
     "component",
     repoKey(root),
     pins.component,
@@ -421,7 +420,12 @@ export function componentCode(root: string, pins: ComponentPins): string {
     pins.specBlob,
     pins.cards.toSorted((a, b) => a.number - b.number).map(({ number, key }) => [number, key]),
     normalizeAllowedRuleFiles(pins.ruleFiles),
-  ]);
+  ];
+}
+
+/** Return the code of a question about `pins`. It changes with everything the approval covers. */
+export function componentCode(root: string, pins: ComponentPins): string {
+  return askCode(pinnedParts(root, pins));
 }
 
 function parseCards(raw: unknown): ComponentPins["cards"] {
@@ -477,12 +481,12 @@ function approvedComponents(
 
 /** Return what is recorded for exactly this version of the component, or `null` if it was never asked. */
 export function componentState(root: string, pins: ComponentPins): ComponentState | null {
-  const values = [repoKey(root), componentCode(root, pins)] as const;
+  const values = [repoKey(root), askDigest(pinnedParts(root, pins))] as const;
   return withReadableDb(
     "component_approvals",
     (db) => {
       const row = db
-        .prepare("SELECT state FROM component_approvals WHERE repo_root = ? AND code = ?")
+        .prepare("SELECT state FROM component_approvals WHERE repo_root = ? AND digest = ?")
         .get(...values) as Record<string, unknown> | null;
       const state = row?.state ?? null;
       requireCondition(
@@ -514,7 +518,7 @@ function writeComponent(
 ): void {
   const row = [
     repoKey(root),
-    componentCode(root, pins),
+    askDigest(pinnedParts(root, pins)),
     pins.component,
     pins.specPath,
     pins.specBlob,
@@ -532,7 +536,7 @@ function writeComponent(
   withWritableDb((db) => {
     db.prepare(
       `INSERT INTO component_approvals VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(repo_root, code) DO UPDATE SET
+       ON CONFLICT(repo_root, digest) DO UPDATE SET
          state = excluded.state,
          source = excluded.source,
          item = excluded.item,

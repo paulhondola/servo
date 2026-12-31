@@ -33,7 +33,7 @@
 
 ## How an Iteration Works
 
-Every feature or fix moves through a strict trust boundary: interactive design in an Orca **Worktree Chat**, one tamper-proof **Local-TTY Green Flag**, and autonomous delivery conducted by the **`servo` Orca Bot** under deterministic CLI gates.
+Every feature or fix moves through a strict trust boundary: interactive design in an Orca **Worktree Chat**, one **Green Flag** from the owner, and autonomous delivery conducted by the **`servo` Orca Bot** under deterministic CLI gates.
 
 ```mermaid
 flowchart TD
@@ -67,13 +67,13 @@ flowchart TD
 
 ### Hard Guardrails & Circuit Breakers
 
-| Invariant                       | Mechanical Enforcement                                                                                                                                                                                                  |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Auto-merge authority**        | Requires a live local-TTY entry in `~/.local/state/servo/approvals.sqlite` matching the exact committed `specBlob` (or `planBlob` in `--fast`). Chat/mobile approvals (`--chat`) always pause at `held`.                |
-| **Protected & forbidden paths** | Delivery branches can never touch `servo` itself or `forbidden_delivery` paths (e.g., `.servo/hooks`, `.mcp.json`). Edits to `protected_rules` must be declared upfront on the approved spec/plan header.               |
-| **Bounded retry budgets**       | CLI-enforced caps: max **3** plan-check rounds, **3** CI fix rounds (1 rerun per flake signature), **2** review fix rounds (+1 `--extra` for invariant-breaking defects), and **5** landing merge laps.                 |
-| **No silent drops**             | Spec differences (`Differs from the spec:`), known gaps (`Known gap:`), waivers, and review advice carry forward deterministically across rounds; `pre_plan_check`, `pre_ready`, and `pre_land` repo hooks fail closed. |
-| **Quota failover**              | Claude rate limits fail over automatically to `antigravity` at **zero retry-round cost** and switch back once the cooldown expires.                                                                                     |
+| Invariant                       | Mechanical Enforcement                                                                                                                                                                                                                                                                    |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Auto-merge authority**        | Requires a live local-TTY entry in `~/.local/state/servo/approvals.sqlite` matching the exact committed `specBlob` (or `planBlob` in `--fast`). A component's cards can also be approved by an answer on the phone that Servo verified. Chat approvals (`--chat`) always pause at `held`. |
+| **Protected & forbidden paths** | Delivery branches can never touch `servo` itself or `forbidden_delivery` paths (e.g., `.servo/hooks`, `.mcp.json`). Edits to `protected_rules` must be declared upfront on the approved spec/plan header.                                                                                 |
+| **Bounded retry budgets**       | CLI-enforced caps: max **3** plan-check rounds, **3** CI fix rounds (1 rerun per flake signature), **2** review fix rounds (+1 `--extra` for invariant-breaking defects), and **5** landing merge laps.                                                                                   |
+| **No silent drops**             | Spec differences (`Differs from the spec:`), known gaps (`Known gap:`), waivers, and review advice carry forward deterministically across rounds; `pre_plan_check`, `pre_ready`, and `pre_land` repo hooks fail closed.                                                                   |
+| **Quota failover**              | Claude rate limits fail over automatically to `antigravity` at **zero retry-round cost** and switch back once the cooldown expires.                                                                                                                                                       |
 
 ---
 
@@ -239,7 +239,8 @@ Reference configs and Layer 4 deterministic example hooks live under `examples/`
 | `servo init <kind>/<phase> [--home <dir>] [--fast]`                                                                           | Create or reopen a phase worktree from `origin/<default_branch>`                                                                                                            |
 | `servo workspace register\|current\|list\|rename\|remove`                                                                     | Register an Orca-created worktree or inspect/rename/remove phase workspaces                                                                                                 |
 | `servo claim acquire\|recover\|release`                                                                                       | Manage per-worktree single-writer SQLite claims (`SERVO_CLAIM`)                                                                                                             |
-| `servo greenflag <spec-or-plan> [--fast] [--review-plan] [--chat]`                                                            | Stamp tamper-proof approval in `approvals.sqlite` (TTY required for `autoMerge: true`)                                                                                      |
+| `servo greenflag <spec-or-plan> [--fast] [--review-plan] [--chat]`                                                            | Stamp approval in `approvals.sqlite` (TTY required for `autoMerge: true`)                                                                                                   |
+| `servo greenflag --component <n> [--ask \| --item <id>]`                                                                      | Approve every listed card of a component: in a terminal, or with `--ask` (print the question for a Needs you card) and `--item` (verify the owner's answer)                 |
 | `servo plan check <plan> \| bind <plan> <checked-sha>`                                                                        | Validate plan structure/hooks and bind checked `planBlob` against pinned `specBlob`                                                                                         |
 | `servo start [<spec-or-plan>] [--accept]`                                                                                     | Start or resume delivery in `full` (autonomous planning) or `fast` mode                                                                                                     |
 | `servo status`                                                                                                                | Compute deterministic `next.step` (`plan`, `check-plan`, `review-plan`, `task`, `publish`, `ci`, `review`, `ready`, `land`, `resolve`, `held`, `ask`, `done`)               |

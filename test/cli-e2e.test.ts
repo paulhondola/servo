@@ -430,8 +430,11 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
       }),
     );
 
-    // Non-TTY stdin must refuse auto-merge greenflag even with --yes.
-    const refusedGreenflag = runCli(ws.root, ["greenflag", planPath, "--fast", "--yes"], {
+    // No option grants auto-merge without a terminal.
+    const withYes = runCli(ws.root, ["greenflag", planPath, "--fast", "--yes"], { stateHome });
+    expect(withYes.status).toBe(1);
+    expect(withYes.stderr).toMatch(/--yes/);
+    const refusedGreenflag = runCli(ws.root, ["greenflag", planPath, "--fast"], {
       stateHome,
       fakeBin: fakeGh.fakeBin,
     });

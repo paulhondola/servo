@@ -444,6 +444,10 @@ describe("component approvals", () => {
     const root = createRepo();
     recordComponentDecision(root, PINS, byPhone(true));
     const db = new Database(join(process.env.SERVO_STATE_HOME!, "approvals.sqlite"));
+    // A row is stored under the whole hash, because two versions can share the short code.
+    expect(db.prepare("SELECT length(digest) AS n FROM component_approvals").get()).toEqual({
+      n: 64,
+    });
     db.exec("DROP TABLE approvals");
     db.close();
     expect(find(root, "card-a, #11")?.autoMerge).toBe(true);

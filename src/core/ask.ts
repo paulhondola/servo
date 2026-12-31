@@ -18,9 +18,14 @@ export interface OwnerAnswer {
   answerEvent: string;
 }
 
-/** The first 8 hex characters of the SHA-256 of `parts`, so a question names exactly what it asks about. */
+/** The SHA-256 of `parts`, to store what a question asks about. */
+export function askDigest(parts: readonly unknown[]): string {
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+}
+
+/** The first 8 characters of `askDigest`, short enough to show in the question. */
 export function askCode(parts: readonly unknown[]): string {
-  return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 8);
+  return askDigest(parts).slice(0, 8);
 }
 
 /**

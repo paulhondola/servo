@@ -21,6 +21,7 @@ import {
   type WriteGuard,
 } from "../src/core/claim.ts";
 import { getAgentContext, getHelpPayload, overviewUsage } from "../src/core/cli-schema.ts";
+import { componentAnswer, componentAsk, componentConfirm } from "../src/core/component.ts";
 import { loadBaseConfig, type BoardStatusKey, type ServoConfig } from "../src/core/config.ts";
 import { gatherContext } from "../src/core/context.ts";
 import { clearFailover, failoverStatus, setFailover } from "../src/core/failover.ts";
@@ -1149,18 +1150,66 @@ function runCommitAcceptCommand<T>(
   }
 }
 
+const GREENFLAG_USAGE =
+  "Usage: servo greenflag <spec-or-plan> [--fast] [--review-plan] [--chat] | --component <n> [--ask | --item <id>].";
+
+async function confirmOnTty(prompt: string): Promise<boolean> {
+  process.stderr.write(prompt);
+  const reader = Bun.stdin.stream().getReader();
+  const chunks: Uint8Array[] = [];
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      const newlineIdx = value.indexOf(0x0a);
+      if (newlineIdx !== -1) {
+        chunks.push(value.subarray(0, newlineIdx));
+        break;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const answer = Buffer.concat(chunks).toString("utf8").trim().toLowerCase();
+  return answer === "y" || answer === "yes";
+}
+
+async function runComponentGreenFlag(root: string, rest: string[]): Promise<unknown> {
+  const [flag, number, mode, itemId, ...more] = rest;
+  requireCondition(
+    flag === "--component" && /^[1-9]\d*$/.test(number ?? "") && more.length === 0,
+    GREENFLAG_USAGE,
+  );
+  const component = Number(number);
+  if (mode === undefined) {
+    return componentConfirm(root, component, (summary) =>
+      confirmOnTty(`${summary}\nGrant auto-merge green flag? [y/N] `),
+    );
+  }
+  if (mode === "--ask" && itemId === undefined) {
+    return componentAsk(root, component);
+  }
+  requireCondition(mode === "--item" && itemId !== undefined, GREENFLAG_USAGE);
+  return componentAnswer(root, component, itemId);
+}
+
 async function runGreenFlag(root: string, rest: string[]): Promise<unknown> {
+  if (rest.includes("--component")) {
+    return runComponentGreenFlag(root, rest);
+  }
   const { artifactPath, flags } = parseRequiredArtifactAndFlags(
     rest,
-    ["--fast", "--review-plan", "--yes", "--chat"],
-    "Usage: servo greenflag <spec-or-plan> [--fast] [--review-plan] [--yes] [--chat].",
+    ["--fast", "--review-plan", "--chat"],
+    GREENFLAG_USAGE,
   );
   const fast = flags.has("--fast");
   const mode: DeliveryMode = fast ? "fast" : "full";
   const kind: "spec" | "plan" = fast ? "plan" : "spec";
   const reviewPlan = flags.has("--review-plan");
   const chat = flags.has("--chat");
-  const yes = flags.has("--yes");
 
   requireCondition(
     !(fast && reviewPlan),
@@ -1266,29 +1315,10 @@ async function runGreenFlag(root: string, rest: string[]): Promise<unknown> {
     ].join("\n"),
   );
 
-  if (!yes) {
-    process.stderr.write("Grant auto-merge green flag? [y/N] ");
-    const reader = Bun.stdin.stream().getReader();
-    const chunks: Uint8Array[] = [];
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) {
-          break;
-        }
-        const newlineIdx = value.indexOf(0x0a);
-        if (newlineIdx !== -1) {
-          chunks.push(value.subarray(0, newlineIdx));
-          break;
-        }
-        chunks.push(value);
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    const answer = Buffer.concat(chunks).toString("utf8").trim().toLowerCase();
-    requireCondition(answer === "y" || answer === "yes", "Green-flag approval cancelled.");
-  }
+  requireCondition(
+    await confirmOnTty("Grant auto-merge green flag? [y/N] "),
+    "Green-flag approval cancelled.",
+  );
 
   const record = recordApproval({
     root,
