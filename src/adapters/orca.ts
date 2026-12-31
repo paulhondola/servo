@@ -485,6 +485,15 @@ function decodeOrcaCursorPosition(cursor: string | null): number | null {
   return null;
 }
 
+/** Orca's own notice that a page left out messages or cut their text, if it gave one. */
+function incompletePageWarning(result: Record<string, unknown>): string | null {
+  const warnings = Array.isArray(result.warnings) ? result.warnings : [];
+  const notices = warnings.filter(
+    (item): item is string => typeof item === "string" && /\b(?:omitted|clipped)\b/i.test(item),
+  );
+  return notices.length > 0 ? `Orca transcript is incomplete: ${notices.join(" ")}` : null;
+}
+
 function detectTailWindowTruncation(
   transcriptObj: Record<string, unknown>,
   pageEntries: readonly OrcaTranscriptEntry[],
@@ -534,6 +543,10 @@ function normalizeLocalJsonlRole(obj: Record<string, unknown>): string | null {
   if (type === "assistant") {
     return "assistant";
   }
+  // Hook output and skill listings the harness adds; the worker did not write or read them.
+  if (type === "attachment") {
+    return "system";
+  }
   if (isRecord(obj.message)) {
     const msgRole = nonEmptyString(obj.message.role);
     if (msgRole !== null) {
@@ -562,6 +575,25 @@ function extractLocalJsonlText(obj: Record<string, unknown>, raw: string): strin
     return parts.join("\n");
   }
   return extractTranscriptText(obj, raw);
+}
+
+/**
+ * True when this line is a prompt that dispatched `dispatchId` to the session. Orca's worker
+ * preamble carries `--dispatch-id <id>`; other sessions only mention the id or quote it in tool
+ * results.
+ */
+function isDispatchPrompt(obj: Record<string, unknown>, dispatchId: string): boolean {
+  if (normalizeLocalJsonlRole(obj) !== "user") {
+    return false;
+  }
+  const id = dispatchId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const owner = new RegExp(`--dispatch-id\\s+${id}(?![\\w-])`);
+  const content = isRecord(obj.message) ? obj.message.content : obj.content;
+  const blocks = Array.isArray(content) ? content : [content];
+  return blocks.some((block) => {
+    const text = isRecord(block) && block.type === "text" ? block.text : block;
+    return typeof text === "string" && owner.test(text);
+  });
 }
 
 /**
@@ -612,15 +644,8 @@ export function readLocalSessionTranscript(
     return { available: false, entries: [], warning: `Local transcript read failed: ${message}` };
   }
 
-  if (!rawText.includes(trimmedId)) {
-    return {
-      available: false,
-      entries: [],
-      warning: `Local transcript "${trimmedPath}" did not match dispatchId "${trimmedId}".`,
-    };
-  }
-
   const entries: OrcaTranscriptEntry[] = [];
+  let owned = false;
   for (const rawLine of rawText.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (line.length === 0) {
@@ -635,6 +660,7 @@ export function readLocalSessionTranscript(
     if (!isRecord(parsed)) {
       continue;
     }
+    owned ||= isDispatchPrompt(parsed, trimmedId);
     entries.push({
       untrusted: true,
       role: normalizeLocalJsonlRole(parsed),
@@ -644,7 +670,14 @@ export function readLocalSessionTranscript(
     });
   }
 
-  return { available: entries.length > 0, entries };
+  if (!owned) {
+    return {
+      available: false,
+      entries: [],
+      warning: `Local transcript "${trimmedPath}" did not match dispatchId "${trimmedId}".`,
+    };
+  }
+  return { available: true, entries };
 }
 
 /** Query a worker's read-only transcript pages (`orca orchestration worker-read`). */
@@ -680,7 +713,7 @@ export function readOrcaWorkerTranscript(
   const entries: OrcaTranscriptEntry[] = [];
   const seenCursors = new Set<string>();
   let cursor: string | null = null;
-  let tailTruncationWarning: string | null = null;
+  let truncationWarning: string | null = null;
 
   for (let page = 0; page < maxPages; page += 1) {
     const args = [
@@ -716,13 +749,9 @@ export function readOrcaWorkerTranscript(
     const nextCursor = extractTranscriptNextCursor(envelope.result);
     const transcriptObj = isRecord(envelope.result.transcript) ? envelope.result.transcript : null;
     if (page === 0 && transcriptObj !== null) {
-      tailTruncationWarning = detectTailWindowTruncation(
-        transcriptObj,
-        pageEntries,
-        limit,
-        nextCursor,
-      );
+      truncationWarning = detectTailWindowTruncation(transcriptObj, pageEntries, limit, nextCursor);
     }
+    truncationWarning ??= incompletePageWarning(envelope.result);
 
     if (nextCursor === null || (page > 0 && pageEntries.length === 0)) {
       return {
@@ -730,8 +759,8 @@ export function readOrcaWorkerTranscript(
         dispatchId: trimmedId,
         source,
         entries,
-        truncated: tailTruncationWarning !== null,
-        ...(tailTruncationWarning !== null ? { warning: tailTruncationWarning } : {}),
+        truncated: truncationWarning !== null,
+        ...(truncationWarning !== null ? { warning: truncationWarning } : {}),
       };
     }
     if (seenCursors.has(nextCursor)) {

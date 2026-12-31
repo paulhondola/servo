@@ -1474,7 +1474,8 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
           step_index: 0,
           source: "USER_EXPLICIT",
           type: "USER_INPUT",
-          content: "Dispatch d-trunc-ok: Mandatory Step 1: /skills/break-ui/SKILL.md",
+          content:
+            "Finish with --dispatch-id d-trunc-ok. Mandatory Step 1: /skills/break-ui/SKILL.md",
         }),
         JSON.stringify({
           step_index: 1,
@@ -2828,6 +2829,47 @@ describe("auditRetro claim matching", () => {
   });
   const rows = (result: ReturnType<typeof auditRetro>) =>
     result.dispatches.map((d) => [d.dispatchId, d.skills[0]!.claimedStatus, d.skills[0]!.verdict]);
+
+  for (const ownSessionExists of [true, false]) {
+    test(`a truncated transcript is never read from a newer session that mentions the dispatch (own session ${ownSessionExists ? "found" : "missing"})`, () => {
+      const { wt, pr, run } = setupMergedWorktreeRun({ phase: "claims", prNumber: 501 });
+      installFakeGh({ "501": pr });
+      writeHistoryLines(wt, "claims.jsonl", [
+        { at: "2026-12-30T10:00:00.000Z", ...prepared("plan", "planner", run.head) },
+        { at: "2026-12-30T10:01:00.000Z", ...recorded("d1", "plan", "planner", run.head) },
+      ]);
+      const session = (name: string, prompt: string, reply: string): string => {
+        const path = join(stateDirectory(wt), `${name}.jsonl`);
+        const lines = [
+          { type: "user", message: { role: "user", content: [{ type: "text", text: prompt }] } },
+          { type: "assistant", message: { role: "assistant", content: reply } },
+        ];
+        writeFileSync(path, lines.map((line) => JSON.stringify(line)).join("\n"), "utf8");
+        return path;
+      };
+      const paths = [
+        session("retro", "Dispatches: d1. Finish with --dispatch-id d9", "Looking at d1."),
+        ...(ownSessionExists
+          ? [session("own", "Finish with --dispatch-id d1", "Read /trusted/skills/tdd/SKILL.md")]
+          : []),
+      ];
+      const result = auditRetro(wt, undefined, {
+        orcaRunner: (args) =>
+          args[0] === "search"
+            ? orcaOk({
+                hits: paths.map((filePath) => ({ sessionId: filePath, source: { filePath } })),
+              })
+            : orcaOk({
+                rows: [{ role: "assistant", text: "Cleaning up." }],
+                warnings: ["Older journal items were omitted from this page."],
+              }),
+      });
+      expect(rows(result)).toEqual([
+        ["d1", null, ownSessionExists ? "verified" : "transcript_unavailable"],
+      ]);
+      expect(result.dispatches[0]!.truncated).toBe(!ownSessionExists);
+    });
+  }
 
   for (const [first, second] of [
     ["applied", "not_applicable"],

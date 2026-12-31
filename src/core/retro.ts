@@ -1310,12 +1310,12 @@ export function auditRetro(
         truncated = transcript.truncated;
         let entries = transcript.entries;
 
-        // When Orca's worker-read tail cap clipped the opening turns, try resolving the
+        // When Orca's worker-read left out or clipped earlier turns, try resolving the
         // full local session JSONL via `orca search <dispatchId>` before flagging missing reads.
+        // Later sessions, such as a retro, may mention the dispatch; only its own session counts.
         if (truncated) {
           const searchResult = searchOrcaSessions(dispatchId, {
             path: claimsRoot,
-            limit: 5,
             sort: "newest",
             runner: options?.orcaRunner,
           });

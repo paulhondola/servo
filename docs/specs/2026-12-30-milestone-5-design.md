@@ -192,6 +192,7 @@ Deterministic verification that skills injected by `servo prepare` (Layer 1) and
    - For each dispatch that has at least one `required` or `recommended` skill:
      - If no `dispatchId` is linked, emit `transcript_unavailable` with reason `"no recorded dispatchId"`.
      - Otherwise call `readOrcaWorkerTranscript(dispatchId, { source: "transcript", maxPages })`.
+     - If the transcript is truncated (tail window, page cap, or an Orca warning that items were omitted or clipped), read the full local session found by `orca search`. Only a session whose own user prompt carries `--dispatch-id <dispatchId>` counts; a later session such as a retro merely mentions it. If none is found, the row stays truncated, and a skill without evidence reads `transcript_unavailable`, never `missed_required`.
      - If `!result.available`, emit `transcript_unavailable` with `result.reason ?? result.warning`.
    - **Evidence matching (avoiding self-echo false positives):**
      - Skip user prompt turns (`role === "user"`) so the injected Mandatory Step 1 text inside the `--spec-file` does not self-verify the skill. If a transcript entry has `role === null`, ignore lines matching the injected `Mandatory Step 1` / `Required skill:` prompt headers before matching.

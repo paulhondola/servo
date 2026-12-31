@@ -354,7 +354,8 @@ describe("readOrcaWorkerTranscript", () => {
             step_index: 0,
             source: "USER_EXPLICIT",
             type: "USER_INPUT",
-            content: "Your dispatch ID is ctx_agy_1. Mandatory Step 1: /skills/fake/SKILL.md",
+            content:
+              "Finish with --dispatch-id ctx_agy_1 --outcome succeeded. Mandatory Step 1: /skills/fake/SKILL.md",
           }),
           JSON.stringify({
             step_index: 1,
@@ -389,7 +390,7 @@ describe("readOrcaWorkerTranscript", () => {
         [
           JSON.stringify({
             type: "user",
-            message: { role: "user", content: "Dispatch ctx_claude_1 prompt" },
+            message: { role: "user", content: "Finish with --dispatch-id ctx_claude_1" },
           }),
           JSON.stringify({
             type: "assistant",
@@ -413,6 +414,55 @@ describe("readOrcaWorkerTranscript", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("readLocalSessionTranscript refuses a session that only mentions the dispatch and treats attachments as harness text", () => {
+    const dir = mkdtempSync(join(tmpdir(), "servo-local-owner-"));
+    try {
+      const file = join(dir, "session.jsonl");
+      const user = (content: unknown) => ({ type: "user", message: { role: "user", content } });
+      writeFileSync(
+        file,
+        [
+          user([{ type: "text", text: "Recorded: ctx_a. Finish with --dispatch-id ctx_retro" }]),
+          user([{ type: "tool_result", content: "Finish with --dispatch-id ctx_a" }]),
+          { type: "attachment", attachment: { content: "/skills/tdd/SKILL.md" } },
+        ]
+          .map((line) => JSON.stringify(line))
+          .join("\n"),
+        "utf8",
+      );
+      const other = readLocalSessionTranscript(file, "ctx_a");
+      expect(other.available).toBe(false);
+      expect(other.warning).toContain("did not match dispatchId");
+      expect(readLocalSessionTranscript(file, "ctx_ret").available).toBe(false);
+
+      const own = readLocalSessionTranscript(file, "ctx_retro");
+      expect(own.available).toBe(true);
+      expect(own.entries.map((entry) => entry.role)).toEqual(["user", "user", "system"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  for (const warning of [
+    "Older journal items were omitted from this page.",
+    "Oversized tool input was clipped.",
+  ]) {
+    test(`marks the transcript truncated when Orca warns: ${warning}`, () => {
+      const result = readOrcaWorkerTranscript("ctx_a", {
+        runner: () => ({
+          ok: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: { rows: [{ role: "user", text: "Go." }], warnings: [warning] },
+          }),
+          stderr: "",
+        }),
+      });
+      expect(result.truncated).toBe(true);
+      expect(result.warning).toContain(warning);
+    });
+  }
 
   test("guards against repeated cursors and respects maxPages cap", () => {
     let repeatedCalls = 0;
