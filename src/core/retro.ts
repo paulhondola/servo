@@ -173,7 +173,11 @@ const VALID_VERDICTS = new Set<SkillAuditVerdict>([
   "transcript_unavailable",
   "missed_recommended",
 ]);
-const TRAILER_ROLES = new Set(["implementer", "ci-fixer", "review-fixer"]);
+/** Roles whose commits each accepting command takes in. */
+const ACCEPTED_ROLES: Record<string, readonly string[]> = {
+  task: ["implementer"],
+  fix: ["ci-fixer", "review-fixer"],
+};
 
 interface LoadedArchive {
   path: string;
@@ -186,6 +190,9 @@ interface ParsedPrSelector {
 }
 
 interface PreparedDispatchEvent {
+  /** Position of the `prepare` event in the run history. */
+  index: number;
+  at: string;
   step: string;
   head: string;
   role: string;
@@ -833,7 +840,7 @@ function parseSkillList(raw: unknown): Array<{ name: string; path: string }> {
 
 function extractPreparedDispatches(entries: readonly HistoryEvent[]): PreparedDispatchEvent[] {
   const prepared: PreparedDispatchEvent[] = [];
-  for (const entry of entries) {
+  for (const [index, entry] of entries.entries()) {
     if (entry.command[0] !== "prepare" || !isRecord(entry.outcome)) {
       continue;
     }
@@ -848,6 +855,8 @@ function extractPreparedDispatches(entries: readonly HistoryEvent[]): PreparedDi
         continue;
       }
       prepared.push({
+        index,
+        at: entry.at,
         step,
         head: eventHead,
         role: raw.role,
@@ -862,6 +871,7 @@ function extractPreparedDispatches(entries: readonly HistoryEvent[]): PreparedDi
   return prepared;
 }
 
+/** Every dispatch known to the run, keeping the time each one was first recorded. */
 function collectAllRecordedDispatches(
   initial: readonly RecordedDispatch[],
   entries: readonly HistoryEvent[],
@@ -879,85 +889,198 @@ function collectAllRecordedDispatches(
         typeof outcome.step === "string" &&
         typeof outcome.role === "string"
       ) {
-        byId.set(outcome.dispatchId, outcome as unknown as RecordedDispatch);
+        const recordedAt = byId.get(outcome.dispatchId)?.recordedAt ?? entry.at;
+        byId.set(outcome.dispatchId, { ...(outcome as unknown as RecordedDispatch), recordedAt });
       }
     }
   }
   for (const item of initial) {
-    byId.set(item.dispatchId, item);
+    const recordedAt = byId.get(item.dispatchId)?.recordedAt ?? item.recordedAt;
+    byId.set(item.dispatchId, { ...item, recordedAt });
   }
   return [...byId.values()];
 }
 
-function collectClaimedStatuses(
+interface AuditRow {
+  prepared: PreparedDispatchEvent;
+  matched: RecordedDispatch | null;
+}
+
+interface RowClaims {
+  /** Claimed status by skill name; null when the claims could not be read. */
+  statuses: Map<string, string> | null;
+  /** Why these claims can't be tied to the row's dispatch; absent when they can. */
+  untied?: string;
+}
+
+function isSameSpec(a: string | undefined, b: string): boolean {
+  return a !== undefined && (a === b || realpathSafe(a) === realpathSafe(b));
+}
+
+function parseClaims(raw: unknown): Map<string, string> {
+  const statuses = new Map<string, string>();
+  for (const item of Array.isArray(raw) ? raw : []) {
+    if (isRecord(item) && typeof item.name === "string" && typeof item.status === "string") {
+      statuses.set(item.name, item.status.toLowerCase());
+    }
+  }
+  return statuses;
+}
+
+/**
+ * Tie each skill claim to the one dispatch that made it.
+ *
+ * `task` and `fix` accept the commits since the run's previous head, and a writing brief is only
+ * prepared at that head, so the claim belongs to the brief prepared there. A review claim belongs
+ * to the reviewer dispatched at the reviewed head since that role's last report. When several
+ * dispatches fit, or none does, the claim stays untied and says why.
+ */
+function tieClaims(
   root: string,
   run: Run,
   entries: readonly HistoryEvent[],
-): {
-  reviewClaims: Map<string, Map<string, string>>;
-  trailerClaims: Map<string, string>;
-} {
-  const reviewClaims = new Map<string, Map<string, string>>();
-  const trailerClaims = new Map<string, string>();
+  rows: readonly AuditRow[],
+  recorded: readonly RecordedDispatch[],
+  warnings: string[],
+): Map<AuditRow, RowClaims> {
+  const claims = new Map<AuditRow, RowClaims>();
 
-  for (const entry of entries) {
-    if (entry.command[0] === "review" && isRecord(entry.review)) {
-      const coverage = entry.review.coverage;
-      if (!Array.isArray(coverage)) {
+  const tie = (input: {
+    label: string;
+    roles: readonly string[];
+    head: string;
+    /** History positions of the previous claim by these roles (-1 if none) and of this one. */
+    after: number;
+    index: number;
+    statuses: Map<string, string> | null;
+    unreadable?: string;
+  }): void => {
+    const { label, roles, statuses } = input;
+    const inWindow = rows.filter(
+      ({ prepared }) =>
+        roles.includes(prepared.role) &&
+        prepared.index > input.after &&
+        prepared.index < input.index,
+    );
+    const own = inWindow.filter(({ prepared }) => prepared.head === input.head);
+    const matchedElsewhere = new Set(
+      rows.filter((row) => !own.includes(row)).map((row) => row.matched?.dispatchId),
+    );
+    const from = input.after < 0 ? -Infinity : Date.parse(entries[input.after]!.at);
+    const to = Date.parse(entries[input.index]!.at);
+    // A follow-up may be recorded without a brief of its own, so look past the matched rows. Its
+    // spec file, when it names a brief, says which head it worked from.
+    const usesSpecOf = (item: RecordedDispatch, row: AuditRow): boolean =>
+      isSameSpec(item.specFile, row.prepared.specFile);
+    const extra = recorded.filter((item) => {
+      const time = Date.parse(item.recordedAt);
+      return (
+        roles.includes(item.role) &&
+        time > from &&
+        time <= to &&
+        !matchedElsewhere.has(item.dispatchId) &&
+        (own.some((row) => usesSpecOf(item, row)) || !rows.some((row) => usesSpecOf(item, row)))
+      );
+    });
+    const candidates = new Set([
+      ...own.map(({ prepared, matched }) => matched?.dispatchId ?? `unrecorded ${prepared.role}`),
+      ...extra.map((item) => item.dispatchId),
+    ]);
+
+    let untied: string | undefined;
+    if (input.unreadable !== undefined) {
+      untied = input.unreadable;
+    } else if (own.length === 0) {
+      untied = `Skill claims of ${label} can't be tied to a dispatch: no new brief was prepared at ${input.head.slice(0, 7)}.`;
+    } else if (candidates.size > 1) {
+      untied = `Skill claims of ${label} can't be tied to one dispatch: ${[...candidates].join(", ")}.`;
+    }
+    if (untied !== undefined && statuses?.size !== 0) {
+      warnings.push(untied);
+    }
+    for (const row of own.length > 0 ? own : inWindow.filter((item) => !claims.has(item))) {
+      claims.set(row, { statuses, ...(untied !== undefined ? { untied } : {}) });
+    }
+  };
+
+  let head = run.start;
+  let lastAccept = -1;
+  const lastReports = new Map<string, { head: string; after: number; index: number }>();
+  for (const [index, entry] of entries.entries()) {
+    const base = head;
+    head = entry.head;
+    const command = entry.command[0] ?? "";
+    if (entry.refused !== undefined) {
+      continue;
+    }
+
+    const roles = Object.hasOwn(ACCEPTED_ROLES, command) ? ACCEPTED_ROLES[command]! : null;
+    if (roles !== null) {
+      const label = `${entry.command.join(" ")} (${entry.head.slice(0, 7)})`;
+      let statuses: Map<string, string> | null;
+      let unreadable: string | undefined;
+      if (isRecord(entry.outcome) && Array.isArray(entry.outcome.skillsApplied)) {
+        statuses = parseClaims(entry.outcome.skillsApplied);
+      } else {
+        try {
+          statuses = parseClaims(
+            parseSkillTrailers(
+              git(root, "log", "--reverse", "--format=%B", `${base}..${entry.head}`),
+            ),
+          );
+        } catch {
+          statuses = null;
+          unreadable = `Skill claims of ${label} are unknown: its commits could not be read.`;
+        }
+      }
+      tie({
+        label,
+        roles,
+        head: base,
+        after: lastAccept,
+        index,
+        statuses,
+        ...(unreadable !== undefined ? { unreadable } : {}),
+      });
+      lastAccept = index;
+      continue;
+    }
+
+    if (command !== "review" || !isRecord(entry.review) || !Array.isArray(entry.review.coverage)) {
+      continue;
+    }
+    for (const item of entry.review.coverage) {
+      if (!isRecord(item) || typeof item.role !== "string" || typeof item.head !== "string") {
         continue;
       }
-      for (const item of coverage) {
-        if (!isRecord(item) || typeof item.role !== "string" || typeof item.head !== "string") {
-          continue;
-        }
-        const key = `${item.role}\0${item.head}`;
-        const skillsMap = reviewClaims.get(key) ?? new Map<string, string>();
-        if (Array.isArray(item.skills_applied)) {
-          for (const applied of item.skills_applied) {
-            if (
-              isRecord(applied) &&
-              typeof applied.name === "string" &&
-              typeof applied.status === "string"
-            ) {
-              skillsMap.set(applied.name, applied.status.toLowerCase());
-            }
-          }
-        }
-        reviewClaims.set(key, skillsMap);
-      }
-    }
-    if (
-      (entry.command[0] === "task" || entry.command[0] === "fix") &&
-      isRecord(entry.outcome) &&
-      Array.isArray(entry.outcome.skillsApplied)
-    ) {
-      for (const applied of entry.outcome.skillsApplied) {
-        if (
-          isRecord(applied) &&
-          typeof applied.name === "string" &&
-          typeof applied.status === "string"
-        ) {
-          trailerClaims.set(applied.name, applied.status.toLowerCase());
-        }
-      }
+      const { role, head: reviewedHead } = item;
+      const last = lastReports.get(role);
+      // A report resubmitted without a new brief or dispatch replaces the claims of the one before it.
+      const resubmitted =
+        last?.head === reviewedHead &&
+        !rows.some(
+          ({ prepared }) =>
+            prepared.role === role && prepared.index > last.index && prepared.index < index,
+        ) &&
+        !recorded.some(
+          (item) =>
+            item.role === role &&
+            Date.parse(item.recordedAt) > Date.parse(entries[last.index]!.at) &&
+            Date.parse(item.recordedAt) <= Date.parse(entry.at),
+        );
+      const after = resubmitted ? last.after : (last?.index ?? -1);
+      tie({
+        label: `the ${role} review (${reviewedHead.slice(0, 7)})`,
+        roles: [role],
+        head: reviewedHead,
+        after,
+        index,
+        statuses: parseClaims(item.skills_applied),
+      });
+      lastReports.set(role, { head: reviewedHead, after, index });
     }
   }
-
-  // Fallback to git commit trailers on the branch range when task outcomes lack skillsApplied.
-  if (run.start && run.head && run.start !== run.head) {
-    try {
-      const messages = git(root, "log", "--reverse", "--format=%B", `${run.start}..${run.head}`);
-      for (const parsed of parseSkillTrailers(messages)) {
-        if (!trailerClaims.has(parsed.name)) {
-          trailerClaims.set(parsed.name, parsed.status.toLowerCase());
-        }
-      }
-    } catch {
-      // Ignore git trailer lookup failures on archived runs without local commits.
-    }
-  }
-
-  return { reviewClaims, trailerClaims };
+  return claims;
 }
 
 const NON_EVIDENCE_ROLES = new Set(["user", "human", "system", "developer"]);
@@ -1038,6 +1161,7 @@ function determineSkillVerdict(input: {
   claimedStatus: string | null;
   transcriptAvailable: boolean;
   truncated?: boolean;
+  claimUntied?: boolean;
   evidenceFound: boolean;
 }): SkillAuditVerdict {
   if (!input.transcriptAvailable) {
@@ -1049,7 +1173,7 @@ function determineSkillVerdict(input: {
   if (input.evidenceFound) {
     return "verified";
   }
-  if (input.truncated) {
+  if (input.truncated || input.claimUntied) {
     return "transcript_unavailable";
   }
   if (input.claimedStatus === "applied") {
@@ -1058,36 +1182,46 @@ function determineSkillVerdict(input: {
   return input.required ? "missed_required" : "missed_recommended";
 }
 
+/**
+ * Find the dispatch that ran a prepared brief. Re-preparing at one head reuses the spec path, so a
+ * dispatch recorded before the next brief of that step and role is preferred over other matches.
+ */
 function matchRecordedDispatch(
   prepared: PreparedDispatchEvent,
+  all: readonly PreparedDispatchEvent[],
   recorded: readonly RecordedDispatch[],
   usedIds: Set<string>,
 ): RecordedDispatch | null {
+  const next = all.find(
+    (item) =>
+      item.index > prepared.index && item.step === prepared.step && item.role === prepared.role,
+  );
+  const from = Date.parse(prepared.at);
+  const to = next ? Date.parse(next.at) : Infinity;
+  const inTime = (item: RecordedDispatch): boolean => {
+    const time = Date.parse(item.recordedAt);
+    return time >= from && time < to;
+  };
   if (prepared.specFile.length > 0) {
-    const preparedReal = realpathSafe(prepared.specFile);
-    const bySpec = recorded.find(
-      (item) =>
-        item.specFile !== undefined &&
-        (item.specFile === prepared.specFile || realpathSafe(item.specFile) === preparedReal),
-    );
+    const sameSpec = recorded.filter((item) => isSameSpec(item.specFile, prepared.specFile));
+    const bySpec = sameSpec.find(inTime) ?? sameSpec[0];
     if (bySpec) {
       usedIds.add(bySpec.dispatchId);
       return bySpec;
     }
   }
-  for (let i = recorded.length - 1; i >= 0; i -= 1) {
-    const item = recorded[i]!;
-    if (
+  const sameRole = recorded.filter(
+    (item) =>
       !usedIds.has(item.dispatchId) &&
       item.step === prepared.step &&
       item.role === prepared.role &&
-      item.specFile === undefined
-    ) {
-      usedIds.add(item.dispatchId);
-      return item;
-    }
+      item.specFile === undefined,
+  );
+  const byRole = sameRole.findLast(inTime) ?? sameRole.at(-1);
+  if (byRole) {
+    usedIds.add(byRole.dispatchId);
   }
-  return null;
+  return byRole ?? null;
 }
 
 /** Perform deterministic Layer 3 skill-attestation verification across worker transcripts. */
@@ -1136,17 +1270,18 @@ export function auditRetro(
   const preparedDispatches = extractPreparedDispatches(historyEntries);
   const allRecorded = collectAllRecordedDispatches(resolved.recordedDispatches, historyEntries);
   const claimsRoot = resolved.kind === "live" ? resolved.root : root;
-  const { reviewClaims, trailerClaims } = collectClaimedStatuses(
-    claimsRoot,
-    resolved.run,
-    historyEntries,
-  );
+  const usedIds = new Set<string>();
+  const rows: AuditRow[] = preparedDispatches.map((prepared) => ({
+    prepared,
+    matched: matchRecordedDispatch(prepared, preparedDispatches, allRecorded, usedIds),
+  }));
+  const claims = tieClaims(claimsRoot, resolved.run, historyEntries, rows, allRecorded, warnings);
 
   const summary: RetroAuditResult["summary"] = { ...emptySummary };
   const dispatches: RetroAuditResult["dispatches"] = [];
-  const usedIds = new Set<string>();
 
-  for (const prepared of preparedDispatches) {
+  for (const row of rows) {
+    const { prepared, matched } = row;
     const allSkills = [
       ...prepared.requiredSkills.map((s) => ({ ...s, required: true })),
       ...prepared.recommendedSkills.map((s) => ({ ...s, required: false })),
@@ -1156,7 +1291,6 @@ export function auditRetro(
     }
 
     summary.dispatchesAudited += 1;
-    const matched = matchRecordedDispatch(prepared, allRecorded, usedIds);
     const dispatchId = matched?.dispatchId ?? null;
     let transcriptAvailable = false;
     let truncated = false;
@@ -1176,12 +1310,12 @@ export function auditRetro(
         truncated = transcript.truncated;
         let entries = transcript.entries;
 
-        // When Orca's worker-read tail cap clipped the opening turns, try resolving the
+        // When Orca's worker-read left out or clipped earlier turns, try resolving the
         // full local session JSONL via `orca search <dispatchId>` before flagging missing reads.
+        // Later sessions, such as a retro, may mention the dispatch; only its own session counts.
         if (truncated) {
           const searchResult = searchOrcaSessions(dispatchId, {
             path: claimsRoot,
-            limit: 5,
             sort: "newest",
             runner: options?.orcaRunner,
           });
@@ -1217,21 +1351,22 @@ export function auditRetro(
       }
     }
 
-    const roleClaimMap = reviewClaims.get(`${prepared.role}\0${prepared.head}`);
+    const rowClaims = claims.get(row);
     const skills: RetroAuditSkill[] = [];
     for (const skill of allSkills) {
-      const claimedStatus =
-        prepared.step === "review"
-          ? (roleClaimMap?.get(skill.name) ?? null)
-          : TRAILER_ROLES.has(prepared.role)
-            ? (trailerClaims.get(skill.name) ?? null)
-            : null;
+      const claimUntied =
+        rowClaims?.untied !== undefined && (rowClaims.statuses?.has(skill.name) ?? true);
+      const claimedStatus = claimUntied ? null : (rowClaims?.statuses?.get(skill.name) ?? null);
+      if (claimUntied) {
+        reason ??= rowClaims.untied;
+      }
       const evidenceFound = transcriptAvailable && hasSkillEvidence(skill, verifiableTexts);
       const verdict = determineSkillVerdict({
         required: skill.required,
         claimedStatus,
         transcriptAvailable,
         truncated,
+        claimUntied,
         evidenceFound,
       });
 

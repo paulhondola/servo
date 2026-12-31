@@ -1474,7 +1474,8 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
           step_index: 0,
           source: "USER_EXPLICIT",
           type: "USER_INPUT",
-          content: "Dispatch d-trunc-ok: Mandatory Step 1: /skills/break-ui/SKILL.md",
+          content:
+            "Finish with --dispatch-id d-trunc-ok. Mandatory Step 1: /skills/break-ui/SKILL.md",
         }),
         JSON.stringify({
           step_index: 1,
@@ -2745,5 +2746,312 @@ describe("M5 CLI end-to-end flow", () => {
     expect(cleanupJson.ok).toBe(true);
     expect(cleanupJson.phase).toBe("e2e-cli-m5");
     expect(cleanupJson.nextAction).toContain("orca worktree rm");
+  });
+});
+
+describe("auditRetro claim matching", () => {
+  afterEach(() => {
+    restoreFakeGh();
+  });
+
+  type Status = "applied" | "not_applicable";
+  type Event = Record<string, unknown>;
+
+  /**
+   * Audit a history where every worker's transcript is readable; only `readers` opened the skill.
+   * Returns `<dispatchId>` -> its audited row, in brief order.
+   */
+  function auditHistory(
+    build: (ctx: { run: Run; wt: string }) => Event[],
+    readers: string[] = [],
+  ): ReturnType<typeof auditRetro> {
+    const { wt, pr, run } = setupMergedWorktreeRun({ phase: "claims", prNumber: 500 });
+    installFakeGh({ "500": pr });
+    const events = build({ run, wt }).map((event, i) => ({
+      at: new Date(Date.UTC(2026, 11, 30, 10, i)).toISOString(),
+      ...event,
+    }));
+    for (const event of events as { at: string; command: string[]; outcome?: Event }[]) {
+      if (event.command[0] === "dispatch") {
+        event.outcome!.recordedAt = event.at;
+      }
+    }
+    writeHistoryLines(wt, "claims.jsonl", events);
+    return auditRetro(wt, undefined, {
+      orcaRunner: (args) => {
+        const id = args[args.indexOf("--dispatch") + 1] ?? "";
+        const text = readers.includes(id) ? "Read /trusted/skills/tdd/SKILL.md" : "Done.";
+        return orcaOk({ rows: [{ role: "assistant", text }] });
+      },
+    });
+  }
+
+  const specFor = (step: string, role: string, at: string) => `/specs/${step}-${role}-${at}.md`;
+  const prepared = (step: string, role: string, at: string): Event => ({
+    head: at,
+    command: ["prepare", step],
+    outcome: {
+      step,
+      head: at,
+      dispatches: [
+        {
+          role,
+          specFile: specFor(step, role, at),
+          requiredSkills: [{ name: "tdd", path: "/trusted/skills/tdd/SKILL.md" }],
+          recommendedSkills: [],
+        },
+      ],
+    },
+  });
+  const recorded = (dispatchId: string, step: string, role: string, at: string): Event => ({
+    head: at,
+    command: ["dispatch", "record", dispatchId],
+    outcome: { dispatchId, step, role, specFile: specFor(step, role, at) },
+  });
+  const accepted = (command: string[], newHead: string, status?: Status): Event => ({
+    head: newHead,
+    command,
+    ...(status ? { outcome: { skillsApplied: [{ name: "tdd", status, evidence: "why" }] } } : {}),
+  });
+  const reviewed = (role: string, at: string, status?: Status): Event => ({
+    head: at,
+    command: ["review", "report.json"],
+    review: {
+      head: at,
+      coverage: [
+        {
+          role,
+          head: at,
+          skills_applied: status ? [{ name: "tdd", status, evidence: "why" }] : [],
+        },
+      ],
+    },
+  });
+  const rows = (result: ReturnType<typeof auditRetro>) =>
+    result.dispatches.map((d) => [d.dispatchId, d.skills[0]!.claimedStatus, d.skills[0]!.verdict]);
+
+  for (const ownSessionExists of [true, false]) {
+    test(`a truncated transcript is never read from a newer session that mentions the dispatch (own session ${ownSessionExists ? "found" : "missing"})`, () => {
+      const { wt, pr, run } = setupMergedWorktreeRun({ phase: "claims", prNumber: 501 });
+      installFakeGh({ "501": pr });
+      writeHistoryLines(wt, "claims.jsonl", [
+        { at: "2026-12-30T10:00:00.000Z", ...prepared("plan", "planner", run.head) },
+        { at: "2026-12-30T10:01:00.000Z", ...recorded("d1", "plan", "planner", run.head) },
+      ]);
+      const session = (name: string, prompt: string, reply: string): string => {
+        const path = join(stateDirectory(wt), `${name}.jsonl`);
+        const lines = [
+          { type: "user", message: { role: "user", content: [{ type: "text", text: prompt }] } },
+          { type: "assistant", message: { role: "assistant", content: reply } },
+        ];
+        writeFileSync(path, lines.map((line) => JSON.stringify(line)).join("\n"), "utf8");
+        return path;
+      };
+      const paths = [
+        session("retro", "Dispatches: d1. Finish with --dispatch-id d9", "Looking at d1."),
+        ...(ownSessionExists
+          ? [session("own", "Finish with --dispatch-id d1", "Read /trusted/skills/tdd/SKILL.md")]
+          : []),
+      ];
+      const result = auditRetro(wt, undefined, {
+        orcaRunner: (args) =>
+          args[0] === "search"
+            ? orcaOk({
+                hits: paths.map((filePath) => ({ sessionId: filePath, source: { filePath } })),
+              })
+            : orcaOk({
+                rows: [{ role: "assistant", text: "Cleaning up." }],
+                warnings: ["Older journal items were omitted from this page."],
+              }),
+      });
+      expect(rows(result)).toEqual([
+        ["d1", null, ownSessionExists ? "verified" : "transcript_unavailable"],
+      ]);
+      expect(result.dispatches[0]!.truncated).toBe(!ownSessionExists);
+    });
+  }
+
+  for (const [first, second] of [
+    ["applied", "not_applicable"],
+    ["not_applicable", "applied"],
+  ] as const) {
+    test(`keeps each task's own claim: ${first} then ${second}`, () => {
+      const result = auditHistory(() => [
+        prepared("task", "implementer", "h0"),
+        recorded("d1", "task", "implementer", "h0"),
+        // A refused accept leaves the head alone and claims nothing.
+        { head: "h0", command: ["task", "1"], refused: "Task 1 has unticked boxes." },
+        accepted(["task", "1"], "h1", first),
+        prepared("task", "implementer", "h1"),
+        recorded("d2", "task", "implementer", "h1"),
+        accepted(["task", "2"], "h2", second),
+      ]);
+      const verdict = (status: Status) =>
+        status === "applied" ? "unverified_claim" : "not_applicable_claimed";
+      expect(rows(result)).toEqual([
+        ["d1", first, verdict(first)],
+        ["d2", second, verdict(second)],
+      ]);
+      expect(result.warnings).toEqual([]);
+    });
+
+    test(`reads each task's own commit trailers: ${first} then ${second}`, () => {
+      const result = auditHistory(({ run, wt }) => {
+        const commit = (name: string, status: Status) =>
+          commitFile(wt, `src/${name}.ts`, "", `${name}\n\nSkill-Applied: tdd | ${status} | why`);
+        const h1 = commit("one", first);
+        const h2 = commit("two", second);
+        return [
+          prepared("task", "implementer", run.head),
+          recorded("d1", "task", "implementer", run.head),
+          accepted(["task", "1"], h1),
+          prepared("task", "implementer", h1),
+          recorded("d2", "task", "implementer", h1),
+          accepted(["task", "2"], h2),
+        ];
+      });
+      expect(rows(result).map((row) => row.slice(0, 2))).toEqual([
+        ["d1", first],
+        ["d2", second],
+      ]);
+    });
+
+    test(`keeps each review round's own claim at one head: ${first} then ${second}`, () => {
+      const result = auditHistory(() => [
+        prepared("review", "testing", "h0"),
+        recorded("r1", "review", "testing", "h0"),
+        reviewed("testing", "h0", first),
+        prepared("review", "testing", "h0"),
+        recorded("r2", "review", "testing", "h0"),
+        reviewed("testing", "h0", second),
+      ]);
+      expect(rows(result).map((row) => row.slice(0, 2))).toEqual([
+        ["r1", first],
+        ["r2", second],
+      ]);
+    });
+  }
+
+  test("ties a fix claim to its fixer and leaves the task's claim alone", () => {
+    const result = auditHistory(() => [
+      prepared("task", "implementer", "h0"),
+      recorded("d1", "task", "implementer", "h0"),
+      accepted(["task", "1"], "h1", "applied"),
+      prepared("fix-review", "review-fixer", "h1"),
+      recorded("f1", "fix-review", "review-fixer", "h1"),
+      accepted(["fix"], "h2", "not_applicable"),
+    ]);
+    expect(rows(result)).toEqual([
+      ["d1", "applied", "unverified_claim"],
+      ["f1", "not_applicable", "not_applicable_claimed"],
+    ]);
+  });
+
+  test("a claim two dispatches could have made is reported as untied, not as a skip", () => {
+    const build = () => [
+      prepared("task", "implementer", "h0"),
+      recorded("d1", "task", "implementer", "h0"),
+      prepared("task", "implementer", "h0"),
+      recorded("d2", "task", "implementer", "h0"),
+      accepted(["task", "1"], "h1", "applied"),
+    ];
+    const result = auditHistory(build, ["d2"]);
+    expect(rows(result)).toEqual([
+      ["d1", null, "transcript_unavailable"],
+      ["d2", null, "verified"],
+    ]);
+    for (const row of result.dispatches) {
+      expect(row.reason).toMatch(/task 1 .*can't be tied to one dispatch: d1, d2/);
+    }
+    expect(result.warnings).toHaveLength(1);
+    expect(result.summary.missedRequired).toBe(0);
+  });
+
+  test("a follow-up recorded without a new brief also leaves the claim untied", () => {
+    const result = auditHistory(() => [
+      prepared("task", "implementer", "h0"),
+      recorded("d1", "task", "implementer", "h0"),
+      {
+        head: "h0",
+        command: ["dispatch", "record", "d2"],
+        outcome: { dispatchId: "d2", step: "task", role: "implementer" },
+      },
+      accepted(["task", "1"], "h1", "not_applicable"),
+    ]);
+    expect(rows(result)).toEqual([["d1", null, "transcript_unavailable"]]);
+    expect(result.dispatches[0]!.reason).toContain("d1, d2");
+  });
+
+  test("a late follow-up on an old brief leaves the next task's claim tied", () => {
+    const result = auditHistory(() => [
+      prepared("task", "implementer", "h0"),
+      recorded("d1", "task", "implementer", "h0"),
+      accepted(["task", "1"], "h1", "applied"),
+      { ...recorded("d1b", "task", "implementer", "h0"), head: "h1" },
+      prepared("task", "implementer", "h1"),
+      recorded("d2", "task", "implementer", "h1"),
+      accepted(["task", "2"], "h2", "not_applicable"),
+    ]);
+    expect(rows(result)).toEqual([
+      ["d1", "applied", "unverified_claim"],
+      ["d2", "not_applicable", "not_applicable_claimed"],
+    ]);
+    expect(result.warnings).toEqual([]);
+  });
+
+  test("a reviewer re-dispatched without a new brief keeps the first reviewer's claim", () => {
+    const result = auditHistory(() => [
+      prepared("review", "testing", "h0"),
+      recorded("r1", "review", "testing", "h0"),
+      reviewed("testing", "h0", "not_applicable"),
+      recorded("r2", "review", "testing", "h0"),
+      reviewed("testing", "h0", "applied"),
+    ]);
+    expect(rows(result)).toEqual([["r1", "not_applicable", "not_applicable_claimed"]]);
+    expect(result.warnings.join()).toMatch(/testing review .*no new brief was prepared at h0/);
+  });
+
+  test("two briefs with one recorded dispatch keep the claim", () => {
+    const result = auditHistory(() => [
+      prepared("task", "implementer", "h0"),
+      prepared("task", "implementer", "h0"),
+      recorded("d1", "task", "implementer", "h0"),
+      accepted(["task", "1"], "h1", "not_applicable"),
+    ]);
+    expect(rows(result)).toEqual([
+      ["d1", "not_applicable", "not_applicable_claimed"],
+      ["d1", "not_applicable", "not_applicable_claimed"],
+    ]);
+  });
+
+  test("a claim from commits no brief started from is reported as untied", () => {
+    const result = auditHistory(() => [
+      prepared("task", "implementer", "h0"),
+      recorded("d1", "task", "implementer", "h0"),
+      { head: "moved", command: ["start", "--accept"] },
+      accepted(["task", "1"], "h1", "applied"),
+    ]);
+    expect(rows(result)).toEqual([["d1", null, "transcript_unavailable"]]);
+    expect(result.warnings.join()).toMatch(/task 1 .*no new brief was prepared at moved/);
+  });
+
+  test("commits that can no longer be read leave the claims unknown", () => {
+    const result = auditHistory(() => [
+      prepared("task", "implementer", "h0"),
+      recorded("d1", "task", "implementer", "h0"),
+      accepted(["task", "1"], "h1"),
+    ]);
+    expect(rows(result)).toEqual([["d1", null, "transcript_unavailable"]]);
+    expect(result.warnings.join()).toContain("could not be read");
+  });
+
+  test("a corrected review report replaces the same reviewer's earlier claims", () => {
+    const result = auditHistory(() => [
+      prepared("review", "testing", "h0"),
+      recorded("r1", "review", "testing", "h0"),
+      reviewed("testing", "h0", "not_applicable"),
+      reviewed("testing", "h0"),
+    ]);
+    expect(rows(result)).toEqual([["r1", null, "missed_required"]]);
   });
 });

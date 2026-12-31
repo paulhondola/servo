@@ -182,12 +182,17 @@ Deterministic verification that skills injected by `servo prepare` (Layer 1) and
 
 1. **Correlate `<slug>.jsonl` events:**
    - Collect every `prepare` event's dispatches (`{ step, head, role, agent, model, specFile, requiredSkills: [{ name, path }], recommendedSkills }`).
-   - Match each prepared dispatch to its `dispatchId` via `run.dispatches` / `["dispatch", "record", ...]` events by exact `specFile` first, falling back to latest matching `(step, role)` if `specFile` was omitted.
-   - Collect claimed `skills_applied` from `review` coverage entries (matching `(role, head)`) and from task commit trailers / task history entries (matching `implementer` + task commit range via `parseSkillTrailers` from `src/core/skills.ts`).
+   - Match each prepared dispatch to its `dispatchId` via `run.dispatches` / `["dispatch", "record", ...]` events by exact `specFile` first, falling back to latest matching `(step, role)` if `specFile` was omitted. Re-preparing at one head reuses the spec path, so prefer the dispatch recorded before the next brief of that step and role.
+   - Tie each claim to the one dispatch that made it; never merge claims across a run:
+     - `task` / `fix`: `skillsApplied` of the accept event, else the commit trailers in that event's own range (previous run head to new head, via `parseSkillTrailers` from `src/core/skills.ts`). The claim belongs to the `implementer` (`task`) or `ci-fixer` / `review-fixer` (`fix`) brief prepared at the previous run head. Refused events claim nothing.
+     - `review`: each coverage entry's `skills_applied` belongs to the reviewer prepared for that role and head since the role's last report. A report resubmitted without a new brief or dispatch replaces the earlier claims.
+     - A follow-up recorded without its own brief counts for the brief its `specFile` names, else by the time it was recorded.
+     - If several recorded dispatches fit, no new brief was prepared at that head, or the commits can't be read, the claim is untied: `claimedStatus` is `null`, and the cause goes in `warnings` and, unless the row already has one, the dispatch's `reason`.
 2. **Inspect worker transcripts via `src/adapters/orca.ts`:**
    - For each dispatch that has at least one `required` or `recommended` skill:
      - If no `dispatchId` is linked, emit `transcript_unavailable` with reason `"no recorded dispatchId"`.
      - Otherwise call `readOrcaWorkerTranscript(dispatchId, { source: "transcript", maxPages })`.
+     - If the transcript is truncated (tail window, page cap, or an Orca warning that items were omitted or clipped), read the full local session found by `orca search`. Only a session whose own user prompt carries `--dispatch-id <dispatchId>` counts; a later session such as a retro merely mentions it. If none is found, the row stays truncated, and a skill without evidence reads `transcript_unavailable`, never `missed_required`.
      - If `!result.available`, emit `transcript_unavailable` with `result.reason ?? result.warning`.
    - **Evidence matching (avoiding self-echo false positives):**
      - Skip user prompt turns (`role === "user"`) so the injected Mandatory Step 1 text inside the `--spec-file` does not self-verify the skill. If a transcript entry has `role === null`, ignore lines matching the injected `Mandatory Step 1` / `Required skill:` prompt headers before matching.
@@ -206,6 +211,7 @@ Deterministic verification that skills injected by `servo prepare` (Layer 1) and
 | Yes       | None / omitted                         | Yes                  | No                         | `missed_required`                                                         |
 | Yes       | None / omitted                         | Yes                  | Yes                        | `verified`                                                                |
 | No        | None / omitted                         | Yes                  | No                         | `missed_recommended` _(excluded from failure counts; reported in detail)_ |
+| Yes/No    | Untied (see step 1)                    | Yes                  | No                         | `transcript_unavailable`                                                  |
 
 4. **Output JSON:**
    ```json
