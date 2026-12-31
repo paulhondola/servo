@@ -38,8 +38,8 @@ Waiting is the largest part. Splitting work inside a card would save at most 1.1
 
 These come later, each with its own design, in this order:
 
-1. Merging by itself after an agent resolved a conflict. Until then such a PR needs one tap (§6).
-2. Bundling small issues into one fast PR.
+1. Merging by itself after an agent resolved a conflict, if CI is green and the `correctness`, `requirements` and `testing` reviewers find nothing. It still waits if the conflict touched protected files or a database version. Until this is built, such a PR needs one tap (§6).
+2. Bundling small bugs into one PR that merges by itself, from the first one on. Only issues that Paul or Servo wrote count.
 3. Checks after a merge (smoke test and weekly use of the real product).
 4. One retro per component instead of one per card.
 5. Two `page` cards at once in Groundly.
@@ -51,22 +51,23 @@ An always-on second machine is considered only if nights are lost to the Mac bei
 
 - **A quiet failure that looks like "nothing to do".** A night lost this way is the failure this design exists to prevent.
 - A Servo process that runs all the time. Orca already schedules.
-- An agent deciding what to build next. Code decides.
+- An agent deciding what to build next. Paul decides the waves, and code picks from the board.
+- Something new that gets built without Paul's yes. Fixing what is broken can happen while Paul is away.
 - More questions than today. Anything that adds a tap must remove a longer wait.
 
 ---
 
 ## 2. Who does what
 
-| Role                                               | Kind                                     | Does                                                                                                     | Never                                                       |
-| -------------------------------------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| **Head**                                           | Bot (new)                                | Reports what is done, merged, next and stuck. Changes the board or opens a planning chat when Paul asks. | Merges, approves, writes code, starts or directs a delivery |
-| **Servo**                                          | Bot (exists)                             | Takes approved cards to merge, one chat per card                                                         | Changes the roadmap                                         |
-| **Planner**                                        | Chat in its own worktree, `/servo-phase` | Explores, tests doubts, writes the component spec with Paul                                              | Starts delivery                                             |
-| **Implementers, fixers, reviewers, plan checkers** | Workers that Servo starts                | One task each, clean start, own model from `.servo/config.toml`                                          | —                                                           |
-| **Quality audit**                                  | Chat Paul opens                          | Reads the repo and files issues                                                                          | Runs by itself                                              |
+| Role                                               | Kind                                     | Does                                                                                                                                                  | Never                                                       |
+| -------------------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| **Head**                                           | Bot (new)                                | Reports what is done, merged, next and stuck. Proposes the next wave and collects ideas. Changes the board or opens a planning chat when Paul agrees. | Merges, approves, writes code, starts or directs a delivery |
+| **Servo**                                          | Bot (exists)                             | Takes approved cards to merge, one chat per card                                                                                                      | Changes the roadmap                                         |
+| **Planner**                                        | Chat in its own worktree, `/servo-phase` | Explores, tests doubts, writes the component spec with Paul                                                                                           | Starts delivery                                             |
+| **Implementers, fixers, reviewers, plan checkers** | Workers that Servo starts                | One task each, clean start, own model from `.servo/config.toml`                                                                                       | —                                                           |
+| **Quality audit**                                  | Chat Paul opens                          | Reads the repo and files issues                                                                                                                       | Runs by itself                                              |
 
-The Head and Servo do not message each other. The GitHub board connects them: the Head changes a card's priority because Paul asked, and Servo reads the new priority at its next check.
+The Head and Servo do not message each other. The GitHub board connects them: the Head changes a card's priority and status because Paul agreed, and Servo reads them at its next check. A message to a chat could get lost, and Paul couldn't see or change it on a phone.
 
 This replaces the four-bot topology drafted on `paulhondola/brainstorm-groundly-servo-bots`, and the "Project Head = Servo's Home Chat" tier in `docs/spec.md` §4.3.
 
@@ -268,7 +269,7 @@ Orca treats every non-zero precheck exit, crash and timeout as "skip", and a Ser
 
 A Claude bot whose playbook is `bot/head/SOUL.md`, linked into its folder. It can be set up at any time, because it needs none of the other parts. Until `servo next` exists it leaves that section out.
 
-**Report**, on request and every morning at 08:00, skipped only when nothing changed **and** nothing went wrong. A gap in Servo's checks, a failed try or a waiting question always sends it:
+**Report**, on request and every morning at 08:00. It is one line, `Nothing new since <time>.`, only when nothing changed **and** nothing went wrong, because silence would look like a report that never ran. A gap in Servo's checks, a failed try or a waiting question always sends the full one:
 
 ```text
 Groundly, 30 Dec
@@ -286,9 +287,13 @@ Servo last looked for work at 07:50
 
 It reads GitHub (`gh`), `servo fleet` and `servo next --dry-run`. It reports what GitHub says when that differs from Servo's records.
 
+**Waves.** On request, and in the report when at most one card of the last wave is open, the Head proposes the next cards: as many as there are slots, then those that they unblock. It names missing approvals and specs. Nothing changes until Paul says yes. Then it sets the cards to P0 and Ready, and Servo's next check reads them. After a wave Servo goes on with the other Ready cards.
+
+**Ideas.** New roadmap ideas are issues with the label `idea` in Backlog, where Servo ignores them. With Paul the Head settles each as now, later or no. "Now" opens a planning chat, and from its spec on it is a component like any other: approved once, its cards Ready, then in a wave.
+
 **On request only:** change a card's priority or status, file an issue, open a planning chat in a new worktree.
 
-**Kept from operating:** its folder's `.claude/settings.json` denies `gh pr merge`, `gh pr review`, `git push`, `servo greenflag`, `servo start` and `servo land`. This stops accidents. It is tested at the receiver (§10) before the bot is used.
+**Kept from operating:** its folder's `.claude/settings.json`, linked to `bot/head/settings.json`, denies `gh pr merge`, `gh pr review`, `gh api`, `git push` and every `servo` command that changes something, except `servo board sync` and `servo issue create`. Of `servo next` it allows only `--dry-run`. It also denies the `orca` commands that message a bot, start a worker or run a scheduled job. This stops accidents. It is tested at the receiver (§10) before the bot is used.
 
 ---
 

@@ -405,7 +405,8 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
     expect(content).toContain("git merge");
     expect(content).toContain("--admin");
     expect(content).toMatch(/Tier 1/i);
-    expect(content).toMatch(/Project Head/i);
+    expect(content).not.toMatch(/Project Head/i);
+    expect(content).toContain("the **Head**");
     expect(content).toMatch(/Home Chat/i);
     expect(content).toContain("servo fleet");
     expect(content).toMatch(/Worktree Chat/i);
