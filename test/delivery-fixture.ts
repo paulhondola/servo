@@ -166,13 +166,15 @@ export interface BoardCard {
   blockedBy?: number[];
   /** The number of its component. */
   parent?: number;
+  /** Who wrote the issue, if not the board's owner. */
+  author?: string;
 }
 
 export interface Board {
   /** Component number to the text of its issue. */
   components: Record<number, string>;
   cards: BoardCard[];
-  /** `gh` fails when a query is about this: "project", or an issue number. */
+  /** `gh` fails when a query is about this: "project", "bugs", or an issue number. */
   fail?: string;
   pageSize?: number;
 }
@@ -196,6 +198,21 @@ if (args[0] === "repo") {
   process.exit(0);
 }
 const board = JSON.parse(readFileSync(join(dir, "board.json"), "utf8"));
+if (args[0] === "issue") {
+  appendFileSync(join(dir, "calls.log"), "bugs\\n");
+  if (board.fail === "bugs") {
+    console.error("HTTP 502: Bad Gateway");
+    process.exit(1);
+  }
+  const label = args[args.indexOf("--label") + 1];
+  console.log(JSON.stringify(board.cards
+    .filter((card) => !card.closed && card.labels?.includes(label))
+    .map(({ number, title, labels, author, parent, blockedBy }) => ({
+      number, title, body: "", parent: parent ? { number: parent } : null,
+      blockedBy: { nodes: (blockedBy ?? []).map((number) => ({ number, state: "OPEN" })) }, labels: labels.map((name) => ({ name })), author: { login: author ?? "octocat" },
+    }))));
+  process.exit(0);
+}
 const vars = Object.fromEntries(args.filter((a) => a.includes("=")).map((a) => {
   const i = a.indexOf("=");
   return [a.slice(0, i), a.slice(i + 1)];

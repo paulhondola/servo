@@ -240,6 +240,18 @@ orca automations create --bot head --name "Morning report" --trigger daily --tim
 
 Tell the Head the path of your repository, so that it also knows it when you ask for a report. Ask it for a report once, then turn the report on in Orca. To check the limits, ask it to run `gh pr merge 999999`: its settings must refuse, before GitHub is asked.
 
+### Small Bug Fixes
+
+With this section on the default branch, Servo fixes small bugs when no approved card can start, up to `max_issues` in one PR, and merges the PR by itself:
+
+```toml
+[fixes]
+max_issues = 3
+max_lines = 300 # a larger change waits for you
+```
+
+It takes open issues with the `bug` label that the board's owner wrote. Create the label for the ones it leaves to you: `gh label create needs-planning --description "Not a small fix, or a decision is open"`. Remove the section to stop: a fix that is still running then waits for you.
+
 ### Configuration (`.servo/config.toml`)
 
 Any repository works with **zero configuration** using lean universal defaults (`core` 4 reviewers: `correctness`, `requirements`, `security`, `testing`; universal invariants: `main path`, `data integrity`, `privacy`, `security`).
@@ -274,7 +286,7 @@ Reference configs and Layer 4 deterministic example hooks live under `examples/`
 | `servo park --item <id> --why <text> [--rest]`, `servo unpark`                                                                | Set a card aside until its owner answers, so it uses no slot, and continue it afterwards                                                                                    |
 | `servo next [--backup]`, `servo next --dry-run`                                                                               | Choose and reserve the next action for approved work, or only show it with the reason why each other card waits                                                             |
 | `servo next --check [--backup]`                                                                                               | Exit `0` if a scheduled job should start a chat, and `1` if not. Three failures in a row count as work too                                                                  |
-| `servo next --posted <id> [--item <n>]`, `servo next --retry <id>`                                                            | Record that an action's question was posted, or give a stuck card two new tries                                                                                             |
+| `servo next --posted <id> [--item <n>]`, `servo next --retry <id>`, `servo next --release <id>`                               | Record that an action's question was posted, give a stuck card two new tries, or give up a reserved fix                                                                     |
 | `servo board check <card> [--key <card-key>]`                                                                                 | Fail-closed pre-flight gate on card status, open `blockedBy`, exclusive labels, and multi-card shared specs                                                                 |
 | `servo board sync <card> [--status <backlog\|ready\|in_progress\|in_review\|done>] [--unblock]`                               | Fail-soft GitHub Projects v2 column update and downstream `blockedBy` unblock                                                                                               |
 | `servo board link-spec <component> <spec-path>`                                                                               | Idempotently link a merged shared spec onto a Component issue and unblock eligible child cards                                                                              |

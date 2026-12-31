@@ -1,10 +1,17 @@
 import type { Database } from "bun:sqlite";
 import { realpathSync } from "node:fs";
 
+import { parseCardKey } from "../adapters/board.ts";
 import { repoKey } from "./approvals.ts";
 import { releaseLease, withReadableResourcesDb, withWritableResourcesDb } from "./resources.ts";
 
 const RESERVATION_MS = 30 * 60_000;
+/** The key of a run that fixes small bugs, in a card such as `fixes, #<first bug>`. */
+export const FIX_KEY = "fixes";
+/** The key of a reserved fix lists its bugs after this. */
+export const FIX_PREFIX = "fix:";
+/** A fix is reserved before its bugs are read and planned, which takes longer than to start a card. */
+const FIX_RESERVATION_MS = 90 * 60_000;
 const ABSENT_CHECKS = 3;
 const CHECK_GAP_MS = 30 * 60_000;
 
@@ -39,6 +46,27 @@ export interface QueuedAction {
   job: string;
   /** The Bot item that holds its question. */
   item: string | null;
+}
+
+/** The bugs of a fix, or none for any other action. */
+export function fixBugs(action: QueuedAction): number[] {
+  return action.kind === "fix" ? action.key.slice(FIX_PREFIX.length).split(",").map(Number) : [];
+}
+
+/** Whether `card` names a run that fixes small bugs. */
+export function isFix(card: string | null | undefined): boolean {
+  return typeof card === "string" && parseCardKey(card) === FIX_KEY;
+}
+
+/** Whether the action starts the run of `card`. A fix and a card with the same number are different runs. */
+export function starts(action: QueuedAction, card: string | null | undefined): boolean {
+  const number = cardNumber(card ?? null);
+  if (number === null) {
+    return false;
+  }
+  return isFix(card)
+    ? fixBugs(action).includes(number)
+    : action.kind === "start" && action.card === number;
 }
 
 export interface Queue {
@@ -157,21 +185,28 @@ export function waitingCard(root: string): WaitingCard | null {
   return loadQueue(root).waiting.find((card) => card.worktree === worktree) ?? null;
 }
 
-/** A reservation holds its place for 30 minutes. After that its try has failed. */
+/** A reservation holds its place for 30 minutes, and a fix for 90. After that its try has failed. */
 export function isLive(action: QueuedAction, now: Date): boolean {
-  return (
-    action.settledAt === null && now.getTime() - Date.parse(action.reservedAt) < RESERVATION_MS
-  );
+  const limit = action.kind === "fix" ? FIX_RESERVATION_MS : RESERVATION_MS;
+  return action.settledAt === null && now.getTime() - Date.parse(action.reservedAt) < limit;
 }
 
 /** A run belongs to Servo when its card was reserved within the last hour, which covers both tries. */
 export function reservedStart(root: string, card: string | undefined): boolean {
-  const number = cardNumber(card ?? null);
   return loadQueue(root).actions.some(
     (action) =>
-      action.kind === "start" &&
-      action.card === number &&
-      Date.now() - Date.parse(action.reservedAt) < 2 * RESERVATION_MS,
+      starts(action, card) &&
+      (action.kind === "fix"
+        ? isLive(action, new Date())
+        : Date.now() - Date.parse(action.reservedAt) < 2 * RESERVATION_MS),
+  );
+}
+
+/** The bugs of the fix that is reserved for `card` now. A reservation counts once. */
+export function reservedFix(root: string, card: string): number[] {
+  const now = new Date();
+  return loadQueue(root).actions.flatMap((action) =>
+    starts(action, card) && isLive(action, now) ? fixBugs(action) : [],
   );
 }
 
@@ -179,9 +214,12 @@ export function reservedStart(root: string, card: string | undefined): boolean {
 export function settleStart(root: string, card: string | undefined): void {
   if (reservedStart(root, card)) {
     withWritableResourcesDb((db) => {
-      db.prepare(
-        "UPDATE next_actions SET settled_at = ? WHERE repo_root = ? AND kind = 'start' AND card = ?",
-      ).run(new Date().toISOString(), repoKey(root), cardNumber(card ?? null));
+      const settle = db.prepare("UPDATE next_actions SET settled_at = ? WHERE id = ?");
+      for (const action of readQueue(db, repoKey(root)).actions) {
+        if (starts(action, card)) {
+          settle.run(new Date().toISOString(), action.id);
+        }
+      }
     });
   }
 }

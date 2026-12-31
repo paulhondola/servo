@@ -15,12 +15,12 @@ import { git, head } from "../src/adapters/git.ts";
 import { recordApproval, recordComponentDecision, revokeApproval } from "../src/core/approvals.ts";
 import { findPr, ready } from "../src/adapters/github.ts";
 import { acquireClaim } from "../src/core/claim.ts";
-import { CORE_REVIEWERS } from "../src/core/config.ts";
+import { CORE_REVIEWERS, FULL_REVIEWERS, loadBaseConfig } from "../src/core/config.ts";
 import type { Ask } from "../src/core/ask.ts";
 import { land, landAnswer, landAsk, update } from "../src/core/land.ts";
 import { park } from "../src/core/park.ts";
 import { waitingCard } from "../src/core/queue.ts";
-import { review } from "../src/core/review.ts";
+import { requiredRoles, review } from "../src/core/review.ts";
 import {
   fix,
   load,
@@ -1824,5 +1824,96 @@ describe("what an agent changed while landing", () => {
     const gh = installFakeGh(passReview(root, pr));
     expect(land(root).next.step).toBe("done");
     expect(mergeCalls(gh)).toHaveLength(1);
+  });
+});
+
+describe("landing a fix of small bugs", () => {
+  const ON = "[fixes]\nmax_issues = 3\nmax_lines = 12\n";
+
+  /** A reviewed fix run. No approval of its plan is stored. */
+  function setupFix(root: string, configToml = ON): FakePrState {
+    const { planPath, pr } = setupFastLanding(root, { configToml });
+    revokeApproval(root, "feat/demo", planPath);
+    save(root, { ...load(root)!, fixes: [22, 23] });
+    return pr;
+  }
+
+  test("merges without an approval of its plan", () => {
+    const { root } = createRepoWithOrigin();
+    const gh = installFakeGh(setupFix(root));
+    expect(land(root).next.step).toBe("done");
+    expect(mergeCalls(gh)).toHaveLength(1);
+  });
+
+  test("waits for the owner when the change is larger than a small fix", () => {
+    const { root } = createRepoWithOrigin();
+    const pr = setupFix(root, ON.replace("12", "1"));
+    commitFile(root, "src/more.ts", "one\ntwo\n", "grow");
+    const run = load(root)!;
+    save(root, { ...run, head: head(root), landing: { ...run.landing!, reviewed: head(root) } });
+    passCi(root);
+    const gh = installFakeGh({ ...pr, headRefOid: head(root) });
+    // One line of src/feature.ts and two of src/more.ts. The plan doesn't count.
+    const reason = "the change has 3 lines, more than a small fix (1)";
+    expect(land(root).next).toMatchObject({ step: "held", reason });
+    expect(landAsk(root).comment).toContain(reason);
+    expect(mergeCalls(gh)).toHaveLength(0);
+  });
+
+  test("counts every line of a renamed file, and none that came with the default branch", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const pr = setupFix(root, ON.replace("12", "2"));
+    advanceOriginMain(origin, "BIG.md", "line\n".repeat(50), "grow main");
+    git(root, "fetch", "-q", "origin");
+    git(root, "merge", "-q", "--no-edit", "origin/main");
+    git(root, "mv", "README.md", "READ.md");
+    git(root, "commit", "-qm", "rename");
+    const run = load(root)!;
+    const base = git(root, "rev-parse", "origin/main");
+    save(root, {
+      ...run,
+      base,
+      head: head(root),
+      landing: { ...run.landing!, reviewed: head(root) },
+    });
+    passCi(root);
+    installFakeGh({ ...pr, headRefOid: head(root) });
+    // One line of src/feature.ts, and the only line of README.md twice.
+    const reason = "the change has 3 lines, more than a small fix (2)";
+    expect(land(root).next).toMatchObject({ step: "held", reason });
+  });
+
+  test("waits for the owner when it has a binary file", () => {
+    const { root } = createRepoWithOrigin();
+    const pr = setupFix(root);
+    commitFile(root, "logo.png", "\0\0", "add a picture");
+    const run = load(root)!;
+    save(root, { ...run, head: head(root), landing: { ...run.landing!, reviewed: head(root) } });
+    passCi(root);
+    const gh = installFakeGh({ ...pr, headRefOid: head(root) });
+    expect(land(root).next).toMatchObject({ reason: expect.stringContaining("binary file") });
+    expect(mergeCalls(gh)).toHaveLength(0);
+  });
+
+  test("waits for the owner once the default branch turns fixes off", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const pr = setupFix(root);
+    advanceOriginMain(origin, ".servo/config.toml", "schema_version = 1\n", "no more fixes");
+    const gh = installFakeGh(pr);
+    expect(land(root).next).toMatchObject({
+      step: "held",
+      reason: expect.stringContaining("[fixes]"),
+    });
+    expect(mergeCalls(gh)).toHaveLength(0);
+  });
+
+  test("is read by the four core reviewers, whatever the repository uses for cards", () => {
+    const { root } = createRepoWithOrigin();
+    setupFix(root);
+    const run = { ...load(root)!, review: null, landing: undefined };
+    const base = loadBaseConfig(root);
+    const config = { ...base, reviewers: { ...base.reviewers, activeCore: FULL_REVIEWERS } };
+    expect(requiredRoles(run, config, new Set())).toEqual([...CORE_REVIEWERS]);
+    expect(requiredRoles({ ...run, fixes: undefined }, config, new Set())).toHaveLength(8);
   });
 });

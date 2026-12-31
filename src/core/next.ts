@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 
-import { readyCards, type ReadyCard } from "../adapters/board.ts";
+import { fixableBugs, readyCards, type Bug, type ReadyCard } from "../adapters/board.ts";
 import { fetchMain, requireCondition } from "../adapters/git.ts";
 import { listOrcaWorkers, readOrcaItem, type OrcaRunner } from "../adapters/orca.ts";
 import { componentCode, componentState, findApproval, repoKey } from "./approvals.ts";
@@ -12,7 +12,11 @@ import {
   absentSince,
   cardNumber,
   clockFrom,
+  FIX_KEY,
+  FIX_PREFIX,
+  fixBugs,
   forgetTries,
+  isFix,
   isLive,
   loadQueue,
   readQueue,
@@ -55,6 +59,13 @@ export type Action =
       worktree: string | null;
     })
   | (Reserved & {
+      action: "fix";
+      card: string;
+      bugs: Bug[];
+      branch: string;
+      worktree: string | null;
+    })
+  | (Reserved & {
       action: "resume";
       card: string | null;
       item: string | null;
@@ -85,6 +96,8 @@ export interface Facts {
   config: ServoConfig;
   /** The cards that may start. */
   cards: ReadyCard[];
+  /** Small bugs that one fix may take, if the repository allows fixes. */
+  bugs: Bug[];
   /** The cards of unfinished runs. */
   running: ReadyCard[];
   liveWorktrees: ReadonlySet<string>;
@@ -108,12 +121,35 @@ export interface Choice {
 
 /** One thing that could be done. Its tries belong to `(key, mark)`. */
 interface Candidate {
-  kind: "start" | "resume" | "ask" | "record" | "stuck";
+  kind: "start" | "fix" | "resume" | "ask" | "record" | "stuck";
   key: string;
   mark: string;
   card: number | null;
   worktree: string | null;
   action: (reserved: Reserved) => Action;
+}
+
+/** Tries of a fix start from zero every day, so a fix that fails never asks the owner anything. */
+const dayOf = (now: Date): string => now.toISOString().slice(0, 10);
+
+/** Today's fixes that had both their tries, or that a chat started or gave up. */
+function spentFixes(queue: Queue, now: Date): { bugs: number[]; failed: boolean }[] {
+  const today = queue.actions.filter(
+    (action) => action.kind === "fix" && action.mark === dayOf(now),
+  );
+  return today
+    .filter((action) => today.find(({ key }) => key === action.key) === action)
+    .flatMap((action) => {
+      const { live, settledAt, failed } = triesOf(queue, action.key, action.mark, now);
+      return settledAt !== null || (failed >= 2 && !live)
+        ? { bugs: fixBugs(action), failed: settledAt === null }
+        : [];
+    });
+}
+
+/** The fix that must end before another one starts. One that its owner left alone doesn't count. */
+function unfinishedFix(runs: readonly Delivery[]): Delivery | undefined {
+  return runs.find((run) => isFix(run.card) && !run.waiting?.rests);
 }
 
 /** Registered worktrees that have a card and no run, by card number. */
@@ -123,7 +159,7 @@ function unstartedWorktrees(
   const found = new Map<number, { worktree: string; branch: string }>();
   for (const workspace of workspaces) {
     const number = cardNumber(workspace.card ?? null);
-    if (number !== null && load(workspace.root) === null) {
+    if (number !== null && !isFix(workspace.card) && load(workspace.root) === null) {
       found.set(number, { worktree: workspace.root, branch: workspace.branch });
     }
   }
@@ -191,6 +227,20 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
   );
   const cards = readyCards(root, config, [...runCards, ...begun.map((action) => action.card!)]);
 
+  const mayFix =
+    config.fixes.maxIssues > 0 &&
+    usedSlots(runs, queue, { now }) < config.concurrency.maxDeliveries &&
+    !unfinishedFix(runs) &&
+    !queue.actions.some((action) => action.kind === "fix" && isLive(action, now));
+  // Someone works on these, or they had their tries today.
+  const busy = new Set([
+    ...runCards,
+    ...runs.flatMap((run) => run.fixes),
+    ...unstarted.keys(),
+    ...spentFixes(queue, now).flatMap((fix) => fix.bugs),
+  ]);
+  const bugs = mayFix ? fixableBugs(root, config, busy) : [];
+
   const approvals = new Map<number, string>();
   for (const scope of new Set(cards.flatMap((card) => card.scope ?? []))) {
     const posted = queue.actions.findLast(
@@ -217,6 +267,7 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
     now,
     config,
     cards: cards.filter((card) => !runCards.has(card.number)),
+    bugs,
     running: cards.filter((card) => runCards.has(card.number)),
     liveWorktrees: new Set(
       workers.workers.flatMap((worker) => (worker.active ? (worker.workspacePath ?? []) : [])),
@@ -325,7 +376,9 @@ function candidates(
       skipped.push({ card: name, why });
     };
     if (!scope || !named) {
-      skip(card.skip ?? "needs planning");
+      if (!facts.bugs.some((bug) => bug.number === number)) {
+        skip(card.skip ?? "needs planning");
+      }
       continue;
     }
     const branch = unstarted.get(number)?.branch ?? `${kind}/${named.key}`;
@@ -431,6 +484,53 @@ function candidates(
     }
   }
 
+  // One fix at a time, and only when no card could take the slot.
+  const fixes: Candidate[] = [];
+  const [first] = facts.bugs;
+  const unfinished = unfinishedFix(runs);
+  if (unfinished && config.fixes.maxIssues > 0) {
+    skipped.push({ card: "small bugs", why: `The fix in ${unfinished.worktree} is unfinished.` });
+  }
+  for (const { bugs, failed } of spentFixes(queue, now)) {
+    if (failed) {
+      const names = bugs.map((number) => `#${number}`).join(", ");
+      skipped.push({ card: names, why: "Two tries to start their fix failed today." });
+    }
+  }
+  const reservedFixes = queue.actions.some(
+    (action) => action.kind === "fix" && isLive(action, now),
+  );
+  if (
+    first &&
+    !unfinished &&
+    !reservedFixes &&
+    slotIsFree &&
+    starts.length === 0 &&
+    unanswered < MAX_UNANSWERED
+  ) {
+    // The worktree of any earlier fix that never started will do.
+    const left = workspaces.find(
+      (workspace) => isFix(workspace.card) && load(workspace.root) === null,
+    );
+    const prefix = config.branchKinds.includes("fix") ? "fix" : kind;
+    const free = facts.bugs.find((bug) => !byBranch.has(`${prefix}/bugs-${bug.number}`)) ?? first;
+    fixes.push({
+      kind: "fix",
+      key: `${FIX_PREFIX}${facts.bugs.map((bug) => bug.number).join(",")}`,
+      mark: dayOf(now),
+      card: first.number,
+      worktree: left?.root ?? null,
+      action: (tried) => ({
+        ...tried,
+        action: "fix",
+        card: `${FIX_KEY}, #${first.number}`,
+        bugs: facts.bugs,
+        branch: left?.branch ?? `${prefix}/bugs-${free.number}`,
+        worktree: left?.root ?? null,
+      }),
+    });
+  }
+
   const stuck = [...answered, ...stalled, ...stuckStarts]
     .filter((candidate) => {
       const { live, failed } = triesOf(queue, candidate.key, candidate.mark, now);
@@ -462,6 +562,7 @@ function candidates(
       ...records.values(),
       ...asks.values(),
       ...starts,
+      ...fixes,
     ],
     skipped,
   };
@@ -485,7 +586,7 @@ export function chooseNext(
       const { kind, key, mark, worktree } = candidate;
       const { live, settledAt, failed } = triesOf(queue, key, mark, now);
       // Work that failed twice becomes a stuck card. A question is raised until it is posted.
-      if (live || (failed >= 2 && (kind === "start" || kind === "resume"))) {
+      if (live || (failed >= 2 && (kind === "start" || kind === "fix" || kind === "resume"))) {
         continue;
       }
       if (settledAt !== null && (kind === "ask" || kind === "stuck")) {
@@ -577,6 +678,23 @@ export function settlePosted(
       id,
     );
     return { posted: id };
+  });
+}
+
+/** Give up a reserved fix, so that its slot is free at once and other bugs come next. */
+export function releaseFix(root: string, id: number): { released: number } {
+  const repoRoot = repoKey(root);
+  return withWritableResourcesDb((db) => {
+    const { kind, settledAt } = findAction(db, repoRoot, id);
+    requireCondition(
+      kind === "fix" && settledAt === null,
+      `Action ${id} isn't a reserved fix that waits for its start.`,
+    );
+    db.prepare("UPDATE next_actions SET settled_at = ? WHERE id = ?").run(
+      new Date().toISOString(),
+      id,
+    );
+    return { released: id };
   });
 }
 

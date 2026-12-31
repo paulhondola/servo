@@ -129,6 +129,7 @@ describe("parsePlan", () => {
       card: "#42",
       approvedRuns: ["`bun test --e2e`"],
       takesOver: ["`#12 item 3`"],
+      fixes: [],
     });
     expect(parsed.stray).toBe(3);
     expect(parsed.tasks).toEqual([
@@ -227,6 +228,7 @@ describe("parsePlan", () => {
       sharedCode: ["- src/core/a.ts: helperA"],
       approvedRuns: ["- run benchmark once"],
       takesOver: ["- #12 item 1", "- #14 item 2"],
+      fixes: [],
     });
     expect("card" in parsedOriginal.headers).toBe(false);
     expect(parsedOriginal.tasks[0]?.marks).toEqual([false, false]);
@@ -275,6 +277,7 @@ describe("parseSpec", () => {
       sharedCode: ["`src/core/plan.ts` header parser"],
       approvedRuns: ["- live browser check on localhost"],
       takesOver: ["- #55 old search bug"],
+      fixes: [],
     });
     expect(parsed.body).toBe(specText);
 
@@ -300,6 +303,7 @@ describe("parseSpec", () => {
       sharedCode: [],
       approvedRuns: [],
       takesOver: [],
+      fixes: [],
     });
 
     const h2Spec = [

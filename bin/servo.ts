@@ -28,7 +28,7 @@ import { clearFailover, failoverStatus, setFailover } from "../src/core/failover
 import { gatherFleet } from "../src/core/fleet.ts";
 import { listOrcaWorkers } from "../src/adapters/orca.ts";
 import { checkNext, nextAction, previewNext } from "../src/core/check.ts";
-import { gatherFacts, retryAction, settlePosted } from "../src/core/next.ts";
+import { gatherFacts, releaseFix, retryAction, settlePosted } from "../src/core/next.ts";
 import { park, unpark } from "../src/core/park.ts";
 import { land, landAnswer, landAsk, update } from "../src/core/land.ts";
 import { parsePlan, parseSpec } from "../src/core/plan.ts";
@@ -1359,7 +1359,7 @@ function runNext(root: string, args: readonly string[]): unknown {
   const job = args.includes("--backup") ? "backup" : "main";
   const [mode, id, ...more] = args.filter((arg) => arg !== "--backup");
   const usage =
-    "Usage: servo next [--check] [--backup], servo next --dry-run, servo next --posted <id> [--item <n>], or servo next --retry <id>.";
+    "Usage: servo next [--check] [--backup], servo next --dry-run, servo next --posted <id> [--item <n>], servo next --retry <id>, or servo next --release <id>.";
   if (mode === undefined) {
     return nextAction(root, { job });
   }
@@ -1378,8 +1378,11 @@ function runNext(root: string, args: readonly string[]): unknown {
   if (mode === "--dry-run" && id === undefined) {
     return previewNext(root, gatherFacts(root));
   }
-  requireCondition((mode === "--posted" || mode === "--retry") && /^\d+$/.test(id ?? ""), usage);
-  return mode === "--posted" ? settlePosted(root, Number(id)) : retryAction(root, Number(id));
+  const act = { "--posted": settlePosted, "--retry": retryAction, "--release": releaseFix }[
+    mode ?? ""
+  ];
+  requireCondition(act && /^\d+$/.test(id ?? ""), usage);
+  return act(root, Number(id));
 }
 
 async function main(): Promise<void> {
