@@ -1,6 +1,6 @@
 # Servo: fixes from the first audit
 
-**Status:** Waiting for Paul's approval
+**Status:** Approved by Paul on 1 January 2027
 **Extends:** [`2026-12-30-work-while-away-design.md`](2026-12-30-work-while-away-design.md) and [`2026-12-31-small-fixes-design.md`](2026-12-31-small-fixes-design.md)
 
 ---
