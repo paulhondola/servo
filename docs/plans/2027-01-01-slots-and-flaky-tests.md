@@ -19,11 +19,12 @@
 - Comments say what must hold, never what changed.
 - Work on a branch from `docs/audit-fixes`, in a worktree. The running factory uses the primary checkout, so don't edit or switch branches there.
 
-## Decisions the spec left open
+## Decisions beyond the spec
 
 - **`servo start` prints `waiting`, not `queued: true`.** A run that `servo next` reserved already has `queued: true`, so a chat that stops on it would stop every scheduled start. `waiting` is the same object as in `servo fleet`.
 - **A queued start without an Item has `item: null`.** The column is `NOT NULL` in existing databases, so the row stores `''` and `readQueue` returns `null`. `resume` takes the Item from the run, so `servo item bind` changes no row.
 - **`run.queued` stays unset for a queued start.** Otherwise Servo would also resume it when the owner's own chat goes on and falls silent. A chat that takes it over binds its Item before `servo unpark`, and from then on the run is Servo's.
+- **`--now` also continues an answered card that waits for a slot,** because both wait for the same thing.
 - **A worktree that isn't registered is refused when no slot is free,** because `servo next` can't see its run.
 
 ## Review Focus
@@ -138,7 +139,7 @@ Two more, with these assertions:
 - `"an unregistered worktree is refused and has no run"`: one slot in use, a worktree from plain `git worktree add` with its own approved spec. `start` throws `servo workspace register`, and `load(wt)` is `null`.
 - `"two processes never take the same slot"`: as in `next.test.ts`, run `servo start docs/specs/shared.md` in two registered worktrees at once with one free slot, each with its own claim in `SERVO_CLAIM`. Both exit `0`, exactly one output has `waiting`, and `servo start --now --accept` exits `1`.
 
-In `test/prompts-skills.test.ts`: `servo-deliver` and `bot/SOUL.md` contain `servo start --now`, and `servo-deliver` contains `` `waiting` ``.
+In `test/prompts-skills.test.ts`: `servo-deliver` and `bot/SOUL.md` contain `servo start --now`, and step 3 of §1 in `servo-deliver` names `waiting` and `servo unpark`.
 
 - [ ] **Step 2: Run them, expect FAIL**
 
@@ -161,7 +162,10 @@ Run: `bun test test/start-slots.test.ts test/prompts-skills.test.ts`. Expected: 
 - `AGENTS.md`, "Unattended work": `servo start` counts the slots and queues the run in one transaction.
 - `2026-12-30-work-while-away-design.md`, "Only Servo's own runs": name the exception.
 - `README.md`: the `servo start` row, with `--now`.
-- `skills/servo-deliver/SKILL.md` §1, step 3: if the output has `waiting`, no slot is free. In a Bot chat, add and bind your Item, tell the owner and end your turn. Elsewhere, tell the human and end your turn. Use `servo start --now` only if the human asks for it in this chat.
+- `skills/servo-deliver/SKILL.md` §1, step 3, for an output with `waiting`:
+  - If `answeredAt` is `null` or `rests` is `true`, the card waits for its owner, and "Waiting cards" (§5) applies.
+  - Otherwise it needs a slot. In a Bot chat, bind your Item first. Then run `servo unpark`, and go on if it prints `resumed: true`. On `resumed: false`, tell the human and end your turn.
+  - Use `servo start --now` only if the human asks for it in this chat.
 - `bot/SOUL.md` §4, "Set a Waiting Card Aside": the same rule. §6, "Take a card over": for a `resume` without an `item`, do step 3 (add and bind your Item) before `servo unpark`, and there is no old Item to read or close.
 
 - [ ] **Step 5: Run everything, expect PASS**
@@ -259,7 +263,7 @@ Run: `bun test test/park.test.ts test/prepare.test.ts test/next.test.ts test/fle
 - [ ] **Step 4: Update the documents**
 
 - `docs/spec.md` §4.3, "Parking" and item 1 of the order; `2026-12-30-work-while-away-design.md`, the line on `servo unpark`: an answered card without a slot goes on planning, and needs a slot after `servo plan bind`.
-- `bot/SOUL.md` §4 and §6 ("Take a card over", step 2), and `skills/servo-deliver/SKILL.md` §5 ("Waiting cards"): on `resumed: false` with `planning: true`, go on with `plan` and `check-plan`. After `servo plan bind`, save and ask about new known gaps as usual, then run `servo unpark` again and end your turn on `resumed: false`. Don't park the card for those gaps, because that loses its place.
+- `bot/SOUL.md` §4 and §6 ("Take a card over", step 2), and `skills/servo-deliver/SKILL.md` §1 (step 3) and §5 ("Waiting cards"): on `resumed: false` with `planning: true`, go on with `plan` and `check-plan`. After `servo plan bind`, save and ask about new known gaps as usual, then run `servo unpark` again and end your turn on `resumed: false`. Don't park the card for those gaps, because that loses its place.
 
 - [ ] **Step 5: Run everything, expect PASS** (command of Task 1, Step 5)
 
@@ -277,6 +281,7 @@ Run: `bun test test/park.test.ts test/prepare.test.ts test/next.test.ts test/fle
 
 **Interfaces:**
 
+- Consumes: `markAnswered` from `test/delivery-fixture.ts` (Task 2).
 - Produces: `fixableBugs(root, config, busy): { bugs: Bug[]; flaky: boolean }`; `Facts.flaky: boolean`. `Bug` and the printed `fix` action stay as they are.
 
 - [ ] **Step 1: Write the failing tests** in `test/fixes.test.ts`

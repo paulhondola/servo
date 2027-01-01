@@ -41,7 +41,7 @@ Servo's first day of unattended work (31 December 16:40 to 1 January 17:50) merg
 
 **Starting by hand.** When `servo start` creates a run, no slot is free and `servo next` didn't reserve this start, the run is saved as queued: a waiting card that counts as answered from now. So it comes after the cards Paul answered earlier, and `servo next` continues it like them.
 
-- `servo start` prints `queued: true` with the reason. The chat then ends its turn. In a Bot chat it first binds its Item, so that `servo next` wakes the same chat.
+- `servo start` prints `waiting` with the reason. The chat then ends its turn. In a Bot chat it first binds its Item, so that `servo next` wakes the same chat.
 - A queued run without an Item is taken over by a chat of Servo's, as for any card whose chat is gone. This is the one case in which Servo resumes a run that was started by hand.
 - `servo start --now` skips the queue. A chat uses it only when Paul asks for it in that chat.
 - Where no scheduled job runs, `servo unpark` continues the run once a slot is free. The printed reason says so.
