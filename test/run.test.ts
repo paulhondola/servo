@@ -42,6 +42,7 @@ import {
   status,
   task,
   validateWorkspaceArtifact,
+  type Finding,
   type PullRequestLike,
   type Review,
 } from "../src/core/run.ts";
@@ -423,6 +424,68 @@ describe("servo delivery state machine", () => {
     git(root, "commit", "-m", "add symlinked specs dir");
     expect(() => validateWorkspaceArtifact(root, "docs/specs/demo.md", "spec")).toThrow(/symlink/i);
     expect(() => start(root, "docs/specs/demo.md")).toThrow(/symlink/i);
+  });
+
+  test("one extra review round needs no owner when every open blocker is a bug the change adds", () => {
+    const blocker = (finding: Partial<Finding> = {}): Finding => ({
+      severity: "blocker",
+      role: "correctness",
+      where: "src/a.ts:1",
+      problem: "Export hides the cause",
+      breaks: ["main path"],
+      addedBug: true,
+      ...finding,
+    });
+    const { root } = createRepoWithOrigin();
+    const planPath = "docs/plans/demo.md";
+    git(root, "checkout", "-b", "feat/demo");
+    commitFile(root, planPath, "# Plan\n\n### Task 1: One\n\n- [ ] Step 1\n", "add plan");
+    recordApproval({
+      root,
+      artifactPath: planPath,
+      mode: "fast",
+      autoMerge: false,
+      reviewPlan: false,
+      allowedRuleFiles: [],
+      source: "chat",
+    });
+    const started = start(root, planPath);
+    /** Both normal rounds are used, and a fix of the reviewed commit waits to be accepted. */
+    const exhausted = (findings: Finding[], reviewed = started.head): void => {
+      save(root, {
+        ...started,
+        rounds: { ...started.rounds, review: { heads: ["a", "b"], limit: 2 } },
+        review: { head: reviewed, mergeBase: started.base, coverage: [], findings },
+      });
+    };
+    commitFile(root, "src/a.ts", "export const a = 1;\n", "fix");
+
+    for (const findings of [
+      [],
+      [blocker(), blocker({ addedBug: false })],
+      [blocker({ addedBug: undefined })],
+    ]) {
+      exhausted(findings);
+      expect(() => round(root, "review")).toThrow(/No review rounds left.*the owner decides/i);
+      expect(load(root)!.rounds.review.heads).toHaveLength(2);
+    }
+    exhausted([blocker()], "older-commit");
+    expect(() => round(root, "review")).toThrow(/No review rounds left/i);
+
+    // The owner can still allow the round for any other blocker.
+    exhausted([blocker({ addedBug: false })]);
+    expect(round(root, "review", { extra: true }).rounds.review.limit).toBe(3);
+
+    exhausted([blocker(), blocker({ addedBug: false, waived: "accepted" })]);
+    expect(round(root, "review").rounds.review).toEqual({
+      heads: ["a", "b", head(root)],
+      limit: 3,
+    });
+
+    // It is the only extra round of the run, whoever allowed it.
+    commitFile(root, "src/a.ts", "export const a = 2;\n", "fix again");
+    expect(() => round(root, "review")).toThrow(/No review rounds left/i);
+    expect(() => round(root, "review", { extra: true })).toThrow(/already been used/i);
   });
 
   test("enforces linear commits, exact task checkboxes, Differs from the spec: / Decided <n>: pairing, and plan/ci/review round caps (3/3/2 + --extra) with JSONL remember logs", () => {

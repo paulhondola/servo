@@ -14,7 +14,10 @@ import { dirname, join } from "node:path";
 import { git, head } from "../src/adapters/git.ts";
 import { ci, type PullRequest } from "../src/adapters/github.ts";
 import { recordApproval } from "../src/core/approvals.ts";
-import { load, save, start, task } from "../src/core/run.ts";
+import { CORE_REVIEWERS } from "../src/core/config.ts";
+import { prepare } from "../src/core/prepare.ts";
+import { review } from "../src/core/review.ts";
+import { load, save, start, status, task } from "../src/core/run.ts";
 
 interface FakeGhResponse {
   status?: number;
@@ -277,6 +280,89 @@ describe("ci({ once: true })", () => {
     expect(reviewed.result).toBe("pending");
     expect(reviewed.earlyReview).toBeUndefined();
   });
+
+  for (const [name, config, options] of [
+    ["servo ci --once", '[ci]\nslow_jobs = ["e2e"]\n', { once: true }],
+    ["servo ci", '[ci]\nslow_jobs = ["e2e"]\n', { wait: async () => {} }],
+    ["a fast workflow", '[ci]\nfast_workflow = "fast.yml"\n', { once: true }],
+  ] as const) {
+    test(`after a rerun, ${name} lets the review start once the quick jobs have passed`, async () => {
+      const root = createRepoWithOrigin();
+      const { doneHead } = startFastRun(root, config);
+      const pr = makePr({ headRefOid: doneHead });
+      const fast = name === "a fast workflow";
+      const check = async (attempt: number, done: boolean, quick: "success" | null) => {
+        const entry = (databaseId: number, conclusion: string | null, tries: number) => ({
+          stdout: JSON.stringify([
+            {
+              databaseId,
+              headSha: doneHead,
+              status: conclusion ? "completed" : "in_progress",
+              conclusion,
+              attempt: tries,
+            },
+          ]),
+        });
+        installFakeGh({
+          "pr list": [{ stdout: JSON.stringify([pr]) }],
+          "pr view": [{ stdout: JSON.stringify(pr) }],
+          "run list": [
+            entry(700, done ? "failure" : null, attempt),
+            ...(fast ? [entry(701, quick, 1)] : []),
+            ...(fast ? [] : [entry(700, done ? "failure" : null, attempt)]),
+          ],
+          "run view": [
+            {
+              stdout: JSON.stringify({
+                jobs: [
+                  { name: "unit", status: quick ? "completed" : "queued", conclusion: quick },
+                  { name: "e2e", status: "in_progress", conclusion: null },
+                ],
+              }),
+            },
+          ],
+        });
+        return (await ci(root, quick ? options : { once: true })).result;
+      };
+      const prepareReview = () => prepare(root, { step: "review", findPr: () => pr });
+      const step = () => status(root, () => pr)?.next.step;
+
+      expect(await check(1, true, "success")).toBe("failed");
+      expect(prepareReview).toThrow(/at step "fix-ci"/);
+
+      // GitHub may still list the failed attempt as running: that isn't a rerun.
+      expect(await check(1, false, "success")).toBe("review");
+      expect(prepareReview).toThrow(/at step "fix-ci"/);
+
+      expect(await check(2, false, null)).toBe("pending");
+      expect(prepareReview).toThrow(/at step "fix-ci"/);
+
+      expect(await check(2, false, "success")).toBe("review");
+      expect(step()).toBe("ci");
+      expect(prepareReview().step).toBe("review");
+      review(
+        root,
+        {
+          head: doneHead,
+          mergeBase: git(root, "merge-base", "origin/main", doneHead).trim(),
+          coverage: CORE_REVIEWERS.map((role) => ({
+            role,
+            head: doneHead,
+            status: "reviewed",
+            evidence: "Read the whole change",
+          })),
+          findings: [],
+        },
+        pr,
+      );
+      expect(load(root)?.review?.head).toBe(doneHead);
+      expect(step()).toBe("ci");
+
+      // The result of the rerun still counts.
+      expect(await check(2, true, "success")).toBe("failed");
+      expect(step()).toBe("fix-ci");
+    });
+  }
 
   test("ci({ once: true }) records passed or failed when primary workflow completed", async () => {
     const passRoot = createRepoWithOrigin();

@@ -730,6 +730,45 @@ describe("review gate", () => {
     expect(submit({ severity: "advice", addedBug: false }).blockers).toEqual([]);
   });
 
+  test("null in an advice finding counts as not given, and a blocker still needs its breaks", () => {
+    const { root } = createRepoWithOrigin();
+    const { doneHead, mergeBase } = startFastRun(root);
+    const submit = (finding: Record<string, unknown>) =>
+      review(
+        root,
+        {
+          head: doneHead,
+          mergeBase,
+          coverage: makeCoverage(CORE_REVIEWERS, doneHead),
+          findings: [
+            {
+              role: "correctness",
+              where: "src/a.ts:1",
+              problem: "Name is unclear",
+              addedBug: false,
+              ...finding,
+            } as unknown as Finding,
+          ],
+        },
+        makePr({ headRefOid: doneHead }),
+      );
+
+    expect(() => submit({ severity: "blocker", breaks: null })).toThrow(/non-empty breaks array/i);
+    expect(() => submit({ severity: "advice", breaks: "none" })).toThrow(/breaks field/i);
+    expect(() => submit({ severity: "advice", addedBug: null })).toThrow(/addedBug/);
+
+    submit({ severity: "advice", breaks: null, waived: null, deferred: null });
+    expect(load(root)!.review?.findings).toEqual([
+      {
+        severity: "advice",
+        role: "correctness",
+        where: "src/a.ts:1",
+        problem: "Name is unclear",
+        addedBug: false,
+      },
+    ]);
+  });
+
   test("review, ci, and ready require run.planBlob bound and planReviewed when reviewPlan is set", async () => {
     const unboundRepo = createRepoWithOrigin();
     const unbound = startFullRun(unboundRepo.root, { bindPlan: false });

@@ -11,6 +11,7 @@ You resolve one merge of `target` into a delivery branch that Git could not merg
 3. **Resolve semantic / hook conflicts (e.g., schema versions).** A file may merge cleanly in Git while failing a `pre_land` hook — for example, two branches allocating the same database schema version. Place this branch's migration after `target`'s version, preserve both upgrade steps in order, and test upgrading from `target`'s version.
 4. **Regenerate generated files — never hand-merge them.** Settle the source files first, then regenerate built assets, generated API types, or lockfiles using the repository's standard commands.
 5. **Verify.** Run the targeted tests covering the files you touched plus the repository's lint/type checks on changed files.
+   - **Only generated files conflict:** if every conflicted file is generated and no hook flagged a conflict, rebuild them from the merged source, check that a second build gives the same result, run only the repository's lint, format and type checks instead of the targeted tests above, and leave the wider tests to CI. If the second build differs, run the targeted tests too and report the difference.
 6. **Commit one merge commit.** Explain in the commit message each conflict (textual or semantic) and how you settled it, plus any regenerated files and verification results.
 
 ## Always

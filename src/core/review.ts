@@ -125,7 +125,11 @@ function validateFinding(
     typeof finding === "object" && finding !== null && !Array.isArray(finding),
     "Every review finding must be an object.",
   );
-  const record = finding as Record<string, unknown>;
+  let record = finding as Record<string, unknown>;
+  if (record.severity === "advice") {
+    // Reviewers write null for a field that doesn't apply to advice.
+    record = Object.fromEntries(Object.entries(record).filter(([, value]) => value !== null));
+  }
   requireCondition(
     record.severity === "blocker" || record.severity === "advice",
     'Every review finding severity must be "blocker" or "advice".',
