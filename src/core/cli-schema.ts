@@ -288,7 +288,8 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
   {
     name: "round",
     usage: "servo round <plan|ci|review> [--extra]",
-    summary: "Advance the retry round counter for plan, ci, or review.",
+    summary:
+      "Advance the retry round counter for plan, ci, or review. The one extra review round needs --extra, the owner's permission, unless every open blocker is a bug that the change adds.",
     requiresClaim: true,
     requiresGitRepo: true,
     mutatesState: true,

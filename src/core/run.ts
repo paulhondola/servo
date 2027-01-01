@@ -1968,7 +1968,10 @@ export function note(root: string, text: string): Run {
   return save(root, { ...run, notes: [...run.notes, trimmed] });
 }
 
-/** Consume a bounded plan (3), CI (3), or review (2 + single extra) round for the current `HEAD` commit. */
+/**
+ * Consume a bounded plan (3), CI (3), or review (2 + single extra) round for the current `HEAD` commit.
+ * The owner allows the extra one with `extra`, unless the change added every blocker that is still open.
+ */
 export function round(root: string, kind: RoundKind, options?: { extra?: boolean }): Run {
   const extra = options?.extra ?? false;
   requireCondition(
@@ -1988,6 +1991,13 @@ export function round(root: string, kind: RoundKind, options?: { extra?: boolean
     requireCondition(
       heads.length >= limit,
       "Base review rounds must be exhausted before granting an extra round.",
+    );
+    allowed = BASE_LIMITS.review + 1;
+  } else if (kind === "review" && limit === BASE_LIMITS.review && heads.length >= limit) {
+    const blockers = knownBlockers(run);
+    requireCondition(
+      blockers.length > 0 && blockers.every((finding) => finding.addedBug === true),
+      `No review rounds left (${limit} used). Only when every open blocker is a bug that the change adds is one more allowed, so the owner decides.`,
     );
     allowed = BASE_LIMITS.review + 1;
   }

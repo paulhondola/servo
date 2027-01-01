@@ -529,6 +529,23 @@ export async function ci(
     });
   }
 
+  // A rerun whose quick jobs passed replaces the failed attempt, so the run waits for CI again.
+  const dropRerunFailure = (current: WorkflowRun): void => {
+    const { ci: failed } = loadActive(root);
+    if (
+      failed?.head !== revision ||
+      failed.result !== "failed" ||
+      (failed.runId === current.databaseId && failed.attempt >= current.attempt)
+    ) {
+      return;
+    }
+    writeGuard(() => {
+      const latest = loadActive(root);
+      requireCondition(latest.head === revision, "The delivery HEAD changed while checking CI.");
+      save(root, { ...latest, ci: null });
+    });
+  };
+
   if (options?.once) {
     const prRef = prRefFromUrl(pr.url);
     if (pr.mergeable === "CONFLICTING") {
@@ -595,6 +612,9 @@ export async function ci(
       run.review?.head !== revision &&
       !run.landing
     ) {
+      if (primary) {
+        dropRerunFailure(primary);
+      }
       return {
         result: "review",
         runId: primary?.databaseId ?? fastRun.databaseId,
@@ -628,6 +648,9 @@ export async function ci(
         false,
       );
       if (early) {
+        if (early.result === "review") {
+          dropRerunFailure(primary);
+        }
         return { ...early, ...meta };
       }
       earlyReview =
@@ -700,6 +723,9 @@ export async function ci(
       whole,
     );
     if (early) {
+      if (early.result === "review") {
+        dropRerunFailure(current);
+      }
       return early;
     }
 

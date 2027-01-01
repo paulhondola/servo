@@ -90,7 +90,7 @@ Return a structured report containing these fields:
   - `role`: reviewer role name
   - `where`: pinned file and line (or missing spec criterion)
   - `problem`: concrete scenario and impact (plus smallest viable remedy, and trade-offs for `advice` items)
-  - `breaks`: array of invariant name(s) from `invariants`, or `["none"]` (required for every `blocker`)
+  - `breaks`: array of invariant name(s) from `invariants`, or `["none"]` (required for every `blocker`; leave it out or set `null` for `advice` that breaks none)
   - `addedBug`: `true` or `false` (required for every finding)
   - evidence quality: `measured`, `reproduced`, `inferred`, or `unverified` (keep unverified concerns in gaps)
   - optional `waived` (waiver reason, blockers only) or `deferred` (issue URL, blockers with `breaks: ["none"]` and `addedBug: false` only)

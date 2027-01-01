@@ -209,6 +209,12 @@ describe("prompts/ canonical provider-neutral library", () => {
     }
   });
 
+  test("the merge resolver leaves the wider tests to CI when only generated files conflict", () => {
+    expect(readPrompt("prompts/merge-resolver.md")).toMatch(
+      /every conflicted file is generated[^\n]*second build[^\n]*lint, format and type checks instead of the targeted tests[^\n]*leave the wider tests to CI/,
+    );
+  });
+
   test("the implementer reruns only failed tests while fixing, and the broad selection once at the end", () => {
     expect(readPrompt("prompts/implementer.md")).toMatch(
       /rerun only the failed tests[^\n]*broad selection once more at the end: never skip/,
