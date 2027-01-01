@@ -15,8 +15,10 @@ import {
   createWorktree,
   freshState,
   makeTempDir,
+  markAnswered,
   minutesBefore,
   NOW,
+  PLANNED,
   resetState,
   sharedSpec,
 } from "./delivery-fixture.ts";
@@ -122,6 +124,28 @@ test.each([false, true])("--now never stands in for an answer (rest: %p)", (rest
   const wt = createDelivery(root, "one");
   park(wt, { item: "7", why: "Which name?", rest });
   expect(() => start(wt, undefined, { skipQueue: true })).toThrow("waits for its owner");
+  expect(waitingCard(wt)).not.toBeNull();
+});
+
+test("a start by hand doesn't take the slot of a card that makes its plan", () => {
+  const { root } = setup({ slots: 1 });
+  const planning = createDelivery(root, "planning", { item: "1", change: PLANNED });
+  park(planning, { item: "1", why: "x" });
+  markAnswered(planning);
+  const wt = open(root, "card-a", 11);
+  start(wt, SPEC);
+  expect(waitingCard(wt)).not.toBeNull();
+  expect(unpark(wt).resumed).toBe(false);
+  expect(unpark(planning).resumed).toBe(true);
+});
+
+test("a refused --now leaves the run in the queue", () => {
+  const { root } = setup({ slots: 1 });
+  createDelivery(root, "busy");
+  const wt = open(root, "card-a", 11);
+  start(wt, SPEC);
+  commitFile(wt, ".mcp.json", "{}\n");
+  expect(() => start(wt, undefined, { skipQueue: true })).toThrow(".mcp.json");
   expect(waitingCard(wt)).not.toBeNull();
 });
 

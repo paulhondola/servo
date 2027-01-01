@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import { requireCondition } from "../adapters/git.ts";
 import { repoKey } from "./approvals.ts";
 import { loadBaseConfig } from "./config.ts";
-import { deliveries, isPlanning, usedSlots } from "./deliveries.ts";
+import { deliveries, isPlanning, keptSlots, usedSlots } from "./deliveries.ts";
 import { forgetTries, readQueue, waitingCard, type WaitingCard } from "./queue.ts";
 import { releaseLease, withWritableResourcesDb } from "./resources.ts";
 import { bindItem, loadActive } from "./run.ts";
@@ -58,11 +58,11 @@ export function unpark(
   const { maxDeliveries } = loadBaseConfig(root).concurrency;
   return withWritableResourcesDb((db) => {
     const queue = readQueue(db, repoRoot);
-    requireCondition(
-      queue.waiting.some((card) => card.worktree === worktree),
-      "This card doesn't wait for its owner.",
-    );
-    if (usedSlots(deliveries(root, queue), queue, { now, except: worktree }) < maxDeliveries) {
+    const card = queue.waiting.find((entry) => entry.worktree === worktree);
+    requireCondition(card, "This card doesn't wait for its owner.");
+    const runs = deliveries(root, queue);
+    const used = usedSlots(runs, queue, { now, except: worktree });
+    if (used + keptSlots(runs, card.answeredAt ?? now.toISOString()) < maxDeliveries) {
       db.prepare("DELETE FROM waiting_cards WHERE worktree_path = ?").run(worktree);
       // The owner's answer is a new start, also for a card that had used up its tries.
       forgetTries(db, repoRoot, [`resume:${worktree}`, `stuck:resume:${worktree}`]);
@@ -71,17 +71,16 @@ export function unpark(
     db.prepare(
       "UPDATE waiting_cards SET answered_at = COALESCE(answered_at, ?), rests = 0 WHERE worktree_path = ?",
     ).run(now.toISOString(), worktree);
-    const waiting = readQueue(db, repoRoot).waiting.find((card) => card.worktree === worktree);
-    if (isPlanning(run, waiting ?? null)) {
+    if (isPlanning(run, { ...card, answeredAt: now.toISOString(), rests: false })) {
       return {
         resumed: false,
         planning: true,
-        why: `All ${maxDeliveries} slots are in use. Until one is free, only the plan goes on.`,
+        why: `None of the ${maxDeliveries} slots is free. Until one is free, only the plan goes on.`,
       };
     }
     return {
       resumed: false,
-      why: `All ${maxDeliveries} slots are in use. servo next resumes this card before it starts a new one.`,
+      why: `None of the ${maxDeliveries} slots is free. servo next resumes this card before it starts a new one.`,
     };
   });
 }

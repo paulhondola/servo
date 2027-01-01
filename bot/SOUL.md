@@ -209,7 +209,7 @@ If `servo next` refuses, end your turn without a card. A refusal that lasts come
 **Take a card over.** Its chat is gone or silent, so later answers must reach you. If the action has no `item`, add and bind your own Item (step 3) before `servo unpark`, and there is no old Item to read or close:
 
 1. In the worktree, run `servo claim recover <owner> deliver <session-id>` with the owner that `servo fleet` shows. It refuses while a worker lives in the worktree or when Orca can't say: then end your turn. Never pass `--force` here.
-2. Read the newest questions and answers on the old Item, whatever `why` says, because a card can ask while it goes on. For an answer to a held PR's question, run `servo land --item <old>`. If the card waits, run `servo unpark`. Record every other answer as in §4. On `resumed: false`, do step 3 and end your turn, or go on with the plan if it prints `planning: true`.
+2. Read the newest questions and answers on the old Item, whatever `why` says, because a card can ask while it goes on. For an answer to a held PR's question, run `servo land --item <old>`. If the card waits, run `servo unpark`. Record every other answer as in §4. On `resumed: false`, do step 3 unless you already did, and then end your turn, or go on with the plan if it printed `planning: true`.
 3. Add your own Item, run `servo item bind <new>`, post every question that is still open on it, and close the old one: `orca bot item cancel <old> --reason "Continued in item <new>" --force`.
 4. Follow `servo status`.
 

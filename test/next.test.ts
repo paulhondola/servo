@@ -217,6 +217,40 @@ describe("planning without a slot", () => {
     expect(next()).toMatchObject({ action: "stuck", worktree: wt });
   });
 
+  test("the slot that frees up is kept for a card whose planner works, not given to a new one", () => {
+    const { root, orca, next, why } = setup({ slots: 2, cards: [card(12, "card-b")] });
+    const wt = createDelivery(root, "one", { card: "card-a, #11", change: PLANNED });
+    park(wt, { item: "7", why: "x", now: minutesBefore(200) });
+    markAnswered(wt, minutesBefore(190));
+    const busy = createDelivery(root, "two");
+    orca.live = [wt];
+    expect(next()).toEqual({ action: "none" });
+    expect(why(12)).toContain("kept for a card that makes its plan");
+    save(busy, { ...load(busy)!, done: true });
+    expect(next()).toMatchObject({ action: "start", card: "card-b, #12" });
+  });
+
+  test("among answered cards, only an earlier answer goes before a card whose planner works", () => {
+    const { root, orca, next } = setup({ slots: 1, cards: [] });
+    const [earlier, wt, later] = ["earlier", "one", "later"].map((slug) =>
+      createDelivery(root, slug, { change: slug === "one" ? PLANNED : {} }),
+    ) as [string, string, string];
+    for (const [worktree, minutes] of [
+      [earlier, 190],
+      [wt, 180],
+      [later, 170],
+    ] as const) {
+      park(worktree, { item: "7", why: "x", now: minutesBefore(200) });
+      markAnswered(worktree, minutesBefore(minutes));
+    }
+    orca.live = [wt];
+    expect(next()).toMatchObject({ action: "resume", worktree: earlier });
+    save(earlier, { ...load(earlier)!, done: true });
+    expect(next()).toEqual({ action: "none" });
+    orca.live = [];
+    expect(next()).toMatchObject({ action: "resume", worktree: wt });
+  });
+
   test("a card that plans without a live worker is resumed once a slot is free", () => {
     const { root, facts, next, wt } = planning();
     const busy = [createDelivery(root, "two"), createDelivery(root, "three")];

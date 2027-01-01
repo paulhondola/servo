@@ -118,7 +118,7 @@ Repeat until `next.step === "done"`:
 
 **Flaky tests:** a test that failed and then passed on a rerun of the same commit fails by chance, and costs every card time. An outage or a network error isn't one.
 
-- File it with `servo issue create bug`, with the test's name in the title and the run's URL in the text. If an open issue already names the test, use that one.
+- File it with `servo issue create bug`, with the test's name in the title and the run's URL in the text. If an open bug already names the test, use that one. Servo doesn't look at issues with other labels, such as `later`.
 - Run `gh issue edit <n> --add-label flaky`. If the repository has no such label, run `gh label create flaky --description "A test that fails by chance"` first. Where small fixes are on, Servo then fixes it before new cards start.
 
 **A newer version of the spec** on the default branch doesn't concern a running card, unless the card's own question caused the change or it touches a numbered line with the card's key. For the second case, look before `servo ready`: run `git fetch origin` and `git diff <specBlob> origin/<default_branch>:<spec>` (`specBlob` is in every worker brief). In both cases don't run `servo ready` until the steps below are done: once a card is landing it keeps its version, and the change needs a new card.
@@ -146,7 +146,7 @@ When running under the **`servo` Orca Bot** (see `bot/SOUL.md`), overlay these h
 
 - **Bot Item binding:** After creating or resuming the run's Orca Bot Item, persist its ID with `servo item bind <id>` (requires `SERVO_CLAIM`) and pass `--item <id>` on every `orca orchestration worker-start`.
 - **Zero-token CI & backoff waits:** Use `servo ci --once` instead of polling `servo ci`. Route every `watch-pr`, `github.workflow_finished`, lease/`land` backoff (`+5m`), and failover `wakeAt` wakeup with `--runs-in chat` so it returns strictly to this phase's Bot chat.
-- **Waiting cards:** When a question is posted and nothing else can be done until its answer, run `servo park --item <id> --why "<one line>"`, so the card uses no slot. After the answer, `servo unpark` comes first, except for a held PR's question, which `servo land --item <id>` handles. On `resumed: false` every slot is in use: end your turn. With `planning: true`, go on with `plan` and `check-plan` instead. After `servo plan bind`, save and ask about new known gaps as usual, but don't park the card for them, because it would lose its place. Then run `servo unpark` again, and end your turn on `resumed: false`.
+- **Waiting cards:** When a question is posted and nothing else can be done until its answer, run `servo park --item <id> --why "<one line>"`, so the card uses no slot. After the answer, `servo unpark` comes first, except for a held PR's question, which `servo land --item <id>` handles. On `resumed: false` every slot is in use: end your turn. With `planning: true`, go on with `plan` and `check-plan` instead. After `servo plan bind`, save and ask about new known gaps as usual, but don't park the card for them, because it would lose its place. Then run `servo unpark` again, and end your turn on `resumed: false`. If the next step is `review-plan`, don't wait for a slot: ask and park the card at once.
 - **Issue filing:** Always file `later` items, unrelated bugs, and upgrades with `servo issue create <later|bug|enhancement>` so public-repo scrubbing, dedup, and Component sub-issue parenting run before touching GitHub.
 
 ## 6. Hard Rules

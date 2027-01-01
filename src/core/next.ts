@@ -6,7 +6,7 @@ import { listOrcaWorkers, readOrcaItem, type OrcaRunner } from "../adapters/orca
 import { componentCode, componentState, findApproval, repoKey } from "./approvals.ts";
 import { currentClaim } from "./claim.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
-import { deliveries, QUIET_MS, usedSlots, type Delivery } from "./deliveries.ts";
+import { deliveries, QUIET_MS, keptSlots, usedSlots, type Delivery } from "./deliveries.ts";
 import { failoverStatus, parseAgentSpec } from "./failover.ts";
 import {
   absentSince,
@@ -316,7 +316,12 @@ function candidates(
   const workspaces = listWorkspaces(root);
   const runs = deliveries(root, queue, workspaces);
   const { maxDeliveries } = config.concurrency;
-  const slotIsFree = usedSlots(runs, queue, { now }) < maxDeliveries;
+  const freeSlots = maxDeliveries - usedSlots(runs, queue, { now });
+  // A worker in the worktree makes the plan. Its chat asks for a slot when the plan is bound, and until
+  // then the slot is kept for it.
+  const isBusy = (run: Delivery): boolean => run.planning && facts.liveWorktrees.has(run.worktree);
+  const planning = runs.filter(isBusy);
+  const slotIsFree = freeSlots > keptSlots(planning);
   const skipped = [...facts.unreadable];
 
   const resume = (run: Delivery, why: "answered" | "stalled", mark: string): Candidate => ({
@@ -338,9 +343,7 @@ function candidates(
     run.waiting && !run.waiting.rests
       ? (run.waiting.answeredAt ?? facts.answered.get(run.worktree) ?? null)
       : null;
-  // A worker in the worktree makes the plan. Its chat asks for a slot when the plan is bound.
-  const isBusy = (run: Delivery): boolean => run.planning && facts.liveWorktrees.has(run.worktree);
-  for (const run of runs.filter((entry) => entry.planning && (!slotIsFree || isBusy(entry)))) {
+  for (const run of runs.filter((entry) => entry.planning && (freeSlots <= 0 || isBusy(entry)))) {
     skipped.push({
       card: run.card ?? run.worktree,
       why: "It makes its plan without a slot, and needs one to write code.",
@@ -502,7 +505,11 @@ function candidates(
     } else if (unanswered >= MAX_UNANSWERED) {
       skip(`${unanswered} cards wait for the owner's answer, so no new card starts.`);
     } else if (!slotIsFree) {
-      skip(`All ${maxDeliveries} slots are in use.`);
+      skip(
+        freeSlots > 0
+          ? "The free slot is kept for a card that makes its plan."
+          : `All ${maxDeliveries} slots are in use.`,
+      );
     } else {
       starts.push(start);
     }
@@ -587,7 +594,7 @@ function candidates(
     });
   return {
     list: [
-      ...(slotIsFree ? answered : []),
+      ...answered.filter(({ mark }) => freeSlots > keptSlots(planning, mark)),
       ...stalled,
       ...stuck,
       ...records.values(),

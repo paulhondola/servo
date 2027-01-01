@@ -50,7 +50,7 @@ Servo's first day of unattended work (31 December 16:40 to 1 January 17:50) merg
 **Planning without a slot.** `servo unpark` with no free slot marks the card as answered, as today. If its planning has begun (a planner was dispatched) and no plan is bound, it also prints `planning: true`, and the chat goes on.
 
 - `servo prepare` then accepts only the steps `plan` and `check-plan` for that card. Every other step still refuses. A card that hasn't begun planning, such as a queued start, gets no workers.
-- After `servo plan bind` the chat runs `servo unpark` again. With a free slot it starts coding. Without one it ends its turn, and the card keeps the place that its first answer gave it.
+- After `servo plan bind` the chat runs `servo unpark` again. With a free slot it starts coding. Without one it ends its turn, and the card keeps the place that its first answer gave it. A slot that frees up in the meantime is kept for it.
 - A new question parks it again, as today.
 - `servo fleet` and `servo next --dry-run` show that such a card is planning.
 

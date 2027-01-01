@@ -102,3 +102,14 @@ export function usedSlots(
   });
   return running.length + reserved.length;
 }
+
+/**
+ * Count the slots that are kept for cards that make their plan, because their owner answered first.
+ * With `before`, only cards that were answered earlier count.
+ */
+export function keptSlots(runs: readonly Delivery[], before?: string): number {
+  return runs.filter(
+    ({ planning, waiting }) =>
+      planning && (before === undefined || (waiting?.answeredAt ?? "") < before),
+  ).length;
+}

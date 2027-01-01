@@ -387,6 +387,9 @@ describe("skills/ global Orca skills", () => {
       expect(waitingRule).toContain(text);
     }
     expect(deliver).toContain("--add-label flaky");
+    expect(deliver).toContain("If an open bug already names the test");
+    const waitingCards = deliver.slice(deliver.indexOf("**Waiting cards:**")).split("\n")[0];
+    expect(waitingCards).toContain("`review-plan`");
     expect(deliver).not.toContain("gh issue create");
 
     for (const [name, content] of [
@@ -488,6 +491,8 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
     ]) {
       expect(soul).toContain(text);
     }
+    const takeOver = soul.slice(soul.indexOf("**Take a card over.**"));
+    expect(takeOver).toContain("do step 3 unless you already did");
     expect(soul).not.toContain("--for 2h");
     expect(soul).not.toContain("Deliver <slug>");
 

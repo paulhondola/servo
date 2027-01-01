@@ -26,7 +26,7 @@ import { parseCardKey, sameCard } from "../adapters/board.ts";
 import { runHooks } from "../adapters/hooks.ts";
 import { findApproval, repoKey, requireApproval } from "./approvals.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
-import { deliveries, usedSlots } from "./deliveries.ts";
+import { deliveries, keptSlots, usedSlots } from "./deliveries.ts";
 import {
   endWaiting,
   isFix,
@@ -1507,7 +1507,6 @@ export function start(
       !waiting || (waiting.answeredAt && !waiting.rests),
       "This card waits for its owner, not for a slot.",
     );
-    endWaiting(root);
   }
   requireCondition(
     !newSpec || (accept && current?.mode === "full" && !current.done),
@@ -1571,6 +1570,9 @@ export function start(
       }
       if (!mergedMain(root, current, defaultBranch)) {
         checkFiles(root, current.base, current.allowedRuleFiles, config);
+      }
+      if (skipQueue) {
+        endWaiting(root);
       }
       const card = current.card && numberedCard(current.card, workspace?.card);
       if (card !== current.card) {
@@ -1848,8 +1850,9 @@ function saveInSlot(root: string, run: Run, maxDeliveries: number): Run {
   return withWritableResourcesDb((db) => {
     const queue = readQueue(db, repoRoot);
     const now = new Date();
-    if (usedSlots(deliveries(root, queue), queue, { now }) >= maxDeliveries) {
-      const full = `All ${maxDeliveries} slots are in use`;
+    const runs = deliveries(root, queue);
+    if (usedSlots(runs, queue, { now }) + keptSlots(runs) >= maxDeliveries) {
+      const full = `None of the ${maxDeliveries} slots is free`;
       requireCondition(
         phaseWorkspace(root),
         `${full}, and servo next can't continue a run in a worktree that isn't registered. Run servo workspace register, then start again.`,
