@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { resolve } from "node:path";
 
-import { retryAction, type Action } from "../src/core/next.ts";
+import { chooseNext, retryAction, type Action } from "../src/core/next.ts";
 import { park } from "../src/core/park.ts";
 import { loadQueue, restCard } from "../src/core/queue.ts";
 import { withWritableResourcesDb } from "../src/core/resources.ts";
@@ -10,8 +10,10 @@ import {
   createDelivery,
   freshState,
   insertAction,
+  markAnswered,
   minutesBefore,
   NOW,
+  PLANNED,
   resetState,
   writeHistory,
 } from "./delivery-fixture.ts";
@@ -183,6 +185,46 @@ describe("stalled", () => {
     park(wt, { item: "1", why: "x", now: minutesBefore(600) });
     orca.items["1"] = [question("q", minutesBefore(600))];
     expect(next()).toEqual({ action: "none" });
+  });
+});
+
+describe("planning without a slot", () => {
+  function planning(): ReturnType<typeof setup> & { wt: string } {
+    const world = setup({ cards: [] });
+    const wt = createDelivery(world.root, "one", { card: "card-a, #11", change: PLANNED });
+    park(wt, { item: "7", why: "x", now: minutesBefore(200) });
+    markAnswered(wt, minutesBefore(190));
+    return { ...world, wt };
+  }
+
+  test("a card that plans is left alone while its worker lives", () => {
+    const { root, orca, next, facts, wt } = planning();
+    for (const minutes of [180, 140]) {
+      const key = `resume:${wt}`;
+      insertAction(root, { kind: "resume", key, worktree: wt, at: minutesBefore(minutes) });
+    }
+    withWritableResourcesDb((db) =>
+      db.prepare("UPDATE next_actions SET mark = ?").run(minutesBefore(190).toISOString()),
+    );
+    orca.live = [wt];
+    const choice = chooseNext(root, facts(), { job: "main", reserve: false });
+    expect(choice.action).toEqual({ action: "none" });
+    expect(choice.skipped).toContainEqual({
+      card: "card-a, #11",
+      why: "It makes its plan without a slot, and needs one to write code.",
+    });
+    orca.live = [];
+    expect(next()).toMatchObject({ action: "stuck", worktree: wt });
+  });
+
+  test("a card that plans without a live worker is resumed once a slot is free", () => {
+    const { root, facts, next, wt } = planning();
+    const busy = [createDelivery(root, "two"), createDelivery(root, "three")];
+    const full = chooseNext(root, facts(), { job: "main", reserve: false });
+    expect(full.action).toEqual({ action: "none" });
+    expect(full.skipped).toContainEqual(expect.objectContaining({ card: "card-a, #11" }));
+    save(busy[0]!, { ...load(busy[0]!)!, done: true });
+    expect(next()).toMatchObject({ action: "resume", why: "answered", worktree: wt });
   });
 });
 

@@ -416,6 +416,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
     mutatesState: true,
     notes: [
       "With resumed: false the card is marked as answered, and servo next resumes it before it starts a new one.",
+      "With planning: true it may go on with the steps plan and check-plan. Run servo unpark again once the plan is bound.",
     ],
   },
   {

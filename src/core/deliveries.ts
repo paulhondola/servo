@@ -20,11 +20,26 @@ export interface Delivery {
   mark: string;
   lastEntryAt: string | null;
   waiting: WaitingCard | null;
+  /** Whether it makes its plan while it waits for a slot. */
+  planning: boolean;
 }
 
 function progressMark(run: Run): string {
   const { notes: _notes, dispatches: _dispatches, itemId: _item, queued: _queued, ...rest } = run;
   return createHash("sha256").update(JSON.stringify(rest)).digest("hex");
+}
+
+/**
+ * Whether the card may go on without a slot: its owner answered, a planner was dispatched, and no plan
+ * is bound. Everything after that writes code and needs a slot.
+ */
+export function isPlanning(run: Run, waiting: WaitingCard | null): boolean {
+  return Boolean(
+    waiting?.answeredAt &&
+    !waiting.rests &&
+    !run.planBlob &&
+    run.dispatches?.some((dispatch) => dispatch.step === "plan"),
+  );
 }
 
 /** List every unfinished run of the repository. */
@@ -39,6 +54,7 @@ export function deliveries(
       return [];
     }
     const worktree = realpathSync(workspace.root);
+    const waiting = queue.waiting.find((card) => card.worktree === worktree) ?? null;
     const history = readMergedRunHistory(collectRunHistoryPaths(workspace.root, run));
     return [
       {
@@ -50,7 +66,8 @@ export function deliveries(
         own: Boolean(run.itemId || run.queued),
         mark: progressMark(run),
         lastEntryAt: history.entries.at(-1)?.at ?? null,
-        waiting: queue.waiting.find((card) => card.worktree === worktree) ?? null,
+        waiting,
+        planning: isPlanning(run, waiting),
       },
     ];
   });

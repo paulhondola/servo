@@ -178,7 +178,7 @@ A card **waits for Paul** when its next step needs an answer: `ask`, `held`, `re
 - `servo park --item <id> --why <one line>` marks the run as waiting, and releases its ports, surfaces and landing lock. The worktree and the writer claim stay.
 - A waiting card uses no slot.
 - With **three** cards waiting and unanswered, no new card starts. Running cards go on.
-- When Paul answers, Orca wakes that card's chat, which runs `servo unpark`. If a slot is free, the card continues. If not, it is marked answered and ends its turn, and `servo next` returns it before any new card.
+- When Paul answers, Orca wakes that card's chat, which runs `servo unpark`. If a slot is free, the card continues. If not, it is marked answered and ends its turn, and `servo next` returns it before any new card. A card whose planning has begun goes on without a slot until its plan is bound.
 - A card is parked only when nothing else can be done on it. A question asked while CI runs doesn't park it.
 - A waiting `page` or `database` card still blocks others with that label, because its branch still holds the change.
 

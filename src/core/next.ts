@@ -335,7 +335,16 @@ function candidates(
     run.waiting && !run.waiting.rests
       ? (run.waiting.answeredAt ?? facts.answered.get(run.worktree) ?? null)
       : null;
+  // A worker in the worktree makes the plan. Its chat asks for a slot when the plan is bound.
+  const isBusy = (run: Delivery): boolean => run.planning && facts.liveWorktrees.has(run.worktree);
+  for (const run of runs.filter((entry) => entry.planning && (!slotIsFree || isBusy(entry)))) {
+    skipped.push({
+      card: run.card ?? run.worktree,
+      why: "It makes its plan without a slot, and needs one to write code.",
+    });
+  }
   const answered = runs
+    .filter((run) => !isBusy(run))
     .flatMap((run) => {
       const at = answerOf(run);
       return at === null ? [] : [{ run, at }];

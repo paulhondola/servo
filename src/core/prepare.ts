@@ -19,6 +19,7 @@ import {
   type AgentSpec,
   type FailoverResolution,
 } from "./failover.ts";
+import { isPlanning } from "./deliveries.ts";
 import { extractTaskSection, parsePlan, parseSpec, type DocumentHeaders } from "./plan.ts";
 import { waitingCard } from "./queue.ts";
 import { getActivePortBlock, type PortBlockRow } from "./resources.ts";
@@ -627,12 +628,12 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
 
   const run = loadActive(root);
   const waiting = waitingCard(root);
+  const needsSlot =
+    "This card waits for a free slot. End your turn: servo next continues it, or run servo unpark once a slot is free.";
+  const planning = isPlanning(run, waiting);
+  requireCondition(planning || !waiting?.answeredAt || waiting.rests, needsSlot);
   requireCondition(
-    !waiting?.answeredAt || waiting.rests,
-    "This card waits for a free slot. End your turn: servo next continues it, or run servo unpark once a slot is free.",
-  );
-  requireCondition(
-    waiting === null,
+    planning || waiting === null,
     `This card waits for the owner: ${waiting?.why} Run servo unpark after the answer.`,
   );
   const config = loadBaseConfig(root, run.base, run.allowedRuleFiles);
@@ -665,6 +666,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     );
     step = actualStep;
   }
+  requireCondition(!planning || step === "plan" || step === "check-plan", needsSlot);
 
   let dispatchHead: string;
   if (step === "plan" || step === "check-plan") {

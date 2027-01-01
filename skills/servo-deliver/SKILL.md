@@ -34,7 +34,7 @@ Follow the guide's exact flags. Never guess unsupported Orca CLI syntax.
    (Use `servo start --accept` only after the human explicitly confirms an intentional change or merge conflict resolution, or where **A newer version of the spec** in §3 says so.)
    If the output has `waiting`, the run gets no workers yet:
    - If `answeredAt` is `null` or `rests` is `true`, the card waits for its owner: see **Waiting cards** in §5.
-   - Otherwise it needs a slot. In a Bot chat, bind your Item first (§5), so that the same chat is woken. Then run `servo unpark`, and go on if it prints `resumed: true`. On `resumed: false`, tell the human that the run is queued, and end your turn.
+   - Otherwise it needs a slot. In a Bot chat, bind your Item first (§5), so that the same chat is woken. Then run `servo unpark`, and go on if it prints `resumed: true`. With `planning: true`, go on with the plan only (§5). Otherwise tell the human that the run waits for a slot, and end your turn.
    - `servo start --now` goes on without a slot. Use it only if the human asks for it in this chat.
 
    If `servo start` says that the spec has items for several cards, register this worktree's card with the command it prints, then start again. Ask the human if you can't tell which card it is.
@@ -141,7 +141,7 @@ When running under the **`servo` Orca Bot** (see `bot/SOUL.md`), overlay these h
 
 - **Bot Item binding:** After creating or resuming the run's Orca Bot Item, persist its ID with `servo item bind <id>` (requires `SERVO_CLAIM`) and pass `--item <id>` on every `orca orchestration worker-start`.
 - **Zero-token CI & backoff waits:** Use `servo ci --once` instead of polling `servo ci`. Route every `watch-pr`, `github.workflow_finished`, lease/`land` backoff (`+5m`), and failover `wakeAt` wakeup with `--runs-in chat` so it returns strictly to this phase's Bot chat.
-- **Waiting cards:** When a question is posted and nothing else can be done until its answer, run `servo park --item <id> --why "<one line>"`, so the card uses no slot. After the answer, `servo unpark` comes first, except for a held PR's question, which `servo land --item <id>` handles.
+- **Waiting cards:** When a question is posted and nothing else can be done until its answer, run `servo park --item <id> --why "<one line>"`, so the card uses no slot. After the answer, `servo unpark` comes first, except for a held PR's question, which `servo land --item <id>` handles. On `resumed: false` every slot is in use: end your turn. With `planning: true`, go on with `plan` and `check-plan` instead. After `servo plan bind`, save and ask about new known gaps as usual, but don't park the card for them, because it would lose its place. Then run `servo unpark` again, and end your turn on `resumed: false`.
 - **Issue filing:** Always file `later` items, unrelated bugs, and upgrades with `servo issue create <later|bug|enhancement>` so public-repo scrubbing, dedup, and Component sub-issue parenting run before touching GitHub.
 
 ## 6. Hard Rules
