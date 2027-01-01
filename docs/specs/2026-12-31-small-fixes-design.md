@@ -7,7 +7,7 @@
 
 ## 1. Goal
 
-When no approved card can start and a slot is free, Servo takes up to three small bugs, fixes them in one PR and merges it. Nobody has to plan, approve or tap anything.
+When no approved card can start and a slot is free, Servo takes up to three small bugs, fixes them in one PR and merges it. Nobody has to plan, approve or tap anything. Tests that fail by chance (`flaky`) don't wait for that: their fix comes before new cards (`2027-01-01-audit-fixes-design.md`, §4).
 
 Settled by Paul on 30 and 31 December: only issues that Paul or Servo wrote, within limits set per repo, only when no other open session changes the same files, bundled into one PR, read by four reviewers, merged by itself from the first one on.
 
@@ -21,7 +21,7 @@ A bug is taken when all of these hold:
 - It has none of the board's `exclusive_labels`.
 - It isn't a card that the spec of its component names: that one waits for the component's approval. If that spec can't be read, the bug waits too.
 
-Priority decides, then the lowest number, as for cards. One fix run exists at a time in a repo, and it uses one slot. A run that Paul left alone ("Not now") doesn't count. In the first 30 minutes after a card asked Paul something, no fix starts, so that the card finds a slot after a quick answer. Approved cards always go first.
+Priority decides, then the lowest number, as for cards. One fix run exists at a time in a repo, and it uses one slot. A run that Paul left alone ("Not now") doesn't count. In the first 30 minutes after a card asked Paul something, no fix starts, so that the card finds a slot after a quick answer. Approved cards go first, except before a fix of `flaky` bugs, which takes only those.
 
 Groundly today: #182, #185, #186 and #142 qualify. #78 and #138 have `later`.
 

@@ -250,7 +250,7 @@ max_issues = 3
 max_lines = 300 # a larger change waits for you
 ```
 
-It takes open issues with the `bug` label that the board's owner wrote. Create the label for the ones it leaves to you: `gh label create needs-planning --description "Not a small fix, or a decision is open"`. Remove the section to stop: a fix that is still running then waits for you.
+It takes open issues with the `bug` label that the board's owner wrote. Create the label for the ones it leaves to you: `gh label create needs-planning --description "Not a small fix, or a decision is open"`. Servo files tests that fail by chance with the label `flaky` and fixes them before new cards start: `gh label create flaky --description "A test that fails by chance"`. Remove the section to stop: a fix that is still running then waits for you.
 
 ### Configuration (`.servo/config.toml`)
 

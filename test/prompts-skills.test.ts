@@ -386,6 +386,7 @@ describe("skills/ global Orca skills", () => {
     for (const text of ["`waiting`", "servo unpark", "servo start --now", "`planning: true`"]) {
       expect(waitingRule).toContain(text);
     }
+    expect(deliver).toContain("--add-label flaky");
     expect(deliver).not.toContain("gh issue create");
 
     for (const [name, content] of [
@@ -480,6 +481,7 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
       "servo next --retry",
       "servo park --item",
       "servo start --now",
+      "`flaky`",
       "`planning: true`",
       "servo unpark",
       "--for 45m",

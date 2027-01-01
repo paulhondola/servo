@@ -100,6 +100,8 @@ export interface Facts {
   cards: ReadyCard[];
   /** Small bugs that one fix may take, if the repository allows fixes. */
   bugs: Bug[];
+  /** Whether those bugs are flaky tests, whose fix comes before new cards. */
+  flaky: boolean;
   /** The cards of unfinished runs. */
   running: ReadyCard[];
   liveWorktrees: ReadonlySet<string>;
@@ -251,7 +253,7 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
     ...unstarted.keys(),
     ...spentFixes(queue, now).flatMap((fix) => fix.bugs),
   ]);
-  const bugs = mayFix ? fixableBugs(root, config, busy) : [];
+  const { bugs, flaky } = mayFix ? fixableBugs(root, config, busy) : { bugs: [], flaky: false };
 
   const approvals = new Map<number, string>();
   for (const scope of new Set(cards.flatMap((card) => card.scope ?? []))) {
@@ -280,6 +282,7 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
     config,
     cards: cards.filter((card) => !runCards.has(card.number)),
     bugs,
+    flaky,
     running: cards.filter((card) => runCards.has(card.number)),
     liveWorktrees: new Set(
       workers.workers.flatMap((worker) => (worker.active ? (worker.workspacePath ?? []) : [])),
@@ -505,7 +508,7 @@ function candidates(
     }
   }
 
-  // One fix at a time, and only when no card could take the slot.
+  // One fix at a time, and only when no card could take the slot or a flaky test costs every card time.
   const fixes: Candidate[] = [];
   const [first] = facts.bugs;
   const unfinished = unfinishedFix(runs);
@@ -533,7 +536,7 @@ function candidates(
     !asked &&
     !reservedFixes &&
     slotIsFree &&
-    starts.length === 0 &&
+    (facts.flaky || starts.length === 0) &&
     unanswered < MAX_UNANSWERED
   ) {
     // The worktree of any earlier fix that never started will do.
@@ -589,8 +592,7 @@ function candidates(
       ...stuck,
       ...records.values(),
       ...asks.values(),
-      ...starts,
-      ...fixes,
+      ...(facts.flaky ? [...fixes, ...starts] : [...starts, ...fixes]),
     ],
     skipped,
   };
