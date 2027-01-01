@@ -1224,6 +1224,24 @@ function matchRecordedDispatch(
   return byRole ?? null;
 }
 
+/**
+ * Keep one row per recorded dispatch: the last brief prepared before it started, because that is
+ * the one it read. Briefs without a recorded dispatch all stay.
+ */
+function onePerDispatch(rows: readonly AuditRow[]): AuditRow[] {
+  const kept = new Map<string, AuditRow>();
+  for (const row of rows) {
+    const { prepared, matched } = row;
+    if (
+      matched &&
+      (!kept.has(matched.dispatchId) || Date.parse(prepared.at) <= Date.parse(matched.recordedAt))
+    ) {
+      kept.set(matched.dispatchId, row);
+    }
+  }
+  return rows.filter((row) => !row.matched || kept.get(row.matched.dispatchId) === row);
+}
+
 /** Perform deterministic Layer 3 skill-attestation verification across worker transcripts. */
 export function auditRetro(
   root: string,
@@ -1280,7 +1298,7 @@ export function auditRetro(
   const summary: RetroAuditResult["summary"] = { ...emptySummary };
   const dispatches: RetroAuditResult["dispatches"] = [];
 
-  for (const row of rows) {
+  for (const row of onePerDispatch(rows)) {
     const { prepared, matched } = row;
     const allSkills = [
       ...prepared.requiredSkills.map((s) => ({ ...s, required: true })),

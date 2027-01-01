@@ -192,6 +192,27 @@ describe("prompts/ canonical provider-neutral library", () => {
     expect(planner).toMatch(/Removed guards and accepted limits:\*\*`[^\n]*`none`/);
     expect(checker).toMatch(/`conflict`:[^\n]*removed guard or accepted limit/);
     expect(checker).toMatch(/quote the existing code/);
+    expect(planner).toMatch(/Today: <[^\n]*After this change: <[^\n]*Spec: <accepts it/);
+    expect(checker).toMatch(/`Today:`, `After this change:` or `Spec:` is missing or wrong/);
+  });
+
+  test("every text that writes a known gap shows the form that servo note accepts", () => {
+    const form = "Known gap: <problem>. Today: <what happens now>. After this change: <what will";
+    for (const path of [
+      "prompts/implementer.md",
+      "skills/servo-deliver/SKILL.md",
+      "src/core/run.ts",
+      "src/core/cli-schema.ts",
+      "docs/spec.md",
+    ]) {
+      expect(readFileSync(join(REPO_ROOT, path), "utf8"), path).toContain(form);
+    }
+  });
+
+  test("the implementer reruns only failed tests while fixing, and the broad selection once at the end", () => {
+    expect(readPrompt("prompts/implementer.md")).toMatch(
+      /rerun only the failed tests[^\n]*broad selection once more at the end: never skip/,
+    );
   });
 });
 

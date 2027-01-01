@@ -71,7 +71,7 @@ Summarize in one concise brief: what exists today, what this phase must achieve,
 
 ## 3. Grill
 
-Interview the human on open decisions using every resolved `phase_grill` skill (and the single resolved `phase_ui_direction` skill when `--ui` applies). Treat settled architecture decisions as binding; if an answer changes one, call it out explicitly so the decision is recorded cleanly. Stop when both you and the human confirm a shared understanding.
+Interview the human on open decisions using every resolved `phase_grill` skill (and the single resolved `phase_ui_direction` skill when `--ui` applies). Every question about behavior says what the product does today and what it would do with each answer. Treat settled architecture decisions as binding; if an answer changes one, call it out explicitly so the decision is recorded cleanly. Stop when both you and the human confirm a shared understanding.
 
 ## 4. Test Doubts
 

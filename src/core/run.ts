@@ -209,6 +209,7 @@ const KNOWN_GAP = /\bKnown gap:/;
 const SPEC_DIFFERENCE = /\bDiffers from the spec:/;
 const NEEDS_DECISION = /\b(?:Differs from the spec|Known gap):/;
 const DECIDED = /^Decided (\d+):/;
+const KNOWN_GAP_PARTS = /^(.*?)\bToday:(.*?)\bAfter this change:(.*)$/s;
 const RULE_FILES_LINE = /^\*\*Rule files changed(?::\*\*|\*\*:)/;
 
 export const BASE_LIMITS: Record<RoundKind, number> = { plan: 3, ci: 3, review: 2 };
@@ -1924,7 +1925,18 @@ export function fix(root: string): Run {
   });
 }
 
-/** Record a delivery note. A decision must match an open entry, and only a spec difference with `Breaks: none` may be deferred without its owner. */
+/** Whether every known gap in `text` names the problem, what happens today, and what the change makes of it. */
+function gapsAreComplete(text: string): boolean {
+  return text
+    .split(KNOWN_GAP)
+    .slice(1)
+    .every((gap) => {
+      const parts = KNOWN_GAP_PARTS.exec(gap)?.slice(1);
+      return parts !== undefined && parts.every((part) => /[\p{L}\p{N}]/u.test(part));
+    });
+}
+
+/** Record a delivery note. A known gap must let its owner compare today with the change. A decision must match an open entry, and only a spec difference with `Breaks: none` may be deferred without its owner. */
 export function note(root: string, text: string): Run {
   const trimmed = text.trim();
   requireCondition(trimmed.length > 0, "The note is empty.");
@@ -1937,6 +1949,11 @@ export function note(root: string, text: string): Run {
   requireCondition(
     !decided || openDifferences(run).includes(Number(decided)),
     `Note ${decided} has no open difference from the spec or known gap.`,
+  );
+  // An answer may quote a gap, also one that was saved without this form.
+  requireCondition(
+    Boolean(decided) || gapsAreComplete(trimmed),
+    'A known gap must say what happens today and what will happen: "Known gap: <problem>. Today: <what happens now>. After this change: <what will happen, with any measured figure>."',
   );
   const target = run.notes[Number(decided) - 1] ?? "";
   const defers = /^Decided \d+:\s*deferred\b/i.test(trimmed);
