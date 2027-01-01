@@ -27,6 +27,7 @@ import { endWaiting } from "../src/core/queue.ts";
 import {
   fix,
   load,
+  registerPhasePlan,
   round,
   save,
   start,
@@ -34,6 +35,7 @@ import {
   type Review,
 } from "../src/core/run.ts";
 import { stateDirectory } from "../src/core/workspace.ts";
+import { markAnswered, PLANNED } from "./delivery-fixture.ts";
 
 let tempRoots: string[] = [];
 let savedStateHome: string | undefined;
@@ -365,6 +367,36 @@ describe("prepare", () => {
     expect(dispatches[0]!.specFile).toBe(plannerDispatch.specFile);
     expect(Array.isArray(dispatches[0]!.requiredSkills)).toBe(true);
     expect(Array.isArray(dispatches[0]!.recommendedSkills)).toBe(true);
+  });
+
+  test("without a slot an answered card gets a planner and checkers, and no implementer", () => {
+    const { root } = initRepoWithOrigin();
+    createBranchWithArtifact(root, "feat/sample", "docs/specs/sample.md", sampleSpec(), "full");
+    const run = start(root, "docs/specs/sample.md");
+    park(root, { item: "3", why: "Which name?" });
+    markAnswered(root);
+    expect(() => prepare(root, { step: "plan" })).toThrow("waits for a free slot");
+
+    save(root, { ...load(root)!, ...PLANNED });
+    expect(prepare(root).step).toBe("plan");
+    const plan = "docs/plans/sample.md";
+    const text = samplePlan("### Task 1: Build core\n- [ ] Write test and implement\n");
+    const checked = commitFile(root, plan, text, "docs: add draft plan");
+    expect(checked).not.toBe(run.head);
+    expect(prepare(root).step).toBe("check-plan");
+
+    registerPhasePlan(root, plan, checked);
+    expect(() => prepare(root)).toThrow("waits for a free slot");
+    endWaiting(root);
+    expect(prepare(root).step).toBe("task");
+  });
+
+  test("a card that its owner left alone gets no planner", () => {
+    const { root } = initRepoWithOrigin();
+    createBranchWithArtifact(root, "feat/sample", "docs/specs/sample.md", sampleSpec(), "full");
+    save(root, { ...start(root, "docs/specs/sample.md"), ...PLANNED });
+    park(root, { item: "3", why: "Left alone.", rest: true });
+    expect(() => prepare(root, { step: "plan" })).toThrow("waits for the owner");
   });
 
   test("a brief names the pinned spec when the checkout has a newer one", () => {

@@ -250,7 +250,7 @@ max_issues = 3
 max_lines = 300 # a larger change waits for you
 ```
 
-It takes open issues with the `bug` label that the board's owner wrote. Create the label for the ones it leaves to you: `gh label create needs-planning --description "Not a small fix, or a decision is open"`. Remove the section to stop: a fix that is still running then waits for you.
+It takes open issues with the `bug` label that the board's owner wrote. Create the label for the ones it leaves to you: `gh label create needs-planning --description "Not a small fix, or a decision is open"`. Servo files tests that fail by chance with the label `flaky` and fixes them before new cards start: `gh label create flaky --description "A test that fails by chance"`. Remove the section to stop: a fix that is still running then waits for you.
 
 ### Configuration (`.servo/config.toml`)
 
@@ -279,7 +279,7 @@ Reference configs and Layer 4 deterministic example hooks live under `examples/`
 | `servo greenflag --component <n> [--ask \| --item <id>]`                                                                      | Approve every listed card of a component: in a terminal, or with `--ask` (print the question for a Needs you card) and `--item` (verify the owner's answer)                 |
 | `servo greenflag --component <n> --pr <pr> <--ask \| --item <id>>`                                                            | Let one answer of the owner merge an open PR that changes only specs, and approve the component's new version                                                               |
 | `servo plan check <plan> \| bind <plan> <checked-sha>`                                                                        | Validate plan structure/hooks and bind checked `planBlob` against pinned `specBlob`                                                                                         |
-| `servo start [<spec-or-plan>] [--accept]`                                                                                     | Start or resume delivery in `full` (autonomous planning) or `fast` mode                                                                                                     |
+| `servo start [<spec-or-plan>] [--now \| --accept]`                                                                            | Start or resume delivery in `full` (autonomous planning) or `fast` mode                                                                                                     |
 | `servo status`                                                                                                                | Compute deterministic `next.step` (`plan`, `check-plan`, `review-plan`, `task`, `publish`, `ci`, `review`, `ready`, `land`, `resolve`, `held`, `ask`, `done`)               |
 | `servo land [--ask \| --item <id>]`                                                                                           | Merge guardedly or hold. For a held PR, `--ask` prints the question for a Needs you card, and `--item` verifies the owner's answer for that commit and merges               |
 | `servo context [--area <keyword>]... [--no-github]`                                                                           | Hydrate repo rules, open `later`/bug issues (tagged `untrusted: true`), global `watch.jsonl`, and repo retro `Watch` items                                                  |

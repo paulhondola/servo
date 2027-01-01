@@ -136,6 +136,20 @@ export function writeHistory(
   );
 }
 
+/** A run whose planner was dispatched. */
+export const PLANNED: Partial<Run> = {
+  dispatches: [{ dispatchId: "d1", step: "plan", role: "planner", recordedAt: NOW.toISOString() }],
+};
+
+/** Mark a waiting card as `servo unpark` does while no slot is free. */
+export function markAnswered(worktree: string, at: Date = NOW): void {
+  withWritableResourcesDb((db) =>
+    db
+      .prepare("UPDATE waiting_cards SET answered_at = ? WHERE worktree_path = ?")
+      .run(at.toISOString(), realpathSync(worktree)),
+  );
+}
+
 /** Store a reservation of the main job as an earlier `servo next` would have. */
 export function insertAction(
   repo: string,

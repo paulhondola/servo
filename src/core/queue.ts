@@ -15,10 +15,11 @@ const FIX_RESERVATION_MS = 90 * 60_000;
 const ABSENT_CHECKS = 3;
 const CHECK_GAP_MS = 30 * 60_000;
 
-/** A card that waits for its owner and uses no slot. */
+/** A card that waits for its owner or for a slot, and uses none. */
 export interface WaitingCard {
   worktree: string;
-  item: string;
+  /** The Bot item with its question, or `null` for a start that only waits for a slot. */
+  item: string | null;
   why: string;
   parkedAt: string;
   /** The owner answered, but no slot was free yet. */
@@ -95,7 +96,7 @@ export function readQueue(db: Database, repoRoot: string): Queue {
   return {
     waiting: waiting.map((row) => ({
       worktree: String(row.worktree_path),
-      item: String(row.item),
+      item: String(row.item) || null,
       why: String(row.why),
       parkedAt: String(row.parked_at),
       answeredAt: row.answered_at === null ? null : String(row.answered_at),

@@ -20,11 +20,26 @@ export interface Delivery {
   mark: string;
   lastEntryAt: string | null;
   waiting: WaitingCard | null;
+  /** Whether it makes its plan while it waits for a slot. */
+  planning: boolean;
 }
 
 function progressMark(run: Run): string {
   const { notes: _notes, dispatches: _dispatches, itemId: _item, queued: _queued, ...rest } = run;
   return createHash("sha256").update(JSON.stringify(rest)).digest("hex");
+}
+
+/**
+ * Whether the card may go on without a slot: its owner answered, a planner was dispatched, and no plan
+ * is bound. Everything after that writes code and needs a slot.
+ */
+export function isPlanning(run: Run, waiting: WaitingCard | null): boolean {
+  return Boolean(
+    waiting?.answeredAt &&
+    !waiting.rests &&
+    !run.planBlob &&
+    run.dispatches?.some((dispatch) => dispatch.step === "plan"),
+  );
 }
 
 /** List every unfinished run of the repository. */
@@ -39,6 +54,7 @@ export function deliveries(
       return [];
     }
     const worktree = realpathSync(workspace.root);
+    const waiting = queue.waiting.find((card) => card.worktree === worktree) ?? null;
     const history = readMergedRunHistory(collectRunHistoryPaths(workspace.root, run));
     return [
       {
@@ -50,7 +66,8 @@ export function deliveries(
         own: Boolean(run.itemId || run.queued),
         mark: progressMark(run),
         lastEntryAt: history.entries.at(-1)?.at ?? null,
-        waiting: queue.waiting.find((card) => card.worktree === worktree) ?? null,
+        waiting,
+        planning: isPlanning(run, waiting),
       },
     ];
   });
@@ -58,8 +75,8 @@ export function deliveries(
 
 /**
  * Count the slots in use: running cards that don't wait, and reservations whose card isn't running
- * yet. A run started by hand holds its slot only while something happens in it. `except` names a
- * worktree whose own reservation doesn't count.
+ * yet. A run started by hand holds its slot only while something happens in it, and its first history
+ * entry follows right after its start. `except` names a worktree whose own reservation doesn't count.
  */
 export function usedSlots(
   runs: readonly Delivery[],
@@ -71,7 +88,8 @@ export function usedSlots(
     (run) =>
       !run.waiting &&
       (run.own ||
-        (run.lastEntryAt !== null && now.getTime() - Date.parse(run.lastEntryAt) < QUIET_MS)),
+        run.lastEntryAt === null ||
+        now.getTime() - Date.parse(run.lastEntryAt) < QUIET_MS),
   );
   const reserved = queue.actions.filter((action) => {
     if (!isLive(action, now) || (except !== undefined && action.worktree === except)) {
@@ -83,4 +101,15 @@ export function usedSlots(
           runs.some((run) => run.waiting && run.worktree === action.worktree);
   });
   return running.length + reserved.length;
+}
+
+/**
+ * Count the slots that are kept for cards that make their plan, because their owner answered first.
+ * With `before`, only cards that were answered earlier count.
+ */
+export function keptSlots(runs: readonly Delivery[], before?: string): number {
+  return runs.filter(
+    ({ planning, waiting }) =>
+      planning && (before === undefined || (waiting?.answeredAt ?? "") < before),
+  ).length;
 }

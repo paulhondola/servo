@@ -17,8 +17,10 @@ import {
   createRepo,
   freshState,
   insertAction,
+  markAnswered,
   minutesBefore,
   NOW,
+  PLANNED,
   resetState,
 } from "./delivery-fixture.ts";
 
@@ -116,6 +118,51 @@ describe("unpark", () => {
     insertAction(repo, { kind: "resume", worktree: wt });
     expect(freeSlots(repo)).toBe(0);
     expect(unpark(wt, { now: NOW }).resumed).toBe(true);
+  });
+});
+
+describe("planning without a slot", () => {
+  test("an answered card goes on planning without a slot until its plan is bound", () => {
+    const repo = repoWithSlots(1);
+    const wt = createDelivery(repo, "one", { change: PLANNED });
+    park(wt, { item: "7", why: "x", now: minutesBefore(20) });
+    const other = createDelivery(repo, "two");
+    expect(unpark(wt, { now: minutesBefore(10) })).toMatchObject({
+      resumed: false,
+      planning: true,
+    });
+    expect(freeSlots(repo)).toBe(0);
+    save(wt, { ...load(wt)!, plan: "docs/plans/one.md", planBlob: "abc" });
+    expect(unpark(wt, { now: NOW })).not.toHaveProperty("planning");
+    expect(waitingCard(wt)?.answeredAt).toBe(minutesBefore(10).toISOString());
+    save(other, { ...load(other)!, done: true });
+    expect(unpark(wt, { now: NOW })).toEqual({ resumed: true });
+  });
+
+  test("a card whose planning hasn't begun doesn't plan without a slot", () => {
+    const repo = repoWithSlots(1);
+    const wt = createDelivery(repo, "one");
+    park(wt, { item: "7", why: "x" });
+    createDelivery(repo, "two");
+    expect(unpark(wt)).not.toHaveProperty("planning");
+  });
+
+  test("servo fleet shows which cards plan without a slot", () => {
+    const repo = repoWithSlots(3);
+    const answered = createDelivery(repo, "answered", { change: PLANNED });
+    const unanswered = createDelivery(repo, "unanswered", { change: PLANNED });
+    const running = createDelivery(repo, "running", { change: PLANNED });
+    park(answered, { item: "7", why: "x" });
+    park(unanswered, { item: "7", why: "x" });
+    markAnswered(answered);
+    const { workspaces } = gatherFleet(repo, { noGithub: true, now: NOW, orcaRunner: orca });
+    expect(new Map(workspaces.map(({ root, planning }) => [root, planning]))).toEqual(
+      new Map([
+        [answered, true],
+        [unanswered, false],
+        [running, false],
+      ]),
+    );
   });
 });
 

@@ -179,7 +179,7 @@ A card **waits for Paul** when its next step needs an answer: `ask`, `held`, `re
 - `servo park --item <id> --why <one line>` marks the run as waiting, and releases its ports, surfaces and landing lock. The worktree and the writer claim stay.
 - A waiting card uses no slot.
 - With **three** cards waiting and unanswered, no new card starts. Running cards go on.
-- When Paul answers, Orca wakes that card's chat, which runs `servo unpark`. If a slot is free, the card continues. If not, it is marked answered and ends its turn, and `servo next` returns it before any new card.
+- When Paul answers, Orca wakes that card's chat, which runs `servo unpark`. If a slot is free, the card continues. If not, it is marked answered and ends its turn, and `servo next` returns it before any new card. A card whose planning has begun goes on without a slot until its plan is bound.
 - A card is parked only when nothing else can be done on it. A question asked while CI runs doesn't park it.
 - A waiting `page` or `database` card still blocks others with that label, because its branch still holds the change.
 
@@ -232,7 +232,7 @@ While both agents are in cooldown, nothing applies. An approval question needs a
 
 **Stalled** means: not done, not waiting for Paul, no live worker, and no history entry for 60 minutes. The 60 minutes start again when a cooldown of every provider ends, so a card that slept through one isn't stalled. PR waits in `bot/SOUL.md` use `--for 45m` instead of `2h`, so a healthy wait never reaches 60 minutes.
 
-**Only Servo's own runs**, the ones with a bot item, are ever resumed. A run that Paul started by hand is never taken over. It holds a slot only while its history has an entry from the last 60 minutes.
+**Only Servo's own runs**, the ones with a bot item, are ever resumed. A run that Paul started by hand is taken over only if it was queued because no slot was free (`2027-01-01-audit-fixes-design.md`, §4). It holds a slot only while its history has an entry from the last 60 minutes.
 
 **Tries.** Each action gets two, counted until the card's next accepted step:
 

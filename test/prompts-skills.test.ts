@@ -382,6 +382,15 @@ describe("skills/ global Orca skills", () => {
     expect(deliver).toContain("**Lands after:**");
     expect(deliver).toMatch(/land:<repoRoot>|land` lock/i);
     expect(deliver).toContain("wakeAt");
+    const startStep = deliver.slice(deliver.indexOf("3. Verify the run state"));
+    const waitingRule = startStep.slice(0, startStep.indexOf("\n4. "));
+    for (const text of ["`waiting`", "servo unpark", "servo start --now", "`planning: true`"]) {
+      expect(waitingRule).toContain(text);
+    }
+    expect(deliver).toContain("--add-label flaky");
+    expect(deliver).toContain("If an open bug already names the test");
+    const waitingCards = deliver.slice(deliver.indexOf("**Waiting cards:**")).split("\n")[0];
+    expect(waitingCards).toContain("`review-plan`");
     expect(deliver).not.toContain("gh issue create");
 
     for (const [name, content] of [
@@ -475,11 +484,16 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
       "servo next --posted",
       "servo next --retry",
       "servo park --item",
+      "servo start --now",
+      "`flaky`",
+      "`planning: true`",
       "servo unpark",
       "--for 45m",
     ]) {
       expect(soul).toContain(text);
     }
+    const takeOver = soul.slice(soul.indexOf("**Take a card over.**"));
+    expect(takeOver).toContain("do step 3 unless you already did");
     expect(soul).not.toContain("--for 2h");
     expect(soul).not.toContain("Deliver <slug>");
 

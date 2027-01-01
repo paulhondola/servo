@@ -21,6 +21,8 @@ type GraphQlVarValue = string | number | boolean;
 const IDEA_LABEL = "idea";
 /** A bug that turned out not to be small, or that leaves a decision open. */
 const NEEDS_PLANNING_LABEL = "needs-planning";
+/** The label of a test that fails by chance. It costs every card time, so its fix comes first. */
+const FLAKY_LABEL = "flaky";
 
 interface GraphQlErrorEntry {
   message?: unknown;
@@ -1137,9 +1139,14 @@ interface ListedBug extends Bug {
 
 /**
  * Up to `[fixes].max_issues` open bugs of the board's owner, by priority and number, without those in
- * `busy`. Anyone can open an issue in a public repository, so nobody else's counts.
+ * `busy`. Anyone can open an issue in a public repository, so nobody else's counts. If one of them is a
+ * flaky test, only flaky tests are returned.
  */
-export function fixableBugs(root: string, config: ServoConfig, busy: ReadonlySet<number>): Bug[] {
+export function fixableBugs(
+  root: string,
+  config: ServoConfig,
+  busy: ReadonlySet<number>,
+): { bugs: Bug[]; flaky: boolean } {
   const { bugLabel, laterLabel, board } = config.github;
   const { owner } = requireBoardConfig(config);
   const issues = JSON.parse(
@@ -1170,7 +1177,7 @@ export function fixableBugs(root: string, config: ServoConfig, busy: ReadonlySet
     );
   });
   if (candidates.length === 0) {
-    return [];
+    return { bugs: [], flaky: false };
   }
   const slug = resolveRepoSlug(root);
   const snapshot = loadProjectSnapshot(root, config, slug, { requireAll: true });
@@ -1196,21 +1203,30 @@ export function fixableBugs(root: string, config: ServoConfig, busy: ReadonlySet
     }
     return keys.includes(deriveCardKey(bug.number, bug) ?? "");
   };
+  const isFlaky = ({ labels }: ListedBug): boolean =>
+    hasLabel(
+      labels.map(({ name }) => name),
+      FLAKY_LABEL,
+    );
   const bugs: Bug[] = [];
-  for (const bug of candidates.sort((a, b) =>
-    byPriority(
-      { number: a.number, priority: itemOf(a)?.priority ?? null },
-      { number: b.number, priority: itemOf(b)?.priority ?? null },
-    ),
+  let flaky = false;
+  for (const bug of candidates.sort(
+    (a, b) =>
+      Number(isFlaky(b)) - Number(isFlaky(a)) ||
+      byPriority(
+        { number: a.number, priority: itemOf(a)?.priority ?? null },
+        { number: b.number, priority: itemOf(b)?.priority ?? null },
+      ),
   )) {
-    if (bugs.length === config.fixes.maxIssues) {
+    if (bugs.length === config.fixes.maxIssues || (flaky && !isFlaky(bug))) {
       break;
     }
     if (!taken.includes(itemOf(bug)?.statusName?.toLowerCase() ?? "") && !isPlanned(bug)) {
       bugs.push({ number: bug.number, title: bug.title.replace(/\s+/g, " ").trim() });
+      flaky = isFlaky(bug);
     }
   }
-  return bugs;
+  return { bugs, flaky };
 }
 
 /** Run the strict fail-closed pre-flight board gate for a card issue before opening a worktree. */

@@ -7,7 +7,7 @@ import { repoKey } from "./approvals.ts";
 import { queueHealth, type QueueHealth } from "./check.ts";
 import { currentClaim, type Activity } from "./claim.ts";
 import { loadBaseConfig } from "./config.ts";
-import { deliveries, usedSlots } from "./deliveries.ts";
+import { deliveries, isPlanning, usedSlots } from "./deliveries.ts";
 import { failoverStatus, type FailoverStatus } from "./failover.ts";
 import { parsePlan, parseSpec } from "./plan.ts";
 import { loadQueue, type WaitingCard } from "./queue.ts";
@@ -38,6 +38,8 @@ export interface FleetWorkspaceEntry {
   itemId: string | null;
   /** What the card waits for from its owner. It uses no slot meanwhile. */
   waiting: WaitingCard | null;
+  /** Whether it makes its plan while it waits for a slot. */
+  planning: boolean;
   pr: PullRequestLike | null;
   landsAfter: string[];
   claim: FleetClaimSummary | null;
@@ -253,6 +255,7 @@ export function gatherFleet(
       nextStep: null,
       itemId: null,
       waiting: null,
+      planning: false,
       pr: null,
       landsAfter: [],
       claim: null,
@@ -272,6 +275,7 @@ export function gatherFleet(
         entry.itemId = run.itemId ?? null;
         entry.waiting =
           (entry.active && queue.waiting.find((card) => card.worktree === wsRoot)) || null;
+        entry.planning = isPlanning(run, entry.waiting);
         entry.landsAfter = runLandsAfter(ws.root, run);
         const runStatus = status(ws.root, prLookup);
         if (runStatus) {

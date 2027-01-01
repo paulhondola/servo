@@ -20,6 +20,7 @@ import {
   freshState,
   insertAction,
   makeTempDir,
+  markAnswered,
   minutesBefore,
   NOW,
   resetState,
@@ -198,6 +199,52 @@ describe("when a fix is chosen", () => {
     });
     restCard(fix, "1");
     expect(next()).toMatchObject({ action: "fix", bugs: [{ number: 23 }] });
+  });
+});
+
+describe("flaky tests", () => {
+  const flaky = (number: number, change: Partial<BoardCard> = {}): BoardCard =>
+    bug(number, { labels: ["bug", "flaky"], ...change });
+
+  test("are fixed alone, before a card starts and after an answered one", () => {
+    const { root, next } = setup({
+      slots: 3,
+      cards: [card(11, "card-a"), bug(22, { priority: "P0" }), flaky(24), flaky(23)],
+      config: ON,
+    });
+    const answered = createDelivery(root, "one", { card: "card-b, #12", item: "1" });
+    park(answered, { item: "1", why: "x", now: minutesBefore(60) });
+    markAnswered(answered, minutesBefore(50));
+    expect(next()).toMatchObject({ action: "resume", worktree: answered });
+    expect(next()).toMatchObject({
+      action: "fix",
+      bugs: [
+        { number: 23, title: "Bug 23" },
+        { number: 24, title: "Bug 24" },
+      ],
+    });
+    expect(next()).toMatchObject({ action: "start", card: "card-a, #11" });
+  });
+
+  test("that can't be fixed now change nothing", () => {
+    const { next } = setup({
+      cards: [
+        card(11, "card-a"),
+        bug(22),
+        flaky(23, { status: "In progress" }),
+        flaky(24, { labels: ["bug", "flaky", "needs-planning"] }),
+      ],
+      config: ON,
+    });
+    expect(next()).toMatchObject({ action: "start" });
+    expect(next()).toMatchObject({ action: "fix", bugs: [{ number: 22 }] });
+  });
+
+  test("let cards start again after two failed tries", () => {
+    const { next } = setup({ cards: [card(11, "card-a"), flaky(23)], config: ON });
+    expect(next("main", minutesBefore(300))).toMatchObject({ action: "fix", try: 1 });
+    expect(next("backup", minutesBefore(205))).toMatchObject({ action: "fix", try: 2 });
+    expect(next("main", minutesBefore(100))).toMatchObject({ action: "start" });
   });
 });
 

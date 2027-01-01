@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import { requireCondition } from "../adapters/git.ts";
 import { repoKey } from "./approvals.ts";
 import { loadBaseConfig } from "./config.ts";
-import { deliveries, usedSlots } from "./deliveries.ts";
+import { deliveries, isPlanning, keptSlots, usedSlots } from "./deliveries.ts";
 import { forgetTries, readQueue, waitingCard, type WaitingCard } from "./queue.ts";
 import { releaseLease, withWritableResourcesDb } from "./resources.ts";
 import { bindItem, loadActive } from "./run.ts";
@@ -43,20 +43,26 @@ export function park(
   return waitingCard(root)!;
 }
 
-/** Continue a card after its owner's answer, or mark it as answered while no slot is free. */
-export function unpark(root: string, options?: { now?: Date }): { resumed: boolean; why?: string } {
-  loadActive(root);
+/**
+ * Continue a card after its owner's answer, or mark it as answered while no slot is free. With
+ * `planning` it may go on until its plan is bound.
+ */
+export function unpark(
+  root: string,
+  options?: { now?: Date },
+): { resumed: boolean; planning?: true; why?: string } {
+  const run = loadActive(root);
   const now = options?.now ?? new Date();
   const worktree = realpathSync(root);
   const repoRoot = repoKey(root);
   const { maxDeliveries } = loadBaseConfig(root).concurrency;
   return withWritableResourcesDb((db) => {
     const queue = readQueue(db, repoRoot);
-    requireCondition(
-      queue.waiting.some((card) => card.worktree === worktree),
-      "This card doesn't wait for its owner.",
-    );
-    if (usedSlots(deliveries(root, queue), queue, { now, except: worktree }) < maxDeliveries) {
+    const card = queue.waiting.find((entry) => entry.worktree === worktree);
+    requireCondition(card, "This card doesn't wait for its owner.");
+    const runs = deliveries(root, queue);
+    const used = usedSlots(runs, queue, { now, except: worktree });
+    if (used + keptSlots(runs, card.answeredAt ?? now.toISOString()) < maxDeliveries) {
       db.prepare("DELETE FROM waiting_cards WHERE worktree_path = ?").run(worktree);
       // The owner's answer is a new start, also for a card that had used up its tries.
       forgetTries(db, repoRoot, [`resume:${worktree}`, `stuck:resume:${worktree}`]);
@@ -65,9 +71,16 @@ export function unpark(root: string, options?: { now?: Date }): { resumed: boole
     db.prepare(
       "UPDATE waiting_cards SET answered_at = COALESCE(answered_at, ?), rests = 0 WHERE worktree_path = ?",
     ).run(now.toISOString(), worktree);
+    if (isPlanning(run, { ...card, answeredAt: now.toISOString(), rests: false })) {
+      return {
+        resumed: false,
+        planning: true,
+        why: `None of the ${maxDeliveries} slots is free. Until one is free, only the plan goes on.`,
+      };
+    }
     return {
       resumed: false,
-      why: `All ${maxDeliveries} slots are in use. servo next resumes this card before it starts a new one.`,
+      why: `None of the ${maxDeliveries} slots is free. servo next resumes this card before it starts a new one.`,
     };
   });
 }

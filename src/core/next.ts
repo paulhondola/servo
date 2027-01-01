@@ -6,7 +6,7 @@ import { listOrcaWorkers, readOrcaItem, type OrcaRunner } from "../adapters/orca
 import { componentCode, componentState, findApproval, repoKey } from "./approvals.ts";
 import { currentClaim } from "./claim.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
-import { deliveries, QUIET_MS, usedSlots, type Delivery } from "./deliveries.ts";
+import { deliveries, QUIET_MS, keptSlots, usedSlots, type Delivery } from "./deliveries.ts";
 import { failoverStatus, parseAgentSpec } from "./failover.ts";
 import {
   absentSince,
@@ -100,6 +100,8 @@ export interface Facts {
   cards: ReadyCard[];
   /** Small bugs that one fix may take, if the repository allows fixes. */
   bugs: Bug[];
+  /** Whether those bugs are flaky tests, whose fix comes before new cards. */
+  flaky: boolean;
   /** The cards of unfinished runs. */
   running: ReadyCard[];
   liveWorktrees: ReadonlySet<string>;
@@ -157,7 +159,9 @@ function unfinishedFix(runs: readonly Delivery[]): Delivery | undefined {
 function freshQuestion(runs: readonly Delivery[], now: Date): Delivery | undefined {
   return runs.find(
     ({ waiting }) =>
-      waiting && !waiting.rests && now.getTime() - Date.parse(waiting.parkedAt) < FRESH_QUESTION_MS,
+      waiting?.item &&
+      !waiting.rests &&
+      now.getTime() - Date.parse(waiting.parkedAt) < FRESH_QUESTION_MS,
   );
 }
 
@@ -213,7 +217,7 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
   const answered = new Map<string, string>();
   const unreadable: Skipped[] = [];
   for (const { worktree, card, waiting } of runs) {
-    if (!waiting || waiting.answeredAt || waiting.rests) {
+    if (!waiting?.item || waiting.answeredAt || waiting.rests) {
       continue;
     }
     const answer = answeredAt(waiting.item, runner);
@@ -249,7 +253,7 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
     ...unstarted.keys(),
     ...spentFixes(queue, now).flatMap((fix) => fix.bugs),
   ]);
-  const bugs = mayFix ? fixableBugs(root, config, busy) : [];
+  const { bugs, flaky } = mayFix ? fixableBugs(root, config, busy) : { bugs: [], flaky: false };
 
   const approvals = new Map<number, string>();
   for (const scope of new Set(cards.flatMap((card) => card.scope ?? []))) {
@@ -278,6 +282,7 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
     config,
     cards: cards.filter((card) => !runCards.has(card.number)),
     bugs,
+    flaky,
     running: cards.filter((card) => runCards.has(card.number)),
     liveWorktrees: new Set(
       workers.workers.flatMap((worker) => (worker.active ? (worker.workspacePath ?? []) : [])),
@@ -311,7 +316,12 @@ function candidates(
   const workspaces = listWorkspaces(root);
   const runs = deliveries(root, queue, workspaces);
   const { maxDeliveries } = config.concurrency;
-  const slotIsFree = usedSlots(runs, queue, { now }) < maxDeliveries;
+  const freeSlots = maxDeliveries - usedSlots(runs, queue, { now });
+  // A worker in the worktree makes the plan. Its chat asks for a slot when the plan is bound, and until
+  // then the slot is kept for it.
+  const isBusy = (run: Delivery): boolean => run.planning && facts.liveWorktrees.has(run.worktree);
+  const planning = runs.filter(isBusy);
+  const slotIsFree = freeSlots > keptSlots(planning);
   const skipped = [...facts.unreadable];
 
   const resume = (run: Delivery, why: "answered" | "stalled", mark: string): Candidate => ({
@@ -333,7 +343,14 @@ function candidates(
     run.waiting && !run.waiting.rests
       ? (run.waiting.answeredAt ?? facts.answered.get(run.worktree) ?? null)
       : null;
+  for (const run of runs.filter((entry) => entry.planning && (freeSlots <= 0 || isBusy(entry)))) {
+    skipped.push({
+      card: run.card ?? run.worktree,
+      why: "It makes its plan without a slot, and needs one to write code.",
+    });
+  }
   const answered = runs
+    .filter((run) => !isBusy(run))
     .flatMap((run) => {
       const at = answerOf(run);
       return at === null ? [] : [{ run, at }];
@@ -488,13 +505,17 @@ function candidates(
     } else if (unanswered >= MAX_UNANSWERED) {
       skip(`${unanswered} cards wait for the owner's answer, so no new card starts.`);
     } else if (!slotIsFree) {
-      skip(`All ${maxDeliveries} slots are in use.`);
+      skip(
+        freeSlots > 0
+          ? "The free slot is kept for a card that makes its plan."
+          : `All ${maxDeliveries} slots are in use.`,
+      );
     } else {
       starts.push(start);
     }
   }
 
-  // One fix at a time, and only when no card could take the slot.
+  // One fix at a time, and only when no card could take the slot or a flaky test costs every card time.
   const fixes: Candidate[] = [];
   const [first] = facts.bugs;
   const unfinished = unfinishedFix(runs);
@@ -522,7 +543,7 @@ function candidates(
     !asked &&
     !reservedFixes &&
     slotIsFree &&
-    starts.length === 0 &&
+    (facts.flaky || starts.length === 0) &&
     unanswered < MAX_UNANSWERED
   ) {
     // The worktree of any earlier fix that never started will do.
@@ -573,13 +594,12 @@ function candidates(
     });
   return {
     list: [
-      ...(slotIsFree ? answered : []),
+      ...answered.filter(({ mark }) => freeSlots > keptSlots(planning, mark)),
       ...stalled,
       ...stuck,
       ...records.values(),
       ...asks.values(),
-      ...starts,
-      ...fixes,
+      ...(facts.flaky ? [...fixes, ...starts] : [...starts, ...fixes]),
     ],
     skipped,
   };

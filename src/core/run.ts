@@ -24,9 +24,19 @@ import {
 } from "../adapters/git.ts";
 import { parseCardKey, sameCard } from "../adapters/board.ts";
 import { runHooks } from "../adapters/hooks.ts";
-import { findApproval, requireApproval } from "./approvals.ts";
+import { findApproval, repoKey, requireApproval } from "./approvals.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
-import { endWaiting, isFix, reservedFix, reservedStart, settleStart } from "./queue.ts";
+import { deliveries, keptSlots, usedSlots } from "./deliveries.ts";
+import {
+  endWaiting,
+  isFix,
+  readQueue,
+  reservedFix,
+  reservedStart,
+  settleStart,
+  waitingCard,
+} from "./queue.ts";
+import { withWritableResourcesDb } from "./resources.ts";
 import {
   cardKeys,
   extractTaskSection,
@@ -1485,11 +1495,19 @@ export function validateWorkspaceArtifact(root: string, path: string, kind: "spe
 export function start(
   root: string,
   artifactPath?: string,
-  options?: { accept?: boolean; newSpec?: boolean },
+  options?: { accept?: boolean; newSpec?: boolean; skipQueue?: boolean },
 ): Run {
   const accept = options?.accept ?? false;
   const newSpec = options?.newSpec ?? false;
+  const skipQueue = options?.skipQueue ?? false;
   const current = load(root);
+  if (skipQueue && current && !current.done) {
+    const waiting = waitingCard(root);
+    requireCondition(
+      !waiting || (waiting.answeredAt && !waiting.rests),
+      "This card waits for its owner, not for a slot.",
+    );
+  }
   requireCondition(
     !newSpec || (accept && current?.mode === "full" && !current.done),
     "Only an unfinished run with a spec can take a newer version, with start --accept --new-spec.",
@@ -1552,6 +1570,9 @@ export function start(
       }
       if (!mergedMain(root, current, defaultBranch)) {
         checkFiles(root, current.base, current.allowedRuleFiles, config);
+      }
+      if (skipQueue) {
+        endWaiting(root);
       }
       const card = current.card && numberedCard(current.card, workspace?.card);
       if (card !== current.card) {
@@ -1762,14 +1783,18 @@ export function start(
 
   // An earlier run in this worktree may still be listed as waiting.
   endWaiting(root);
+  const reserved = reservedStart(root, card);
   const origin = {
     ...(resolved.length > 0 ? { resolved, ownerConflict: OUTSIDE } : {}),
     ...(card !== undefined ? { card } : {}),
     ...(fixes ? { fixes } : {}),
-    ...(reservedStart(root, card) ? { queued: true as const } : {}),
+    ...(reserved ? { queued: true as const } : {}),
   };
-  // The reservation holds the slot until the run exists.
   const begin = (run: Run): Run => {
+    if (!reserved && !skipQueue) {
+      return saveInSlot(root, run, startConfig.concurrency.maxDeliveries);
+    }
+    // The reservation holds the slot until the run exists.
     const saved = save(root, run);
     settleStart(root, card);
     return saved;
@@ -1816,6 +1841,32 @@ export function start(
     review: null,
     done: false,
     historyFile: historyFileName(root, undefined, effectivePath),
+  });
+}
+
+/** Save a new run, and queue it if no slot is free. Two starts at once never take the same slot. */
+function saveInSlot(root: string, run: Run, maxDeliveries: number): Run {
+  const repoRoot = repoKey(root);
+  return withWritableResourcesDb((db) => {
+    const queue = readQueue(db, repoRoot);
+    const now = new Date();
+    const runs = deliveries(root, queue);
+    if (usedSlots(runs, queue, { now }) + keptSlots(runs) >= maxDeliveries) {
+      const full = `None of the ${maxDeliveries} slots is free`;
+      requireCondition(
+        phaseWorkspace(root),
+        `${full}, and servo next can't continue a run in a worktree that isn't registered. Run servo workspace register, then start again.`,
+      );
+      // It asked nothing, so it has no item and counts as answered.
+      db.prepare("INSERT INTO waiting_cards VALUES (?, ?, '', ?, ?, ?, 0)").run(
+        realpathSync(root),
+        repoRoot,
+        `${full}. servo next continues this run. Without a scheduled job, run servo unpark once a slot is free.`,
+        now.toISOString(),
+        now.toISOString(),
+      );
+    }
+    return save(root, run);
   });
 }
 
