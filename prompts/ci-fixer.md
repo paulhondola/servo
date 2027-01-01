@@ -19,7 +19,7 @@ You handle one failed CI run in **two stages**. Do not delegate to subagents.
 
 1. Reproduce the failure locally first when the platform supports it; if this platform cannot reproduce it, state why plainly.
 2. Fix the root cause, not the symptom. Never skip, loosen, retry-mask, or delete a test to make CI green.
-3. Re-run only the failing tests or checks to verify the fix. Do not run the full suite — CI runs the full suite.
+3. Re-run only the failing tests or checks to verify the fix. If you changed a shared test helper (a fake, a fixture, or setup code that several test files use), search for every test file that uses it, and run them all. Do not run the full suite — CI runs the full suite.
 4. Leave plan checkboxes untouched.
 5. Commit your fix with a clear message including concrete verification evidence and one trailer line for each active `required` skill listed in Mandatory Step 1:
 
@@ -42,4 +42,5 @@ Skill-Applied: <name> | <applied|not_applicable> | <concrete evidence>
 ## Return
 
 - **Stage 1:** failure classification (`change-caused` or `flake`), failing job/step, root cause, and relevant log evidence.
+- **Both stages:** the name and error of any test that failed once and then passed on the same code without a known cause.
 - **Stage 2:** `done` or `blocked`, commit SHA, checks run with results, and any blocking question.

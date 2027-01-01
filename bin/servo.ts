@@ -21,7 +21,13 @@ import {
   type WriteGuard,
 } from "../src/core/claim.ts";
 import { getAgentContext, getHelpPayload, overviewUsage } from "../src/core/cli-schema.ts";
-import { componentAnswer, componentAsk, componentConfirm } from "../src/core/component.ts";
+import {
+  componentAnswer,
+  componentAsk,
+  componentConfirm,
+  specPrAnswer,
+  specPrAsk,
+} from "../src/core/component.ts";
 import { loadBaseConfig, type BoardStatusKey, type ServoConfig } from "../src/core/config.ts";
 import { gatherContext } from "../src/core/context.ts";
 import { clearFailover, failoverStatus, setFailover } from "../src/core/failover.ts";
@@ -1164,7 +1170,7 @@ function runCommitAcceptCommand<T>(
 }
 
 const GREENFLAG_USAGE =
-  "Usage: servo greenflag <spec-or-plan> [--fast] [--review-plan] [--chat] | --component <n> [--ask | --item <id>].";
+  "Usage: servo greenflag <spec-or-plan> [--fast] [--review-plan] [--chat] | --component <n> [--ask | --item <id>] | --component <n> --pr <pr> <--ask | --item <id>>.";
 
 async function confirmOnTty(prompt: string): Promise<boolean> {
   process.stderr.write(prompt);
@@ -1191,7 +1197,10 @@ async function confirmOnTty(prompt: string): Promise<boolean> {
 }
 
 async function runComponentGreenFlag(root: string, rest: string[]): Promise<unknown> {
-  const [flag, number, mode, itemId, ...more] = rest;
+  const [flag, number, ...options] = rest;
+  const pr = options[0] === "--pr" ? (options.splice(0, 2)[1] ?? "") : null;
+  const [mode, itemId, ...more] = options;
+  requireCondition(pr === null || (/^[1-9]\d*$/.test(pr) && mode !== undefined), GREENFLAG_USAGE);
   requireCondition(
     flag === "--component" && /^[1-9]\d*$/.test(number ?? "") && more.length === 0,
     GREENFLAG_USAGE,
@@ -1203,10 +1212,12 @@ async function runComponentGreenFlag(root: string, rest: string[]): Promise<unkn
     );
   }
   if (mode === "--ask" && itemId === undefined) {
-    return componentAsk(root, component);
+    return pr === null ? componentAsk(root, component) : specPrAsk(root, component, Number(pr));
   }
   requireCondition(mode === "--item" && itemId !== undefined, GREENFLAG_USAGE);
-  return componentAnswer(root, component, itemId);
+  return pr === null
+    ? componentAnswer(root, component, itemId)
+    : specPrAnswer(root, component, Number(pr), itemId);
 }
 
 async function runGreenFlag(root: string, rest: string[]): Promise<unknown> {

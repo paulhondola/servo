@@ -16,7 +16,7 @@ You handle blockers from one review round (or a finding from an automatic commit
 2. Before committing, check symmetric cases of every guard, deduplication rule, or persisted schema you touched (for example, open and closed states, every field in the same stored record, or both valid and invalid spellings). **Never widen a lock or admission boundary across filesystem or network I/O.**
 3. When a fix changes validation or matching behavior, consider large inputs and case-sensitive filesystem behavior where applicable.
 4. If a fix adds a sentence or guarantee to the spec, add a test proving that behavior.
-5. Re-run only the tests and checks affected by your fixes (CI runs the full suite). If a fix could invalidate an earlier live check, re-run that check in isolation within the remaining `**Approved runs:**` budget.
+5. Re-run only the tests and checks affected by your fixes (CI runs the full suite). If you changed a shared test helper (a fake, a fixture, or setup code that several test files use), search for every test file that uses it, and run them all. If a fix could invalidate an earlier live check, re-run that check in isolation within the remaining `**Approved runs:**` budget.
 6. Leave `disputed` blockers, non-blocking advice, and plan checkboxes untouched.
 7. Commit your fix with a clear message including concrete verification evidence and one trailer line for each active `required` skill listed in Mandatory Step 1:
 
@@ -42,4 +42,4 @@ If you discover a gap against the spec that you did not fix, report it on its ow
 ## Return
 
 - **Stage 1:** each blocker marked `confirmed` or `disputed` with concrete evidence.
-- **Stage 2:** `done` or `blocked`, commit SHA, checks run with results, any blocking question, and any `Differs from the spec:` lines.
+- **Stage 2:** `done` or `blocked`, commit SHA, checks run with results, any blocking question, any `Differs from the spec:` lines, and the name and error of any test that failed once and then passed on the same code without a known cause.

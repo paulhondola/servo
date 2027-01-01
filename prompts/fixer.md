@@ -34,4 +34,4 @@ If you discover a gap against the spec that you did not fix, report it on its ow
 
 ## Return
 
-`done` or `blocked`, commit SHA, checks run with results, any blocking question, and any `Differs from the spec:` lines.
+`done` or `blocked`, commit SHA, checks run with results, any blocking question, any `Differs from the spec:` lines, and the name and error of any test that failed once and then passed on the same code without a known cause.

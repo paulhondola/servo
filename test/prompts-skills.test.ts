@@ -504,6 +504,93 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
     expect(cli).toContain("`servo park`");
   });
 
+  test("a gap in the spec is asked unless the plan's answer meets all three conditions", () => {
+    const deliver = readPrompt("skills/servo-deliver/SKILL.md");
+    expect(deliver).not.toMatch(/Immediately escalate any `spec gap`/);
+    const rule = deliver.split("**Gaps in the spec:**")[1]!.split("\n\n**")[0]!;
+    for (const text of [
+      "no worse than what the product does today",
+      "costs no money",
+      "breaks no invariant",
+      '"Known limits, not asked"',
+      "Ask about every other gap at once",
+    ]) {
+      expect(rule).toContain(text);
+    }
+    expect(readPrompt("prompts/plan-checker.md")).toMatch(
+      /`spec gap`: neither document[^\n]*whether that costs money[^\n]*invariant it breaks/,
+    );
+    for (const path of ["prompts/planner.md", "docs/spec.md"]) {
+      expect(readPrompt(path), path).toMatch(/no worse than[^\n]*no money[^\n]*no invariant/);
+    }
+    // The form isn't one that stops the run.
+    const form = /`(Not asked: [^`]*)`/.exec(rule)![1]!;
+    expect(form).not.toMatch(/Known gap:|Differs from the spec:/);
+    expect(readPrompt("prompts/implementer.md")).toContain("starts with `Not asked:`");
+  });
+
+  test("an answer that changes the spec opens the spec PR unasked, and rule lines go into a second one", () => {
+    const deliver = readPrompt("skills/servo-deliver/SKILL.md");
+    const steps = deliver
+      .split("**A newer version of the spec** on the default")[1]!
+      .split("\n\n**")[0]!;
+    expect(steps).toMatch(/open a PR for it at once[^\n]*without asking/);
+    expect(steps).toMatch(/second PR[^\n]*the human merges that one by hand/i);
+    const soul = readPrompt("bot/SOUL.md");
+    for (const command of [
+      "servo greenflag --component <n> --pr <pr> --ask",
+      "servo greenflag --component <n> --pr <pr> --item <id>",
+    ]) {
+      expect(soul).toContain(command);
+    }
+    expect(steps).toContain("--pr <pr> --ask");
+    expect(soul).toContain("link of the second PR");
+  });
+
+  test("after a merge the owner gets one message, and the retrospective doesn't ask again", () => {
+    const deliver = readPrompt("skills/servo-deliver/SKILL.md");
+    const message = deliver.split("**One message after the merge:**")[1]!.split("\n\n**")[0]!;
+    for (const text of ["retrospective", "What was annoying", "still open", "CI"]) {
+      expect(message).toContain(text);
+    }
+    const soul = readPrompt("bot/SOUL.md");
+    expect(soul).toContain("One message after the merge");
+    expect(soul).not.toMatch(/Post one `Needs you` card asking _"What was annoying/);
+    expect(readPrompt("skills/servo-retro/SKILL.md")).toMatch(
+      /already answered[^\n]*don't ask again/,
+    );
+  });
+
+  test("servo update runs only when the next step says so, on a conflict, or for a new spec", () => {
+    expect(readPrompt("skills/servo-deliver/SKILL.md")).toMatch(
+      /\*\*Follow `next\.step`:\*\* [^\n]*`servo update` only when `next\.step` is `update`[^\n]*conflict[^\n]*newer version of the spec/,
+    );
+  });
+
+  test("the coordinator sends a fix that the owner asked for with its own brief", () => {
+    expect(readPrompt("skills/servo-deliver/SKILL.md")).toMatch(
+      /"Fix it" is not a decision yet[^\n]*`servo prepare fix --note <n>`[^\n]*`servo fix`/,
+    );
+  });
+
+  test("a fixer who changes a shared test helper runs every test file that uses it", () => {
+    for (const path of ["prompts/ci-fixer.md", "prompts/review-fixer.md", "prompts/fixer.md"]) {
+      expect(readPrompt(path), path).toMatch(
+        /changed a shared test helper[^\n]*every test file that uses it, and run them all/,
+      );
+    }
+  });
+
+  test("a test that failed once without a known cause is filed the same day", () => {
+    const deliver = readPrompt("skills/servo-deliver/SKILL.md");
+    expect(deliver).toMatch(
+      /\*\*Flaky tests:\*\* [^\n]*failed once[^\n]*same day[^\n]*`servo issue create bug/,
+    );
+    for (const path of ["prompts/implementer.md", "prompts/ci-fixer.md", "prompts/fixer.md"]) {
+      expect(readPrompt(path), path).toMatch(/failed once and then passed/);
+    }
+  });
+
   test("runSetup reports botSoulPath pointing to bot/SOUL.md", () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), "servo-soul-setup-"));
     const tmpBin = join(tmpRoot, "bin");

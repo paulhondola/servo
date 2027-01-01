@@ -431,21 +431,28 @@ export function branchPrs(root: string, branchName: string): PullRequest[] {
   return parsed.map(parsePullRequest);
 }
 
+/** Read pull request `number`, or throw GitHub's refusal. */
+export function viewPr(root: string, number: number): PullRequest {
+  return parsePullRequest(
+    parseJson(
+      gh(root, "pr", "view", String(number), "--json", PR_FIELDS),
+      "GitHub returned invalid JSON for pull request details.",
+    ),
+  );
+}
+
 /** Find the delivery's bound PR (or its unique open non-fork PR on `run.branch`). */
 export function findPr(root: string, run: Run): PullRequest | null {
   if (run.pr) {
-    let raw: string;
+    let pr: PullRequest;
     try {
-      raw = gh(root, "pr", "view", String(run.pr.number), "--json", PR_FIELDS);
+      pr = viewPr(root, run.pr.number);
     } catch (error) {
       if (error instanceof Error && PR_NOT_FOUND_PATTERN.test(error.message)) {
         return null;
       }
       throw error;
     }
-    const pr = parsePullRequest(
-      parseJson(raw, "GitHub returned invalid JSON for pull request details."),
-    );
     requireCondition(
       pr.url === run.pr.url,
       `Pull request #${run.pr.number} resolved to ${pr.url}, not ${run.pr.url}.`,

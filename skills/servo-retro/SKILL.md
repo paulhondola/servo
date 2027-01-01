@@ -55,7 +55,7 @@ Inspect every non-`verified` verdict (`unverified_claim`, `missed_required`, `no
 
 ## 4. Human Check-In
 
-Ask the human one brief check-in question:
+If the human already answered this question in the message after the merge (`servo-deliver`, "One message after the merge"), use that answer and don't ask again. Otherwise ask it once:
 
 > _"What was annoying or needed your hand?"_
 

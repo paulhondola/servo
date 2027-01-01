@@ -45,6 +45,6 @@ Use only these four defect kinds:
 - `contradicted`: the plan builds something different, a `Later` item, or another card's item
 - `missing`: no step builds or proves a required behavior, control, budget, or `**Shared code:**` overlap
 - `conflict`: two plan steps cannot both hold, a task orders the full suite, a non-qualifying check is marked `Human-Only`, a removed guard or accepted limit is unlisted or wrongly marked, or a control doesn't do what the plan claims
-- `spec gap`: neither document decides a reachable case, check-to-use race, or card ownership. Say under `Resulting behavior` what the product does today and what it will do
+- `spec gap`: neither document decides a reachable case, check-to-use race, or card ownership. Say under `Resulting behavior` what the product does today, what it will do (or that the plan doesn't settle it), whether that costs money, and which invariant it breaks, or `none`: the owner isn't asked about a gap that the plan settles without any harm
 
 After the table, add one line stating how many spec statements you compared and anything you could not check. If there are no defects, state that plainly. Omit style suggestions and optional improvements.

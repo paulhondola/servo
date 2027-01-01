@@ -162,7 +162,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
   {
     name: "greenflag",
     usage:
-      "servo greenflag <spec-or-plan> [--fast] [--review-plan] [--chat] | --component <n> [--ask | --item <id>]",
+      "servo greenflag <spec-or-plan> [--fast] [--review-plan] [--chat] | --component <n> [--ask | --item <id>] | --component <n> --pr <pr> <--ask | --item <id>>",
     summary:
       "Record human approval for a committed spec (full mode), a plan (fast mode), or every listed card of a component.",
     requiresClaim: false,
@@ -172,6 +172,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       "Auto-merge requires an interactive local TTY (stdin & stdout are TTYs), or the owner's verified answer to a component's question.",
       "--component <n> --ask prints the comment, question and options for a Needs you card; post them unchanged.",
       "--component <n> --item <id> reads the owner's answer from Orca and records it only if it answers the current version.",
+      "--component <n> --pr <pr> does the same for an open PR that changes the component's spec: on Approve, Servo merges the PR at the commit it asked about and approves the version that it brings. It refuses a PR that changes anything outside specs_dir or whose CI isn't green.",
       "With --chat, always stores autoMerge: false and pauses at held.",
     ],
   },
