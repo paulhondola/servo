@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 
 import { git, head } from "../src/adapters/git.ts";
 import { recordApproval, recordComponentDecision, revokeApproval } from "../src/core/approvals.ts";
-import { findPr, ready } from "../src/adapters/github.ts";
+import { ci, findPr, ready } from "../src/adapters/github.ts";
 import { acquireClaim } from "../src/core/claim.ts";
 import { CORE_REVIEWERS, FULL_REVIEWERS, loadBaseConfig } from "../src/core/config.ts";
 import type { Ask } from "../src/core/ask.ts";
@@ -50,6 +50,8 @@ interface FakePrState {
 interface FakeGhConfig {
   pr: FakePrState;
   mergeSetsMerged?: boolean;
+  /** What `gh run list` prints. Without it, the call is unexpected. */
+  runs?: object[];
   logPath: string;
   statePath: string;
 }
@@ -138,6 +140,7 @@ function makeReviewReport(
 function installFakeGh(
   pr: FakePrState,
   mergeSetsMerged = true,
+  runs?: object[],
 ): {
   logPath: string;
   readCalls: () => string[][];
@@ -146,7 +149,7 @@ function installFakeGh(
   const binDir = makeTempDir("servo-land-ghbin-");
   const statePath = join(binDir, "state.json");
   const logPath = join(binDir, "calls.jsonl");
-  const config: FakeGhConfig = { pr, mergeSetsMerged, logPath, statePath };
+  const config: FakeGhConfig = { pr, mergeSetsMerged, runs, logPath, statePath };
   writeFileSync(statePath, JSON.stringify(config, null, 2), "utf8");
   writeFileSync(logPath, "", "utf8");
 
@@ -173,6 +176,10 @@ if (args[0] === "pr" && args[1] === "merge") {
     writeFileSync(statePath, JSON.stringify(config, null, 2), "utf8");
   }
   console.log("merged");
+  process.exit(0);
+}
+if (config.runs && args[0] === "run" && args[1] === "list") {
+  console.log(JSON.stringify(config.runs));
   process.exit(0);
 }
 console.error("Unexpected fake gh invocation: " + args.join(" "));
@@ -1847,6 +1854,51 @@ describe("CI after a clean merge of the default branch", () => {
     const gh = installFakeGh({ ...pr, headRefOid: head(root) });
     expect(land(root).next.step).toBe("done");
     expect(mergeCalls(gh)[0]).toContain(head(root));
+  });
+
+  test("servo ci --once reports the kept run while GitHub still runs CI for the merge", async () => {
+    const { root, pr } = merged({ "docs/specs/a.md": "a\n" });
+    const kept = load(root)!.ci!;
+    const pushed = { ...pr, headRefOid: head(root) };
+    const run = {
+      databaseId: 900,
+      headSha: head(root),
+      attempt: 1,
+      url: "https://ci.test/900",
+      jobs: [],
+    };
+    for (const runs of [[], [{ ...run, status: "in_progress", conclusion: null }]]) {
+      installFakeGh(pushed, true, runs);
+      expect(await ci(root, { once: true })).toEqual({
+        result: "passed",
+        runId: kept.runId,
+        attempt: kept.attempt,
+        prRef: "org/repo#42",
+      });
+      expect(status(root, findPr)?.next.step).toBe("land");
+    }
+
+    installFakeGh({ ...pushed, mergeable: "CONFLICTING" }, true, []);
+    expect((await ci(root, { once: true })).result).toBe("conflicted");
+    installFakeGh(pushed, true, [{ ...run, status: "completed", conclusion: "failure" }]);
+    expect((await ci(root, { once: true })).result).toBe("failed");
+    expect(status(root, findPr)?.next.step).toBe("fix-ci");
+  });
+
+  test("servo ci --once waits for the new run when the merge brought a file that a test reads", async () => {
+    const { root, pr } = merged({ "src/other.ts": "x\n" });
+    const runs = [
+      {
+        databaseId: 900,
+        headSha: head(root),
+        attempt: 1,
+        status: "queued",
+        conclusion: null,
+        jobs: [],
+      },
+    ];
+    installFakeGh({ ...pr, headRefOid: head(root) }, true, runs);
+    expect((await ci(root, { once: true })).result).toBe("pending");
   });
 
   test.each([

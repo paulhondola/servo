@@ -558,6 +558,20 @@ export async function ci(
     }
 
     const primary = ciRun(root, revision, config.ci.workflow);
+    // `next.step` goes by the recorded pass, so a run that isn't finished doesn't take it back.
+    if (
+      primary?.status !== "completed" &&
+      run.ci?.head === revision &&
+      run.ci.result === "passed"
+    ) {
+      return {
+        result: "passed",
+        runId: run.ci.runId,
+        attempt: run.ci.attempt,
+        ...(prRef !== undefined ? { prRef } : {}),
+      };
+    }
+
     const fastWorkflow = config.ci.fastWorkflow.trim();
     const fastRun =
       primary?.status === "completed" || fastWorkflow.length === 0
