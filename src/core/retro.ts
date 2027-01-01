@@ -176,7 +176,7 @@ const VALID_VERDICTS = new Set<SkillAuditVerdict>([
 /** Roles whose commits each accepting command takes in. */
 const ACCEPTED_ROLES: Record<string, readonly string[]> = {
   task: ["implementer"],
-  fix: ["ci-fixer", "review-fixer"],
+  fix: ["ci-fixer", "review-fixer", "fixer"],
 };
 
 interface LoadedArchive {
