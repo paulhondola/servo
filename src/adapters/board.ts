@@ -613,9 +613,9 @@ function verifyOriginRegularFile(
   defaultBranch: string,
   specPath: string,
   specsDir: string,
+  ref = `origin/${defaultBranch}`,
 ): { specPath: string; content: string } {
   const normalized = normalizeSafeSpecPath(specPath, specsDir);
-  const ref = `origin/${defaultBranch}`;
   const parts = normalized.split("/");
   for (let i = 0; i < parts.length; i += 1) {
     const prefix = parts.slice(0, i + 1).join("/");
@@ -687,12 +687,13 @@ function extractSharedSpecPath(
   );
 }
 
-/** Read a component's linked shared spec from the default branch. */
+/** Read a component's linked shared spec from the default branch, or from `ref`. */
 function readSharedSpec(
   root: string,
   cfg: ServoConfig,
   slug: { owner: string; name: string },
   parent: Pick<ParentIssueNode, "number" | "body" | "comments">,
+  ref?: string,
 ): { specPath: string; content: string } {
   const bodyTexts: string[] = [];
   if (typeof parent.body === "string" && parent.body.length > 0) {
@@ -714,7 +715,7 @@ function readSharedSpec(
     rawSpecPath !== null,
     `Multi-card component #${parent.number} has no linked shared spec in its body or comments.`,
   );
-  return verifyOriginRegularFile(root, cfg.defaultBranch, rawSpecPath, cfg.paths.specsDir);
+  return verifyOriginRegularFile(root, cfg.defaultBranch, rawSpecPath, cfg.paths.specsDir, ref);
 }
 
 function deriveCardKey(
@@ -895,19 +896,21 @@ function fetchComponent(
 /**
  * Read which cards, spec version and rule files an approval of `component` covers. Finished cards
  * stay listed, so a merge doesn't change the version. Follow-up issues have the key of the card they
- * came from and are never cards.
+ * came from and are never cards. With `merge`, the spec is read from the tree that merging its commit
+ * will give the default branch.
  */
 export function componentScope(
   root: string,
   component: number,
   config: ServoConfig,
+  merge?: { tree: string; commit: string },
 ): ComponentScope {
   requireCondition(
     config.github.board.enabled,
     "Approving a component needs [github.board] to be enabled.",
   );
   const slug = resolveRepoSlug(root);
-  return judgeComponent(root, config, slug, fetchComponent(root, slug, component));
+  return judgeComponent(root, config, slug, fetchComponent(root, slug, component), merge);
 }
 
 function judgeComponent(
@@ -915,6 +918,7 @@ function judgeComponent(
   config: ServoConfig,
   slug: { owner: string; name: string },
   parent: ComponentNode,
+  merge?: { tree: string; commit: string },
 ): ComponentScope {
   const component = parent.number;
   const { componentLabel } = config.github.board;
@@ -928,7 +932,8 @@ function judgeComponent(
     `Component #${component} has more sub-issues than Servo can read.`,
   );
 
-  const { specPath, content } = readSharedSpec(root, config, slug, parent);
+  const ref = `origin/${config.defaultBranch}`;
+  const { specPath, content } = readSharedSpec(root, config, slug, parent, merge?.tree);
   const keys = new Set(cardKeys(content));
   requireCondition(
     keys.size > 0,
@@ -956,13 +961,12 @@ function judgeComponent(
     `Component #${component} has no open card that ${specPath} names.`,
   );
 
-  const ref = `origin/${config.defaultBranch}`;
   return {
     component,
     title: parent.title.replace(/\s+/g, " ").trim(),
     specPath,
-    specBlob: git(root, "rev-parse", `${ref}:${specPath}`).trim(),
-    specUrl: `https://github.com/${slug.owner}/${slug.name}/blob/${git(root, "rev-parse", ref).trim()}/${specPath}`,
+    specBlob: git(root, "rev-parse", `${merge?.tree ?? ref}:${specPath}`).trim(),
+    specUrl: `https://github.com/${slug.owner}/${slug.name}/blob/${git(root, "rev-parse", merge?.commit ?? ref).trim()}/${specPath}`,
     cards,
     ruleFiles: parseSpec(content).headers.ruleFiles,
   };

@@ -50,7 +50,7 @@ import { stateDirectory } from "./workspace.ts";
 export { parseAgentSpec, type AgentSpec } from "./failover.ts";
 
 export type DispatchStep =
-  "plan" | "check-plan" | "task" | "review" | "fix-ci" | "fix-review" | "resolve";
+  "plan" | "check-plan" | "task" | "review" | "fix-ci" | "fix-review" | "fix" | "resolve";
 
 export interface PreparedDispatch {
   id: string;
@@ -87,6 +87,8 @@ export interface PrepareManifest {
 
 export interface PrepareOptions {
   step?: string;
+  /** The 1-based number of the run note that holds the fix the owner asked for. Only for `fix`. */
+  note?: number;
   agent?: string;
   now?: Date;
   findPr?: (root: string, run: Run) => PullRequestLike | null;
@@ -137,8 +139,19 @@ const DISPATCH_STEPS: readonly DispatchStep[] = [
   "review",
   "fix-ci",
   "fix-review",
+  "fix",
   "resolve",
 ];
+/** The steps at which every task is accepted and no other fix or merge comes first. */
+const OWNER_FIX_STEPS = new Set<string>([
+  "ask",
+  "publish",
+  "ci",
+  "review",
+  "ready",
+  "held",
+  "land",
+]);
 
 const SOURCE_PROMPTS_ROOT = fileURLToPath(new URL("../../prompts", import.meta.url));
 const BUNDLED_PROMPTS_ROOT = fileURLToPath(new URL("../prompts", import.meta.url));
@@ -149,8 +162,14 @@ const UNTRUSTED_OPEN = "<<<UNTRUSTED_DATA>>>";
 const UNTRUSTED_CLOSE = "<<<END_UNTRUSTED_DATA>>>";
 const SAFE_ROLE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const BUILTIN_REVIEWERS = new Set<string>(FULL_REVIEWERS);
-const TRAILER_ROLES = new Set<string>(["implementer", "ci-fixer", "review-fixer"]);
-const PORT_INJECTION_STEPS = new Set<DispatchStep>(["task", "fix-ci", "fix-review", "resolve"]);
+const TRAILER_ROLES = new Set<string>(["implementer", "ci-fixer", "review-fixer", "fixer"]);
+const PORT_INJECTION_STEPS = new Set<DispatchStep>([
+  "task",
+  "fix-ci",
+  "fix-review",
+  "fix",
+  "resolve",
+]);
 
 function isDispatchStep(value: string): value is DispatchStep {
   return (DISPATCH_STEPS as readonly string[]).includes(value);
@@ -513,7 +532,7 @@ function formatGuardrailsSection(
     lines.push(
       "- Implement only your assigned task, tick only that task's checkboxes in the final commit, include required `Skill-Applied:` trailers, and leave the working tree clean.",
     );
-  } else if (step === "fix-ci" || step === "fix-review") {
+  } else if (step === "fix-ci" || step === "fix-review" || step === "fix") {
     lines.push(
       "- Fix confirmed issues without skipping or weakening tests, leave plan checkboxes untouched, include required `Skill-Applied:` trailers, and leave the working tree clean.",
     );
@@ -626,6 +645,11 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     );
   }
 
+  requireCondition(
+    (requestedStepRaw === "fix") === (options?.note !== undefined),
+    "A fix that the owner asked for needs its run note, and no other step takes one: servo prepare fix --note <n>.",
+  );
+
   const run = loadActive(root);
   const waiting = waitingCard(root);
   const needsSlot =
@@ -654,7 +678,9 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
   if (requestedStepRaw !== undefined) {
     if (!isEarlyOverlapReview) {
       requireCondition(
-        requestedStepRaw === actualStep,
+        requestedStepRaw === "fix"
+          ? OWNER_FIX_STEPS.has(actualStep) && pendingTask(root, run) === null
+          : requestedStepRaw === actualStep,
         `Cannot prepare "${requestedStepRaw}" while the delivery run is at step "${actualStep}".`,
       );
     }
@@ -1135,6 +1161,71 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
       contextLines,
       briefText,
     });
+  } else if (step === "fix") {
+    const number = options!.note!;
+    const note = run.notes[number - 1];
+    requireCondition(note !== undefined, `The run has no note ${number}.`);
+    const contextLines = formatCommonContext(
+      root,
+      run,
+      config,
+      step,
+      dispatchHead,
+      mergeBase,
+      null,
+      "fix",
+      activePortBlock,
+    );
+    contextLines.push(
+      `- **ownerRequest:** note ${number}`,
+      "",
+      fenceUntrusted(`Fix That the Owner Asked For (note ${number})`, note),
+      "",
+      fenceUntrusted("Run Notes", run.notes.map((n, i) => `${i + 1}. ${n}`).join("\n")),
+    );
+
+    const agent = resolveRoleAgent(config, "fixer", {
+      cliOverride: cliAgentOverride,
+      resolveOverride: options?.overrides?.resolveAgent,
+      now: options?.now,
+    });
+    pushDispatch({
+      index: 1,
+      role: "fixer",
+      readOnly: false,
+      agent,
+      scope: "fix",
+      since: null,
+      isReviewer: false,
+      isUi: false,
+      skillsRole: "fixer",
+      contextLines,
+      briefText: readCanonicalPrompt(promptsRoot, "fixer.md"),
+    });
+
+    // `servo fix` goes by the files that the commits will change, which nobody knows yet.
+    ensureSpecsDir(root);
+    const withUi = resolveSkillsForRole(root, config, "fixer", {
+      isUi: true,
+      strictRequired: false,
+      repo: materializeRepoOpts,
+    });
+    const uiSkills = withUi.required.filter((skill) => skill.uiTriggered);
+    if (uiSkills.some((skill) => skill.source === "repo")) {
+      chmodSync(skillsMaterializeDir, 0o700);
+    }
+    if (uiSkills.length + withUi.missingRequired.length > 0) {
+      contextLines.push(
+        "",
+        `### Also Required If You Change a File Matching ${formatList(config.skills.uiGlobs)}`,
+        "",
+        ...uiSkills.map((skill) => `- \`${skill.name}\` [ui-triggered] — \`${skill.path}\``),
+        ...withUi.missingRequired.map(
+          ({ name }) =>
+            `- \`${name}\` isn't installed, so \`servo fix\` refuses such a change. Return \`blocked\` if you need one.`,
+        ),
+      );
+    }
   } else {
     requireCondition(currentStatus.next.step === "resolve", "No merge conflicts to prepare.");
     const { target, conflicts } = currentStatus.next;

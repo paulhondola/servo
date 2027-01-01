@@ -25,6 +25,7 @@ import {
 } from "../src/core/prepare.ts";
 import { endWaiting } from "../src/core/queue.ts";
 import {
+  fix,
   load,
   registerPhasePlan,
   round,
@@ -778,6 +779,100 @@ describe("prepare", () => {
     expect(resolveSpec).toContain("src/foo.ts");
     expect(resolveSpec).toContain("schema.json");
     expect(resolveSpec).toContain("# Merge Resolver");
+  });
+
+  describe("prepare fix, for a fix that the owner asked for", () => {
+    const NOTE = "The owner wants the empty list fixed in this PR";
+
+    /** A run whose tasks are done, with the owner's request as its second note. */
+    function finishedRun() {
+      const skillRoot = process.env.SERVO_SKILL_ROOTS!;
+      for (const name of ["find-cause", "polish"]) {
+        writeFile(join(skillRoot, name, "SKILL.md"), `# ${name}\nRead it.\n`);
+      }
+      const { root } = initRepoWithOrigin({
+        configToml: [
+          "schema_version = 1",
+          "[skills]",
+          'ui_globs = ["ui/**"]',
+          "[skills.required]",
+          'fixer = ["find-cause"]',
+          'implementer_ui = ["polish"]',
+          "",
+        ].join("\n"),
+      });
+      const open = samplePlan("### Task 1: Init\n- [ ] Build\n");
+      createBranchWithArtifact(root, "feat/owner-fix", "docs/plans/sample.md", open, "fast");
+      const run = start(root, "docs/plans/sample.md");
+      const done = open.replace("[ ]", "[x]");
+      const doneHead = commitFile(root, "docs/plans/sample.md", done, "done task 1");
+      const gap = "Known gap: a gap. Today: fine. After this change: worse.";
+      save(root, { ...run, head: doneHead, notes: [gap, NOTE] });
+      return { root, findPr: () => makeOpenPr(doneHead) };
+    }
+
+    /** The trailers that the brief asks for, as a fixer would write them. */
+    function trailers(brief: string, names: string[]): string {
+      return names
+        .map((name) => {
+          expect(brief).toContain(`\`${name}\``);
+          return `Skill-Applied: ${name} | applied | read it and followed its steps here`;
+        })
+        .join("\n");
+    }
+
+    test("the brief names the note and every skill that servo fix wants", () => {
+      const { root, findPr } = finishedRun();
+      const manifest = prepare(root, { step: "fix", note: 2, findPr });
+      const [dispatch] = manifest.batches.flat();
+      expect(dispatch).toMatchObject({ role: "fixer", readOnly: false, scope: "fix" });
+      expect(dispatch!.skills.required.map(({ name }) => name)).toEqual(["find-cause"]);
+      const brief = readFileSync(dispatch!.specFile, "utf8");
+      expect(brief).toContain("# Fixer");
+      expect(brief).toContain("- **ownerRequest:** note 2");
+      expect(brief.split(NOTE)).toHaveLength(3);
+
+      const message = (names: string[]) => `fix\n\n${trailers(brief, names)}`;
+      commitFile(root, "src/list.ts", "export {};\n", message(["find-cause"]));
+      expect(fix(root).head).toBe(head(root));
+      commitFile(root, "ui/list.css", "a {}\n", message(["find-cause"]));
+      expect(() => fix(root)).toThrow(/"polish"/);
+      git(root, "commit", "--amend", "-m", message(["find-cause", "polish"]));
+      expect(fix(root).head).toBe(head(root));
+    });
+
+    test("it goes on without a UI skill that isn't installed, and names it", () => {
+      const { root, findPr } = finishedRun();
+      rmSync(join(process.env.SERVO_SKILL_ROOTS!, "polish"), { recursive: true });
+      const manifest = prepare(root, { step: "fix", note: 2, findPr });
+      const brief = readFileSync(manifest.batches.flat()[0]!.specFile, "utf8");
+      expect(brief).toMatch(/`polish` isn't installed/);
+    });
+
+    test("it is refused without the owner's note and while another step comes first", () => {
+      const { root, findPr } = finishedRun();
+      expect(() => prepare(root, { step: "fix", findPr })).toThrow(/--note/);
+      expect(() => prepare(root, { step: "fix", note: 3, findPr })).toThrow(/no note 3/);
+      expect(() => prepare(root, { step: "ci", note: 2, findPr })).toThrow();
+      expect(() => prepare(root, { step: "review", note: 2, findPr })).toThrow(/--note/);
+
+      const run = load(root)!;
+      save(root, { ...run, ci: { head: run.head, result: "failed", runId: 1, attempt: 1 } });
+      expect(() => prepare(root, { step: "fix", note: 2, findPr })).toThrow(/"fix-ci"/);
+      save(root, { ...run, update: { target: "abc1234", conflicts: ["a"] } });
+      expect(() => prepare(root, { step: "fix", note: 2, findPr })).toThrow(/"resolve"/);
+      save(root, run);
+      commitFile(root, "src/more.ts", "export {};\n", "not accepted");
+      expect(() => prepare(root, { step: "fix", note: 2, findPr })).toThrow(/"check-fix"/);
+    });
+
+    test("it is refused while a task is open", () => {
+      const { root } = initRepoWithOrigin();
+      const plan = samplePlan("### Task 1: Init\n- [ ] Build\n");
+      createBranchWithArtifact(root, "feat/open", "docs/plans/sample.md", plan, "fast");
+      save(root, { ...start(root, "docs/plans/sample.md"), notes: [NOTE] });
+      expect(() => prepare(root, { step: "fix", note: 1 })).toThrow(/"task"/);
+    });
   });
 
   test("prepare refuses step mismatches, missing required skills, missing extra reviewer briefs, and unaccepted commits post-planBlob", () => {
