@@ -215,12 +215,20 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
   },
   {
     name: "prepare",
-    usage: "servo prepare [step|retro] [--agent <spec>] [--selector <plan|PR>] [--no-orca]",
+    usage:
+      "servo prepare [step|retro] [--agent <spec>] [--note <n>] [--selector <plan|PR>] [--no-orca]",
     summary: "Render worker dispatch specs, apply quota failover, and inject leased port env vars.",
     requiresClaim: true,
     requiresGitRepo: true,
     mutatesState: true,
     subcommands: [
+      {
+        name: "fix",
+        usage: "servo prepare fix --note <n> [--agent <spec>]",
+        summary:
+          "Render the brief for a fix that the owner asked for in run note <n>, once every task is accepted, with the skills that servo fix will require.",
+        flags: ["--note <n>", "--agent <spec>"],
+      },
       {
         name: "retro",
         usage: "servo prepare retro [--selector <plan|PR>] [--agent <id>] [--no-orca]",

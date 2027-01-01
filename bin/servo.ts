@@ -1096,9 +1096,10 @@ function parseSkillsArgs(rest: string[], usage: string): { role?: string; isUi: 
   return { ...(role !== undefined ? { role } : {}), isUi };
 }
 
-function parsePrepareArgs(rest: string[]): { step?: string; agent?: string } {
-  const usage = "Usage: servo prepare [step] [--agent <spec>].";
+function parsePrepareArgs(rest: string[]): { step?: string; agent?: string; note?: number } {
+  const usage = "Usage: servo prepare [step] [--agent <spec>] [--note <n>].";
   let step: string | undefined;
+  let note: number | undefined;
   let agent: string | undefined;
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i]!;
@@ -1109,6 +1110,13 @@ function parsePrepareArgs(rest: string[]): { step?: string; agent?: string } {
       i += 1;
       continue;
     }
+    if (arg === "--note") {
+      const value = rest[i + 1] ?? "";
+      requireCondition(/^[1-9]\d*$/.test(value), usage);
+      note = Number(value);
+      i += 1;
+      continue;
+    }
     requireCondition(!arg.startsWith("--"), `Unknown option for prepare: ${arg}. ${usage}`);
     requireCondition(step === undefined, usage);
     step = arg;
@@ -1116,6 +1124,7 @@ function parsePrepareArgs(rest: string[]): { step?: string; agent?: string } {
   return {
     ...(step !== undefined ? { step } : {}),
     ...(agent !== undefined ? { agent } : {}),
+    ...(note !== undefined ? { note } : {}),
   };
 }
 
@@ -1719,12 +1728,13 @@ async function main(): Promise<void> {
         );
         return;
       }
-      const { step, agent } = parsePrepareArgs(rest);
+      const { step, agent, note } = parsePrepareArgs(rest);
       try {
         const manifest = withClaim(root, token, () => {
           const prepared = prepare(root, {
             step,
             agent,
+            note,
             findPr,
             promptsRoot: resolve(import.meta.dir, "..", "prompts"),
           });
