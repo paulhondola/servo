@@ -279,7 +279,8 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
   {
     name: "note",
     usage: "servo note <text>",
-    summary: "Append a structured operator or coordinator note to the active delivery run.",
+    summary:
+      'Append a structured operator or coordinator note to the active delivery run. A known gap has the form "Known gap: <problem>. Today: <what happens now>. After this change: <what will happen>."',
     requiresClaim: true,
     requiresGitRepo: true,
     mutatesState: true,

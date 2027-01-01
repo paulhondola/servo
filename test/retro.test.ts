@@ -3160,17 +3160,49 @@ describe("auditRetro claim matching", () => {
     expect(result.warnings.join()).toMatch(/testing review .*no new brief was prepared at h0/);
   });
 
-  test("two briefs with one recorded dispatch keep the claim", () => {
+  test("a dispatch counts once, with the brief it started from, however often its brief was prepared", () => {
+    const withSkill = (name: string): Event => {
+      const event = prepared("task", "implementer", "h0");
+      const [dispatch] = (event.outcome as { dispatches: Event[] }).dispatches;
+      dispatch!.requiredSkills = [{ name, path: `/trusted/skills/${name}/SKILL.md` }];
+      return event;
+    };
+    const result = auditHistory(() => [
+      withSkill("early"),
+      withSkill("tdd"),
+      recorded("d1", "task", "implementer", "h0"),
+      withSkill("late"),
+      accepted(["task", "1"], "h1", "not_applicable"),
+    ]);
+    expect(rows(result)).toEqual([["d1", "not_applicable", "not_applicable_claimed"]]);
+    expect(result.dispatches[0]!.skills.map(({ name }) => name)).toEqual(["tdd"]);
+    expect(result.summary).toMatchObject({ dispatchesAudited: 1, notApplicableClaimed: 1 });
+  });
+
+  test("briefs without a recorded dispatch each keep their row", () => {
     const result = auditHistory(() => [
       prepared("task", "implementer", "h0"),
       prepared("task", "implementer", "h0"),
-      recorded("d1", "task", "implementer", "h0"),
-      accepted(["task", "1"], "h1", "not_applicable"),
     ]);
-    expect(rows(result)).toEqual([
-      ["d1", "not_applicable", "not_applicable_claimed"],
-      ["d1", "not_applicable", "not_applicable_claimed"],
-    ]);
+    expect(result.dispatches.map(({ dispatchId }) => dispatchId)).toEqual([null, null]);
+  });
+
+  test("a later commit's not_applicable doesn't hide that the task applied the skill", () => {
+    const result = auditHistory(
+      ({ run, wt }) => {
+        const commit = (name: string, claim: string) =>
+          commitFile(wt, `src/${name}.ts`, "", `${name}\n\nSkill-Applied: tdd | ${claim}`);
+        commit("code", "applied | wrote seven tests that failed first");
+        const h1 = commit("wrap", "not_applicable | this commit only wraps a line");
+        return [
+          prepared("task", "implementer", run.head),
+          recorded("d1", "task", "implementer", run.head),
+          accepted(["task", "1"], h1),
+        ];
+      },
+      ["d1"],
+    );
+    expect(rows(result)).toEqual([["d1", "applied", "verified"]]);
   });
 
   test("a claim from commits no brief started from is reported as untied", () => {

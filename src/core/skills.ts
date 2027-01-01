@@ -1262,7 +1262,9 @@ export function checkAllSkills(
 /**
  * Parse `Skill-Applied: <name> | <status> | <evidence>` commit trailers across commits.
  * Processes lines in order so oldest-to-newest input (e.g. `git log --reverse --format=%B`)
- * lets later commits overwrite earlier entries for the same skill name.
+ * lets later commits overwrite earlier entries for the same skill name. Only a `not_applicable`
+ * doesn't overwrite an `applied`: the skill was used for an earlier part of the same work. An
+ * `applied` whose evidence the gate refuses gives way, because a worker can't amend its commit.
  */
 export function parseSkillTrailers(commitMessages: string): SkillEvidenceEntry[] {
   const bySkill = new Map<string, SkillEvidenceEntry>();
@@ -1275,6 +1277,15 @@ export function parseSkillTrailers(commitMessages: string): SkillEvidenceEntry[]
     const status = (match[2]?.trim() ?? "").toLowerCase();
     const evidence = match[3]?.trim() ?? "";
     if (name.length === 0) {
+      continue;
+    }
+    const earlier = bySkill.get(name);
+    if (
+      status === "not_applicable" &&
+      earlier?.status === "applied" &&
+      !PLACEHOLDER_EVIDENCE.test(earlier.evidence) &&
+      earlier.evidence.replace(/\s+/g, "").length >= MIN_EVIDENCE_CHARS
+    ) {
       continue;
     }
     bySkill.set(name, {

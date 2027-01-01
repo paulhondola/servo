@@ -656,7 +656,8 @@ describe("servo delivery state machine", () => {
     };
     expect(status(root, () => pr)?.next).toEqual({ step: "ci" });
 
-    const gap = "Known gap: a 4 MiB line peaks at 442 MiB of memory. Breaks: none";
+    const gap =
+      "Known gap: memory for a 4 MiB line. Today: it peaks at 40 MiB. After this change: it peaks at 442 MiB. Breaks: none";
     note(root, gap);
     expect(status(root, () => pr)).toMatchObject({
       next: { step: "ci" },
@@ -684,9 +685,56 @@ describe("servo delivery state machine", () => {
     expect(status(root, () => pr)?.undecided).toBeUndefined();
 
     // What the change should do is open here, so nothing can be reviewed yet.
-    note(root, "Differs from the spec: the limit is 8 MiB. Known gap: it is slow.");
+    note(
+      root,
+      "Differs from the spec: the limit is 8 MiB. Known gap: it is slow. Today: 1 s. After this change: 3 s.",
+    );
     save(root, { ...loadActive(root), ci: null });
     expect(status(root, () => pr)?.next.step).toBe("ask");
+  });
+
+  test("a known gap must say what happens today and after the change, and one saved in the old form can still be decided", () => {
+    const { root } = createRepoWithOrigin();
+    git(root, "checkout", "-b", "feat/gap-form");
+    commitFile(root, "docs/plans/demo.md", planMarkdown(), "add plan");
+    recordApproval({
+      root,
+      artifactPath: "docs/plans/demo.md",
+      mode: "fast",
+      autoMerge: false,
+      allowedRuleFiles: [],
+      source: "chat",
+    });
+    start(root, "docs/plans/demo.md");
+
+    const good = "Known gap: a long line. Today: it is refused. After this change: it takes 3 s.";
+    const form =
+      /^A known gap must say[^\n]*"Known gap: <problem>\. Today: <[^\n]*>\. After this change: <[^\n]*>\."$/;
+    for (const refused of [
+      "Known gap: a long line takes 3 s.",
+      "Known gap: a long line. Today: it is refused.",
+      "Known gap: a long line. After this change: it takes 3 s.",
+      "Known gap: a long line. Today: . After this change: it takes 3 s.",
+      "Known gap: a long line. Today: it is refused. After this change: .",
+      "Known gap: Today: it is refused. After this change: it takes 3 s.",
+      // Each gap in one note needs both.
+      `${good} Known gap: a second one.`,
+      `Known gap: a first one. ${good}`,
+    ]) {
+      expect(() => note(root, refused), refused).toThrow(form);
+    }
+    expect(loadActive(root).notes).toEqual([]);
+
+    note(root, good);
+    note(root, good.replaceAll(". ", ".\n"));
+    expect(loadActive(root).notes).toHaveLength(2);
+
+    const run = loadActive(root);
+    save(root, { ...run, notes: [...run.notes, "Known gap: an old note."] });
+    expect(openDifferences(loadActive(root))).toEqual([1, 2, 3]);
+    // An answer may quote the gap.
+    note(root, 'Decided 3: owner: accepted "Known gap: an old note."');
+    expect(openDifferences(loadActive(root))).toEqual([1, 2]);
   });
 
   test("registerPhasePlan binds workspace phase.json when run inside a linked worktree", () => {

@@ -712,6 +712,20 @@ describe("Layer 2 structured skill evidence gates", () => {
     ]);
   });
 
+  test("parseSkillTrailers keeps an applied claim over a later not_applicable, unless the gate would refuse its evidence", () => {
+    const parse = (...claims: string[]) =>
+      parseSkillTrailers(claims.map((claim) => `Skill-Applied: tdd | ${claim}`).join("\0"))[0];
+    const applied = "applied | wrote the failing test first";
+    const skipped = "not_applicable | this commit only wraps a line";
+    expect(parse(applied, skipped)?.status).toBe("applied");
+    expect(parse(skipped, applied)?.status).toBe("applied");
+    // A worker can't amend, so a later commit has to be able to correct a refused claim.
+    expect(parse("applied | done", skipped)?.status).toBe("not_applicable");
+    expect(parse("applied | too short", skipped)?.status).toBe("not_applicable");
+    // A claim of a later commit that is still wrong doesn't go unnoticed.
+    expect(parse(applied, "applied | done")?.evidence).toBe("done");
+  });
+
   test("validateSkillEvidence accepts concrete applied evidence and refuses missing skills, placeholder text, and unjustified not_applicable on UI diffs", () => {
     const tdd: ResolvedSkill = {
       name: "superpowers:test-driven-development",
