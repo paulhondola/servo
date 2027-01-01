@@ -292,10 +292,12 @@ Replaces Groundly's single-session `phase-lead` multiplexer (and rigid batch wav
 
 **Parking.** A card whose next step needs its owner is set aside with `servo park --item <id> --why <text>`. That releases its ports, surfaces and landing lock, and it uses no slot. Its worktree and writer claim stay, and `servo prepare` refuses to give it workers. After the answer, `servo unpark` continues it if a slot is free, and otherwise marks it as answered. An answer to `servo land --ask` needs no `unpark`: `Merge` ends the waiting at once, because landing needs no workers, and after `Not now` the card rests until the owner merges or closes the PR. `servo park … --rest` does the same for a card that its owner wants left alone. `servo unpark` gives a card two new tries.
 
+**Queued starts.** `servo start` counts the slots and saves the run in one transaction. If no slot is free and `servo next` didn't reserve the start, the run is queued: it waits like a card that was answered at that moment, uses no slot and gets no workers, and the output has `waiting` with the reason. `servo next` continues it, or `servo unpark` does once a slot is free. In a worktree that isn't registered the start is refused instead, because `servo next` can't see its run. `servo start --now` starts or continues a run without a slot. It is only for an owner who asks for it, and it never stands in for an answer.
+
 **Choosing the next work.** `servo next` reads GitHub, Orca and git first, and any failure to read is a refusal, never "nothing to do". Then it picks one action and reserves it in one transaction, so two chats never get the same one. The first that applies wins:
 
-1. `resume` a card whose owner answered, if a slot is free. The oldest answer goes first. An answer that woke no chat counts after ten minutes.
-2. `resume` a stalled card: Servo's own run, not waiting, without a live worker, and silent for 60 minutes. The 60 minutes start again after a gap in the checks and after a cooldown of both agents. A run started by hand is never resumed.
+1. `resume` a card whose owner answered, or a queued start, if a slot is free. The oldest answer goes first. An answer that woke no chat counts after ten minutes.
+2. `resume` a stalled card: Servo's own run, not waiting, without a live worker, and silent for 60 minutes. The 60 minutes start again after a gap in the checks and after a cooldown of both agents. A run started by hand is resumed only if it was queued.
 3. Report a card as `stuck` when two tries to start or resume it failed.
 4. `record-answer` for a posted approval question that the owner answered and no chat recorded, and `ask-approval` for a component with a Ready card that no approval covers, once per version.
 5. `start` a Ready card by priority, then number. It needs a free slot, fewer than three cards waiting unanswered, an approval that covers it, and no exclusive label shared with a card at work.
@@ -309,7 +311,7 @@ A start reuses only a worktree that is registered for the card or that an earlie
 
 A scheduled job runs `servo next --check` as its precheck: exit `0` starts a chat and `1` doesn't. Every check records its start before it reads anything and its result at the end, so a stopped check counts as failed. After three failures in a row the next failing check exits `0`, and `servo next` returns one `error` action with the reason. The same error isn't raised again until a check succeeds. A check that can't record itself exits `0`. `servo fleet` and `servo next --dry-run` show each job's last check, a job whose chats don't come, gaps of more than an hour, and failed tries of the last 24 hours.
 
-A running card holds a slot until it waits or is done. A run that a person started by hand holds one only while its history has an entry from the last 60 minutes.
+A running card holds a slot until it waits or is done. A run that a person started by hand needs a free slot too, unless it was started with `--now`, and holds one only while its history has an entry from the last 60 minutes.
 
 ### 4.4 Two-Tier `/retro` (Governed Self-Improvement)
 

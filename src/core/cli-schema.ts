@@ -177,11 +177,15 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
   },
   {
     name: "start",
-    usage: "servo start [<spec-or-plan>] [--accept [--new-spec]]",
+    usage: "servo start [<spec-or-plan>] [--now | --accept [--new-spec]]",
     summary: "Start an autonomous delivery run from an approved spec or plan.",
     requiresClaim: true,
     requiresGitRepo: true,
     mutatesState: true,
+    notes: [
+      "While every slot is in use, the run is queued and the output has waiting: servo next continues it.",
+      "--now starts or continues it without a slot. Use it only when the owner asks for it.",
+    ],
   },
   {
     name: "status",

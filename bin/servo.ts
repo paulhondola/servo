@@ -30,6 +30,7 @@ import { listOrcaWorkers } from "../src/adapters/orca.ts";
 import { checkNext, nextAction, previewNext } from "../src/core/check.ts";
 import { gatherFacts, releaseFix, retryAction, settlePosted } from "../src/core/next.ts";
 import { park, unpark } from "../src/core/park.ts";
+import { waitingCard } from "../src/core/queue.ts";
 import { land, landAnswer, landAsk, update } from "../src/core/land.ts";
 import { parsePlan, parseSpec } from "../src/core/plan.ts";
 import { prepare, prepareRetro, summarizePrepareOutcome } from "../src/core/prepare.ts";
@@ -1620,11 +1621,13 @@ async function main(): Promise<void> {
     }
 
     case "start": {
+      const usage = "Usage: servo start [<spec-or-plan>] [--now | --accept [--new-spec]].";
       const { artifactPath, flags } = parseOptionalArtifactAndFlags(
         rest,
-        ["--accept", "--new-spec"],
-        "Usage: servo start [<spec-or-plan>] [--accept [--new-spec]].",
+        ["--now", "--accept", "--new-spec"],
+        usage,
       );
+      requireCondition(!flags.has("--now") || flags.size === 1, usage);
       const result = runGuarded(root, token, argv, () => {
         if (artifactPath !== undefined) {
           const local = phaseWorkspace(root);
@@ -1635,6 +1638,7 @@ async function main(): Promise<void> {
         const started = start(root, artifactPath, {
           accept: flags.has("--accept"),
           newSpec: flags.has("--new-spec"),
+          skipQueue: flags.has("--now"),
         });
         const local = phaseWorkspace(root);
         if (local) {
@@ -1646,7 +1650,8 @@ async function main(): Promise<void> {
         }
         return started;
       });
-      printJson(result);
+      const waiting = waitingCard(root);
+      printJson({ ...result, ...(waiting ? { waiting } : {}) });
       return;
     }
 

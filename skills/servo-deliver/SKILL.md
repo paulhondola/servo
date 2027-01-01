@@ -25,12 +25,20 @@ Follow the guide's exact flags. Never guess unsupported Orca CLI syntax.
    servo claim acquire deliver <session-id>
    ```
 3. Verify the run state or start it from the green-flagged artifact:
+
    ```text
    servo status
    servo start [<spec-or-plan>]
    ```
+
    (Use `servo start --accept` only after the human explicitly confirms an intentional change or merge conflict resolution, or where **A newer version of the spec** in §3 says so.)
+   If the output has `waiting`, the run gets no workers yet:
+   - If `answeredAt` is `null` or `rests` is `true`, the card waits for its owner: see **Waiting cards** in §5.
+   - Otherwise it needs a slot. In a Bot chat, bind your Item first (§5), so that the same chat is woken. Then run `servo unpark`, and go on if it prints `resumed: true`. On `resumed: false`, tell the human that the run is queued, and end your turn.
+   - `servo start --now` goes on without a slot. Use it only if the human asks for it in this chat.
+
    If `servo start` says that the spec has items for several cards, register this worktree's card with the command it prints, then start again. Ask the human if you can't tell which card it is.
+
 4. Acquire the worktree's disjoint port block before writable execution tasks so `servo prepare` injects `SERVO_PORT_BASE`, `SERVO_PORT_COUNT`, `SERVO_PORTS`, and `SERVO_PORT_0..N-1`:
    ```text
    servo lease acquire ports

@@ -628,6 +628,10 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
   const run = loadActive(root);
   const waiting = waitingCard(root);
   requireCondition(
+    !waiting?.answeredAt || waiting.rests,
+    "This card waits for a free slot. End your turn: servo next continues it, or run servo unpark once a slot is free.",
+  );
+  requireCondition(
     waiting === null,
     `This card waits for the owner: ${waiting?.why} Run servo unpark after the answer.`,
   );

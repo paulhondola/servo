@@ -381,6 +381,11 @@ describe("skills/ global Orca skills", () => {
     expect(deliver).toContain("**Lands after:**");
     expect(deliver).toMatch(/land:<repoRoot>|land` lock/i);
     expect(deliver).toContain("wakeAt");
+    const startStep = deliver.slice(deliver.indexOf("3. Verify the run state"));
+    const waitingRule = startStep.slice(0, startStep.indexOf("\n4. "));
+    for (const text of ["`waiting`", "servo unpark", "servo start --now"]) {
+      expect(waitingRule).toContain(text);
+    }
     expect(deliver).not.toContain("gh issue create");
 
     for (const [name, content] of [
@@ -474,6 +479,7 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
       "servo next --posted",
       "servo next --retry",
       "servo park --item",
+      "servo start --now",
       "servo unpark",
       "--for 45m",
     ]) {

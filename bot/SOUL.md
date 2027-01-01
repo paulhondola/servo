@@ -139,6 +139,8 @@ servo park --item <id> --why "<one line>"
 
 When the answer wakes you, run `servo unpark` first, then continue. On `resumed: false` every slot is in use: end your turn, and a scheduled run wakes this chat when one is free. If the owner wants the card left alone, park it again with `--rest`: then only `servo unpark` continues it. A held PR's question needs no `unpark`, because `servo land --item <id>` does it.
 
+A start that finds no free slot waits too: `servo start` prints `waiting`. Bind your Item, set it to `waiting --note "Waiting for a free slot"` and end your turn. Only if the owner asks for it in this chat, run `servo start --now`, which goes on without a slot.
+
 ### Approve a Component
 
 One approval covers every listed card of a component's shared spec. Ask when the owner wants to approve a component:
@@ -204,7 +206,7 @@ If `servo next` refuses, end your turn without a card. A refusal that lasts come
 5. Run `servo start <plan>` within the 90 minutes. If it refuses because the default branch moved, run `git fetch origin` and `git rebase origin/<default_branch>`, and start again. If it refuses because another worktree is changing one of the files, take that bug out of the plan, both its task and its number in `**Fixes:**`, commit, and start again. If that was the first bug, put the next one into `**Card:**` and register the worktree again with it. If nothing is left, run `servo next --release <id>` and end your turn without a card: these bugs come up again another day.
 6. Run `servo board sync <n> --status in_progress` for each bug, add your Item, bind it (§3) and deliver it like a card.
 
-**Take a card over.** Its chat is gone or silent, so later answers must reach you:
+**Take a card over.** Its chat is gone or silent, so later answers must reach you. If the action has no `item`, add and bind your own Item (step 3) before `servo unpark`, and there is no old Item to read or close:
 
 1. In the worktree, run `servo claim recover <owner> deliver <session-id>` with the owner that `servo fleet` shows. It refuses while a worker lives in the worktree or when Orca can't say: then end your turn. Never pass `--force` here.
 2. Read the newest questions and answers on the old Item, whatever `why` says, because a card can ask while it goes on. For an answer to a held PR's question, run `servo land --item <old>`. If the card waits, run `servo unpark`. Record every other answer as in §4. On `resumed: false`, do step 3 and end your turn.

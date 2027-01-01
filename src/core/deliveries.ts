@@ -58,8 +58,8 @@ export function deliveries(
 
 /**
  * Count the slots in use: running cards that don't wait, and reservations whose card isn't running
- * yet. A run started by hand holds its slot only while something happens in it. `except` names a
- * worktree whose own reservation doesn't count.
+ * yet. A run started by hand holds its slot only while something happens in it, and its first history
+ * entry follows right after its start. `except` names a worktree whose own reservation doesn't count.
  */
 export function usedSlots(
   runs: readonly Delivery[],
@@ -71,7 +71,8 @@ export function usedSlots(
     (run) =>
       !run.waiting &&
       (run.own ||
-        (run.lastEntryAt !== null && now.getTime() - Date.parse(run.lastEntryAt) < QUIET_MS)),
+        run.lastEntryAt === null ||
+        now.getTime() - Date.parse(run.lastEntryAt) < QUIET_MS),
   );
   const reserved = queue.actions.filter((action) => {
     if (!isLive(action, now) || (except !== undefined && action.worktree === except)) {

@@ -157,7 +157,9 @@ function unfinishedFix(runs: readonly Delivery[]): Delivery | undefined {
 function freshQuestion(runs: readonly Delivery[], now: Date): Delivery | undefined {
   return runs.find(
     ({ waiting }) =>
-      waiting && !waiting.rests && now.getTime() - Date.parse(waiting.parkedAt) < FRESH_QUESTION_MS,
+      waiting?.item &&
+      !waiting.rests &&
+      now.getTime() - Date.parse(waiting.parkedAt) < FRESH_QUESTION_MS,
   );
 }
 
@@ -213,7 +215,7 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
   const answered = new Map<string, string>();
   const unreadable: Skipped[] = [];
   for (const { worktree, card, waiting } of runs) {
-    if (!waiting || waiting.answeredAt || waiting.rests) {
+    if (!waiting?.item || waiting.answeredAt || waiting.rests) {
       continue;
     }
     const answer = answeredAt(waiting.item, runner);
