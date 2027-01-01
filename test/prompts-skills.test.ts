@@ -524,7 +524,7 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
       expect(readPrompt(path), path).toMatch(/no worse than[^\n]*no money[^\n]*no invariant/);
     }
     // The form isn't one that stops the run.
-    const form = /`(Not asked: [^`]*)`/.exec(rule)![1]!;
+    const form = /"(Not asked: [^"]*)"/.exec(rule)![1]!;
     expect(form).not.toMatch(/Known gap:|Differs from the spec:/);
     expect(readPrompt("prompts/implementer.md")).toContain("starts with `Not asked:`");
   });

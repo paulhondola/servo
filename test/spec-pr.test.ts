@@ -139,6 +139,7 @@ case "$1 $2" in
   "run list") cat '${bin}/runs.json' ;;
   "pr merge")
     grep -q "\\"headRefOid\\":\\"$6\\"" '${bin}/pr.json' || { echo 'head moved' >&2; exit 1; }
+    [ ! -x '${bin}/before-merge' ] || '${bin}/before-merge' || exit 1
     git fetch -q origin main && tree=$(git merge-tree --write-tree origin/main "$6") || exit 1
     git push -q origin "$(git commit-tree "$tree" -p origin/main -p "$6" -m merge)":refs/heads/main || exit 1
     sed 's/"OPEN"/"MERGED"/' '${bin}/pr.json' > '${bin}/pr.tmp' && mv '${bin}/pr.tmp' '${bin}/pr.json' ;;
@@ -303,6 +304,31 @@ describe("a spec pull request that one answer merges and approves", () => {
     const ask = specPrAsk(root, 7, PR);
     pushMain("src/code.ts", "export const code = 2;\n");
     expect(specPrAnswer(root, 7, PR, "3", answers(ask)).decision).toBe("approved");
+  });
+
+  test("a spec that changes between the check and the merge isn't approved, then or later", () => {
+    const { root, author, bin, scope, merges } = createSpecPr();
+    const ask = specPrAsk(root, 7, PR);
+    const other = makeTempDir("servo-spec-pr-other-");
+    git(other, "clone", "-q", git(root, "remote", "get-url", "origin").trim(), ".");
+    git(other, "config", "user.name", "Other User");
+    git(other, "config", "user.email", "other@example.com");
+    write(other, SPEC, specText().replace("# Shared Spec", "# Shared Spec, newer"));
+    commit(other, "change the spec too");
+    writeFileSync(
+      join(bin, "before-merge"),
+      `#!/bin/sh\ncd '${other}' && git push -q origin main\n`,
+    );
+    chmodSync(join(bin, "before-merge"), 0o755);
+
+    const answer = () => specPrAnswer(root, 7, PR, "3", answers(ask));
+    expect(answer).toThrow(/is merged, but component #7 changed meanwhile/);
+    expect(merges()).toHaveLength(1);
+    const merged = scope();
+    expect(merged.specBlob).not.toBe(git(author, "rev-parse", `HEAD:${SPEC}`).trim());
+    expect(answer).toThrow(/no question with code/);
+    expect(componentState(root, merged)).toBeNull();
+    expect(findApproval(root, "x", SPEC, merged.specBlob, "full", "card-a, #11")).toBeNull();
   });
 
   const refusedFiles: [string, (root: string) => void, RegExp][] = [

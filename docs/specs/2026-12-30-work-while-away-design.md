@@ -138,7 +138,7 @@ An approval is for an exact spec version and an exact list of cards. It stores: 
 | --------------------------------------------------------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `servo greenflag --component <n>`                                     | Paul, in a terminal        | Shows the summary, asks for `y`, records `tty`                                                                   |
 | `servo greenflag --component <n> --ask`                               | Servo bot                  | Prints the comment, the question and the options for a "Needs you" card, and records that this version was asked |
-| `servo greenflag --component <n> --pr <pr> --ask`, then `--item <id>` | Servo bot                  | The same for an open spec PR: one answer merges it and approves the version it brings (§5.4)                     |
+| `servo greenflag --component <n> --pr <pr> --ask`, then `--item <id>` | Servo bot                  | For an open spec PR: one answer merges it and approves its version (§5.4). Asking is not recorded                |
 | `servo greenflag --component <n> --item <id>`                         | Servo bot, after an answer | Verifies the answer (§5.3) and records `phone`                                                                   |
 
 The summary names the component, the cards, the spec with a link, and the rule files. The question ends in an 8-character code made from everything in §5.1 that the approval pins. The options are `Approve` and `Not now`. `Not now` is recorded, and Servo does not ask again for that version.

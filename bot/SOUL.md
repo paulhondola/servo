@@ -151,7 +151,7 @@ One approval covers every listed card of a component's shared spec. Ask when the
    ```
 3. When the answer wakes you, run `servo greenflag --component <n> --item <id>`. It reads the answer from Orca itself. If it refuses, report the reason and, if the component changed, ask again from step 1. Never record the approval another way.
 
-**A spec PR that one answer merges and approves:** when an answer of the owner changes a component's spec, open the PR at once (`servo-deliver`, "A newer version of the spec"). When its CI has passed, do the three steps above with the PR:
+**A spec PR that one answer merges and approves:** when an answer of the owner changes a component's spec, open the PR at once (`servo-deliver`, "A newer version of the spec"). If its CI still runs and nothing else can be done on the card, wait for it: run `orca automations watch-pr <spec-pr-ref> --bot <me> --for 45m --runs-in chat --prompt "In <worktree-path>, for item <id>: if CI of the spec PR passed, ask its question as §4 of your playbook says."`, link it, set the Item to `waiting`, and arm it again on each wake until CI has finished. When CI has passed, do the three steps above with the PR:
 
 - Ask with `servo greenflag --component <n> --pr <pr> --ask`. If there is a second PR for rule files, add one line with the link of the second PR to the comment, and say that the owner merges it by hand. The comment may have this line, but never change the question or its options.
 - Record with `servo greenflag --component <n> --pr <pr> --item <id>`. It merges the PR at the commit you asked about and approves the version that it brings.
