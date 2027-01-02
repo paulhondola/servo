@@ -259,6 +259,19 @@ describe("prompts/ canonical provider-neutral library", () => {
     );
   });
 
+  test("plans and follow-up briefs use the test runs that the repository names, but never the full suite per task", () => {
+    const planner = readPrompt("prompts/planner.md");
+    expect(planner).toMatch(
+      /`AGENTS\.md` or `CLAUDE\.md` names a test run for each task[^\n]*exact command and its parallel options[^\n]*Never order the full test suite inside every task/,
+    );
+    expect(readPrompt("prompts/plan-checker.md")).toMatch(
+      /names for each task isn't too broad, unless it is the full suite/,
+    );
+    expect(readPrompt("skills/servo-deliver/SKILL.md")).toMatch(
+      /brief that you write yourself[^\n]*test commands exactly as the repository's `AGENTS\.md`/,
+    );
+  });
+
   test("a fix beside running jobs reads the failed jobs again, and a known flake starts no second fixer", () => {
     const deliver = readPrompt("skills/servo-deliver/SKILL.md");
     for (const content of [deliver, readPrompt("prompts/ci-fixer.md")]) {
