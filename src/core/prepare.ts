@@ -609,6 +609,7 @@ function formatGuardrailsSection(
   } else if (step === "fix-ci" || step === "fix-review" || step === "fix") {
     lines.push(
       "- Fix confirmed issues without skipping or weakening tests, leave plan checkboxes untouched, include required `Skill-Applied:` trailers, and leave the working tree clean.",
+      "- Leave the text of the approved plan as it is. If a decision replaces a sentence of it, say so in your report, so that it is saved as a run note, and in the commit message.",
     );
   } else if (step === "resolve") {
     lines.push(
