@@ -1147,6 +1147,26 @@ describe("prepare", () => {
       expect(fix(root).head).toBe(head(root));
     });
 
+    test("every fixer is told to leave the text of the approved plan as it is", () => {
+      const { root, findPr } = finishedRun();
+      const run = load(root)!;
+      const ci = { head: run.head, runId: 1, attempt: 1 };
+      const finding = { severity: "blocker" as const, role: "testing", where: "a", problem: "b" };
+      const reviewed = { head: run.head, mergeBase: run.base, coverage: [], findings: [finding] };
+      const briefs = [
+        prepare(root, { step: "fix", note: 2, findPr }),
+        (save(root, { ...run, ci: { ...ci, result: "failed" } }), prepare(root, { findPr })),
+        (save(root, { ...run, ci: { ...ci, result: "passed" }, review: reviewed }),
+        prepare(root, { findPr })),
+      ];
+      expect(briefs.map(({ step }) => step)).toEqual(["fix", "fix-ci", "fix-review"]);
+      for (const brief of briefs) {
+        expect(onlyBrief(brief)).toMatch(
+          /Leave the text of the approved plan as it is\..*a decision.*run note, and in the commit message\./,
+        );
+      }
+    });
+
     test("it goes on without a UI skill that isn't installed, and names it", () => {
       const { root, findPr } = finishedRun();
       rmSync(join(process.env.SERVO_SKILL_ROOTS!, "polish"), { recursive: true });
