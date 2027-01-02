@@ -375,16 +375,19 @@ describe("reviewers that share a worker", () => {
   });
 
   test("open blockers of a combined worker stand under their own role", () => {
-    const { root, done, dispatchFor, manifest } = startReview("");
+    const { root, dispatchFor, manifest } = startReview(
+      '[reviewers]\nfollow_up_whole_pr = ["requirements", "testing"]\n',
+    );
     const { mergeBase } = manifest();
+    const { start: earlier } = load(root)!;
     save(root, {
       ...load(root)!,
       review: {
-        head: done,
+        head: earlier,
         mergeBase,
         coverage: CORE_REVIEWERS.map((role) => ({
           role,
-          head: done,
+          head: earlier,
           status: "reviewed",
           evidence: "checked all lines thoroughly",
         })),

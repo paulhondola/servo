@@ -649,7 +649,7 @@ describe("servo delivery state machine", () => {
     save(root, { ...loadActive(root), review: sampleReview });
     expect(knownBlockers(loadActive(root))).toHaveLength(1);
 
-    // Verify status transition to publish and then ci (no undecided differences left).
+    // Verify status transition to publish, and then to the open blocker, which doesn't wait for CI.
     const pr: PullRequestLike = {
       number: 42,
       url: "https://github.com/example/repo/pull/42",
@@ -658,7 +658,10 @@ describe("servo delivery state machine", () => {
       headRefOid: afterFix.head,
     };
     expect(status(root, () => null)?.next).toEqual({ step: "publish" });
-    expect(status(root, () => pr)?.next).toEqual({ step: "ci" });
+    expect(status(root, () => pr)?.next).toEqual({
+      step: "fix-review",
+      blockers: [sampleReview.findings[0]!],
+    });
 
     // An undecided diff pauses status at ask.
     note(root, "Differs from the spec: changed timeout. Breaks: none.");
