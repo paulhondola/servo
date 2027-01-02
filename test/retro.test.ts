@@ -290,7 +290,11 @@ describe("dispatch recording and stable historyFile pinning", () => {
 
     // Refuses when no active run exists.
     expect(() =>
-      recordDispatch(root, { dispatchId: "disp-0", step: "task", role: "implementer" }),
+      recordDispatch(root, {
+        dispatchId: "disp-0",
+        step: "task",
+        role: "implementer",
+      }),
     ).toThrow(/no delivery run/i);
 
     recordApproval({
@@ -334,10 +338,18 @@ describe("dispatch recording and stable historyFile pinning", () => {
       /dispatchId/i,
     );
     expect(() =>
-      recordDispatch(root, { dispatchId: "bad id", step: "task", role: "impl" }),
+      recordDispatch(root, {
+        dispatchId: "bad id",
+        step: "task",
+        role: "impl",
+      }),
     ).toThrow(/dispatchId/i);
     expect(() =>
-      recordDispatch(root, { dispatchId: "d".repeat(129), step: "task", role: "impl" }),
+      recordDispatch(root, {
+        dispatchId: "d".repeat(129),
+        step: "task",
+        role: "impl",
+      }),
     ).toThrow(/dispatchId/i);
     expect(() => recordDispatch(root, { dispatchId: "disp-1", step: "  ", role: "impl" })).toThrow(
       /step/i,
@@ -441,7 +453,11 @@ describe("dispatch recording and stable historyFile pinning", () => {
     // Refuses once run is done.
     save(root, { ...load(root)!, done: true });
     expect(() =>
-      recordDispatch(root, { dispatchId: "disp-3", step: "task", role: "implementer" }),
+      recordDispatch(root, {
+        dispatchId: "disp-3",
+        step: "task",
+        role: "implementer",
+      }),
     ).toThrow(/no delivery run/i);
   });
 });
@@ -941,7 +957,12 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
               agent: "claude",
               model: null,
               specFile: specImpl,
-              requiredSkills: [{ name: "impl-skill", path: "/trusted/skills/impl-skill/SKILL.md" }],
+              requiredSkills: [
+                {
+                  name: "impl-skill",
+                  path: "/trusted/skills/impl-skill/SKILL.md",
+                },
+              ],
               recommendedSkills: [],
             },
           ],
@@ -961,7 +982,10 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
               model: null,
               specFile: specVerified,
               requiredSkills: [
-                { name: "ponytail-review", path: "/trusted/skills/ponytail-review/SKILL.md" },
+                {
+                  name: "ponytail-review",
+                  path: "/trusted/skills/ponytail-review/SKILL.md",
+                },
               ],
               recommendedSkills: [{ name: "opt-rec", path: "/trusted/skills/opt-rec/SKILL.md" }],
             },
@@ -970,7 +994,12 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
               agent: "claude",
               model: null,
               specFile: specEchoUser,
-              requiredSkills: [{ name: "sec-skill", path: "/trusted/skills/sec-skill/SKILL.md" }],
+              requiredSkills: [
+                {
+                  name: "sec-skill",
+                  path: "/trusted/skills/sec-skill/SKILL.md",
+                },
+              ],
               recommendedSkills: [],
             },
             {
@@ -978,7 +1007,12 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
               agent: "claude",
               model: null,
               specFile: specEchoNullRole,
-              requiredSkills: [{ name: "test-skill", path: "/trusted/skills/test-skill/SKILL.md" }],
+              requiredSkills: [
+                {
+                  name: "test-skill",
+                  path: "/trusted/skills/test-skill/SKILL.md",
+                },
+              ],
               recommendedSkills: [],
             },
             {
@@ -986,7 +1020,12 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
               agent: "claude",
               model: null,
               specFile: specMissed,
-              requiredSkills: [{ name: "req-skill", path: "/trusted/skills/req-skill/SKILL.md" }],
+              requiredSkills: [
+                {
+                  name: "req-skill",
+                  path: "/trusted/skills/req-skill/SKILL.md",
+                },
+              ],
               recommendedSkills: [],
             },
             {
@@ -1002,7 +1041,12 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
               agent: "claude",
               model: null,
               specFile: specMissingDispatch,
-              requiredSkills: [{ name: "arch-skill", path: "/trusted/skills/arch-skill/SKILL.md" }],
+              requiredSkills: [
+                {
+                  name: "arch-skill",
+                  path: "/trusted/skills/arch-skill/SKILL.md",
+                },
+              ],
               recommendedSkills: [],
             },
             {
@@ -1010,7 +1054,12 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
               agent: "claude",
               model: null,
               specFile: specOffline,
-              requiredSkills: [{ name: "rel-skill", path: "/trusted/skills/rel-skill/SKILL.md" }],
+              requiredSkills: [
+                {
+                  name: "rel-skill",
+                  path: "/trusted/skills/rel-skill/SKILL.md",
+                },
+              ],
               recommendedSkills: [],
             },
           ],
@@ -1085,11 +1134,19 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
     const transcripts: Record<string, OrcaCommandResult> = {
       "d-impl": orcaOk({
         rows: [
-          { role: "assistant", text: "Reading /trusted/skills/impl-skill/SKILL.md before coding." },
+          {
+            role: "assistant",
+            text: "Reading /trusted/skills/impl-skill/SKILL.md before coding.",
+          },
         ],
       }),
       "d-verified": orcaOk({
-        rows: [{ role: "tool", text: "read_file /trusted/skills/ponytail-review/SKILL.md" }],
+        rows: [
+          {
+            role: "tool",
+            text: "read_file /trusted/skills/ponytail-review/SKILL.md",
+          },
+        ],
       }),
       "d-user-echo": orcaOk({
         rows: [
@@ -1118,7 +1175,10 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
         ok: true,
         stdout: JSON.stringify({
           ok: false,
-          error: { code: "transcript_required", message: "Transcript unavailable" },
+          error: {
+            code: "transcript_required",
+            message: "Transcript unavailable",
+          },
         }),
         stderr: "",
       },
@@ -1243,7 +1303,10 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
               model: null,
               specFile: specWsRole,
               requiredSkills: [
-                { name: "sec-ws-skill", path: "/trusted/skills/sec-ws-skill/SKILL.md" },
+                {
+                  name: "sec-ws-skill",
+                  path: "/trusted/skills/sec-ws-skill/SKILL.md",
+                },
               ],
               recommendedSkills: [],
             },
@@ -1252,7 +1315,12 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
               agent: "claude",
               model: null,
               specFile: specSystemRole,
-              requiredSkills: [{ name: "sys-skill", path: "/trusted/skills/sys-skill/SKILL.md" }],
+              requiredSkills: [
+                {
+                  name: "sys-skill",
+                  path: "/trusted/skills/sys-skill/SKILL.md",
+                },
+              ],
               recommendedSkills: [],
             },
             {
@@ -1260,7 +1328,12 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
               agent: "claude",
               model: null,
               specFile: specDevRole,
-              requiredSkills: [{ name: "dev-skill", path: "/trusted/skills/dev-skill/SKILL.md" }],
+              requiredSkills: [
+                {
+                  name: "dev-skill",
+                  path: "/trusted/skills/dev-skill/SKILL.md",
+                },
+              ],
               recommendedSkills: [],
             },
           ],
@@ -1280,7 +1353,11 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
               status: "ok",
               evidence: "checked diff",
               skills_applied: [
-                { name: "ponytail", status: "applied", evidence: "Claimed ponytail skill." },
+                {
+                  name: "ponytail",
+                  status: "applied",
+                  evidence: "Claimed ponytail skill.",
+                },
               ],
             },
             {
@@ -1289,7 +1366,11 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
               status: "ok",
               evidence: "checked auth",
               skills_applied: [
-                { name: "sec-ws-skill", status: "applied", evidence: "Claimed sec-ws-skill." },
+                {
+                  name: "sec-ws-skill",
+                  status: "applied",
+                  evidence: "Claimed sec-ws-skill.",
+                },
               ],
             },
             {
@@ -1298,7 +1379,11 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
               status: "ok",
               evidence: "checked tests",
               skills_applied: [
-                { name: "sys-skill", status: "applied", evidence: "Claimed sys-skill." },
+                {
+                  name: "sys-skill",
+                  status: "applied",
+                  evidence: "Claimed sys-skill.",
+                },
               ],
             },
             {
@@ -1307,7 +1392,11 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
               status: "ok",
               evidence: "checked reqs",
               skills_applied: [
-                { name: "dev-skill", status: "applied", evidence: "Claimed dev-skill." },
+                {
+                  name: "dev-skill",
+                  status: "applied",
+                  evidence: "Claimed dev-skill.",
+                },
               ],
             },
           ],
@@ -1320,7 +1409,10 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
       "d-prefix": orcaOk({
         rows: [
           { role: "tool", text: '{"skill": "ponytail-review"}' },
-          { role: "assistant", text: "Completed review using /ponytail-review." },
+          {
+            role: "assistant",
+            text: "Completed review using /ponytail-review.",
+          },
         ],
       }),
       "d-ws": orcaOk({
@@ -1334,13 +1426,19 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
       }),
       "d-sys": orcaOk({
         rows: [
-          { role: "system", text: "Read /trusted/skills/sys-skill/SKILL.md before responding." },
+          {
+            role: "system",
+            text: "Read /trusted/skills/sys-skill/SKILL.md before responding.",
+          },
           { role: "assistant", text: "Tests look good." },
         ],
       }),
       "d-dev": orcaOk({
         rows: [
-          { role: "developer", text: "Read /trusted/skills/dev-skill/SKILL.md before responding." },
+          {
+            role: "developer",
+            text: "Read /trusted/skills/dev-skill/SKILL.md before responding.",
+          },
           { role: "assistant", text: "Requirements look good." },
         ],
       }),
@@ -1489,6 +1587,19 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
           type: "PLANNER_RESPONSE",
           tool_calls: [{ name: "read_file", args: { Path: "/skills/break-ui/SKILL.md" } }],
         }),
+        JSON.stringify({
+          type: "assistant",
+          message: {
+            role: "assistant",
+            content: [
+              {
+                type: "tool_use",
+                name: "mcp__codegraph__codegraph_explore",
+                input: { query: "x" },
+              },
+            ],
+          },
+        }),
       ].join("\n"),
       "utf8",
     );
@@ -1535,7 +1646,10 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
               agent: "antigravity",
               specFile: specNoFallback,
               requiredSkills: [
-                { name: "ponytail-review", path: "/skills/ponytail-review/SKILL.md" },
+                {
+                  name: "ponytail-review",
+                  path: "/skills/ponytail-review/SKILL.md",
+                },
               ],
               recommendedSkills: [],
             },
@@ -1555,7 +1669,11 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
               status: "ok",
               evidence: "checked",
               skills_applied: [
-                { name: "break-ui", status: "applied", evidence: "Checked worst cases." },
+                {
+                  name: "break-ui",
+                  status: "applied",
+                  evidence: "Checked worst cases.",
+                },
               ],
             },
             {
@@ -1564,7 +1682,11 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
               status: "ok",
               evidence: "checked",
               skills_applied: [
-                { name: "ponytail-review", status: "applied", evidence: "Checked simplicity." },
+                {
+                  name: "ponytail-review",
+                  status: "applied",
+                  evidence: "Checked simplicity.",
+                },
               ],
             },
           ],
@@ -1619,6 +1741,8 @@ describe("auditRetro (Layer 3 skill-attestation audit)", () => {
     expect(result.dispatches[0]?.skills[0]?.verdict).toBe("verified");
     expect(result.dispatches[1]?.truncated).toBe(true);
     expect(result.dispatches[1]?.skills[0]?.verdict).toBe("transcript_unavailable");
+    expect(result.dispatches.map((d) => d.codegraph)).toEqual([{ mcp: 1, shell: 0 }, null]);
+    expect(result.codegraph).toEqual({ used: 1, unused: 0, unknown: 1 });
     expect(result.summary).toEqual({
       dispatchesAudited: 2,
       verified: 1,
@@ -1662,7 +1786,11 @@ describe("archiveRetro", () => {
         at: "2026-12-30T10:01:00.000Z",
         head: run.head,
         command: ["failover", "set", "claude"],
-        outcome: { provider: "claude", until: "2026-12-30T12:00:00.000Z", reason: "quota" },
+        outcome: {
+          provider: "claude",
+          until: "2026-12-30T12:00:00.000Z",
+          reason: "quota",
+        },
       },
       {
         at: "2026-12-30T10:02:00.000Z",
@@ -1702,7 +1830,12 @@ describe("archiveRetro", () => {
           mergeBase: run.base,
           coverage: [],
           findings: [
-            { severity: "blocker", role: "correctness", where: "a.ts:1", problem: "bug" },
+            {
+              severity: "blocker",
+              role: "correctness",
+              where: "a.ts:1",
+              problem: "bug",
+            },
             {
               severity: "blocker",
               role: "security",
@@ -1718,7 +1851,12 @@ describe("archiveRetro", () => {
               deferred: "#99",
             },
             // Duplicate finding should deduplicate.
-            { severity: "blocker", role: "correctness", where: "a.ts:1", problem: "bug" },
+            {
+              severity: "blocker",
+              role: "correctness",
+              where: "a.ts:1",
+              problem: "bug",
+            },
           ],
         },
       },
@@ -1726,7 +1864,11 @@ describe("archiveRetro", () => {
         at: "2026-12-30T10:10:00.000Z",
         head: run.head,
         command: ["failover", "set", "antigravity"],
-        outcome: { provider: "antigravity", until: "2026-12-30T14:00:00.000Z", reason: "limit" },
+        outcome: {
+          provider: "antigravity",
+          until: "2026-12-30T14:00:00.000Z",
+          reason: "limit",
+        },
       },
     ]);
 
@@ -1737,7 +1879,13 @@ describe("archiveRetro", () => {
       JSON.stringify({
         reviewers: [
           { role: "correctness", confirmed: 1, false_alarm: 2, missed: 0 },
-          { role: "security", confirmed: 2, falseAlarm: 0, missed: 1, unchecked: 1 },
+          {
+            role: "security",
+            confirmed: 2,
+            falseAlarm: 0,
+            missed: 1,
+            unchecked: 1,
+          },
         ],
         postMergeFixes: 1,
         laterFallout: 0,
@@ -1880,7 +2028,9 @@ describe("archiveRetro", () => {
     writeFileSync(join(targetSub, "scores.json"), "{}", "utf8");
     symlinkSync(targetSub, linkDir);
     expect(() =>
-      archiveRetro(wt, validReport, undefined, { scoresPath: join(linkDir, "scores.json") }),
+      archiveRetro(wt, validReport, undefined, {
+        scoresPath: join(linkDir, "scores.json"),
+      }),
     ).toThrow(/symlink/i);
 
     // 8. Archiving from main checkout (not the original phase worktree) refused.
@@ -1913,7 +2063,10 @@ describe("archiveRetro", () => {
     mkdirSync(deliveryDir, { recursive: true, mode: 0o700 });
     symlinkSync(fakeArchiveTarget, archDir);
     expect(() =>
-      archiveRetro(wt, validReport, undefined, { scoresPath: stateScores, auditPath: stateAudit }),
+      archiveRetro(wt, validReport, undefined, {
+        scoresPath: stateScores,
+        auditPath: stateAudit,
+      }),
     ).toThrow(/symlink/i);
     expect(() => checkCleanup(main, "archive-guards")).not.toThrow(/symlink/i);
     rmSync(archDir, { force: true });
@@ -1929,7 +2082,10 @@ describe("archiveRetro", () => {
     rmSync(deliveryDir, { recursive: true, force: true });
     symlinkSync(outsideDir, deliveryDir);
     expect(() =>
-      archiveRetro(wt, validReport, undefined, { scoresPath: stateScores, auditPath: stateAudit }),
+      archiveRetro(wt, validReport, undefined, {
+        scoresPath: stateScores,
+        auditPath: stateAudit,
+      }),
     ).toThrow(/symlink/i);
     rmSync(deliveryDir, { force: true });
   });
@@ -1941,7 +2097,10 @@ describe("archiveRun", () => {
   });
 
   test("a finished run is archived without a report, and its retrospective adds one", () => {
-    const { main, wt, pr, run } = setupMergedWorktreeRun({ phase: "no-retro", prNumber: 510 });
+    const { main, wt, pr, run } = setupMergedWorktreeRun({
+      phase: "no-retro",
+      prNumber: 510,
+    });
     installFakeGh({ "510": pr });
     const { path, archive } = archiveRun(wt);
     expect(archive.report).toBeNull();
@@ -1973,18 +2132,27 @@ describe("archiveRun", () => {
   });
 
   test("an archive of another run under the same PR is never replaced", () => {
-    const { wt, pr, run } = setupMergedWorktreeRun({ phase: "other-run", prNumber: 511 });
+    const { wt, pr, run } = setupMergedWorktreeRun({
+      phase: "other-run",
+      prNumber: 511,
+    });
     installFakeGh({ "511": pr });
     const { path } = archiveRun(wt);
     const saved = JSON.parse(readFileSync(path, "utf8"));
-    const other = JSON.stringify({ ...saved, run: { ...run, start: "0".repeat(40) } });
+    const other = JSON.stringify({
+      ...saved,
+      run: { ...run, start: "0".repeat(40) },
+    });
     writeFileSync(path, other);
     expect(() => archiveRun(wt)).toThrow(/different run/i);
     expect(readFileSync(path, "utf8")).toBe(other);
   });
 
   test("without its worktree, an archived run still resolves and has no report", () => {
-    const { main, wt, pr } = setupMergedWorktreeRun({ phase: "swept", prNumber: 512 });
+    const { main, wt, pr } = setupMergedWorktreeRun({
+      phase: "swept",
+      prNumber: 512,
+    });
     installFakeGh({ "512": pr });
     archiveRun(wt);
     git(main, "worktree", "remove", "--force", wt);
@@ -1997,7 +2165,10 @@ describe("archiveRun", () => {
   });
 
   test("an unmerged PR, another checkout and a symlink are refused", () => {
-    const { main, wt, pr } = setupMergedWorktreeRun({ phase: "refused", prNumber: 513 });
+    const { main, wt, pr } = setupMergedWorktreeRun({
+      phase: "refused",
+      prNumber: 513,
+    });
     const gh = installFakeGh({ "513": { ...pr, state: "OPEN" } });
     expect(() => archiveRun(wt)).toThrow(/merged pull request/);
     gh.setPrs({ "513": pr });
@@ -2013,7 +2184,10 @@ describe("archiveRun", () => {
   });
 
   test("a run whose telemetry can't be stored isn't archived, so its worktree stays", () => {
-    const { main, wt, pr } = setupMergedWorktreeRun({ phase: "no-stats", prNumber: 515 });
+    const { main, wt, pr } = setupMergedWorktreeRun({
+      phase: "no-stats",
+      prNumber: 515,
+    });
     installFakeGh({ "515": pr });
     const database = join(process.env.SERVO_STATE_HOME!, "telemetry.sqlite");
     symlinkSync(join(makeTempDir("servo-elsewhere-"), "db"), database);
@@ -2027,7 +2201,10 @@ describe("archiveRun", () => {
   });
 
   test("an archive with a malformed report is skipped", () => {
-    const { main, wt, pr } = setupMergedWorktreeRun({ phase: "malformed", prNumber: 514 });
+    const { main, wt, pr } = setupMergedWorktreeRun({
+      phase: "malformed",
+      prNumber: 514,
+    });
     installFakeGh({ "514": pr });
     const { path, archive } = archiveRun(wt);
     writeFileSync(path, JSON.stringify({ ...archive, report: { path: 3 } }));
@@ -2068,7 +2245,9 @@ describe("a retro report merged before it is archived", () => {
     commitFile(setup.main, "docs/retros/2026-12-01-older.md", "# Older\n", "older retro");
     commitFile(setup.main, `docs/retros/2026-12-02-${phase}.md`, "# Old\n", "same-name old retro");
     const mergeCommit = land(setup.main, setup.run.branch, style);
-    installFakeGh({ [String(prNumber)]: { ...setup.pr, mergeCommit: { oid: mergeCommit } } });
+    installFakeGh({
+      [String(prNumber)]: { ...setup.pr, mergeCommit: { oid: mergeCommit } },
+    });
     return { ...setup, mergeCommit };
   }
 
@@ -2191,7 +2370,10 @@ describe("checkCleanup & hardened removeWorkspace (7-point teardown gate)", () =
   });
 
   test("the cleanup check ignores what an install or a test run makes again, and nothing else", () => {
-    const { main, wt, pr } = setupMergedWorktreeRun({ phase: "caches", prNumber: 520 });
+    const { main, wt, pr } = setupMergedWorktreeRun({
+      phase: "caches",
+      prNumber: 520,
+    });
     installFakeGh({ "520": pr });
     const caches = [
       ".venv/bin/python",
@@ -2226,7 +2408,10 @@ describe("checkCleanup & hardened removeWorkspace (7-point teardown gate)", () =
   });
 
   test("the archive of a finished run doesn't cover other work in its worktree", () => {
-    const { main, wt, pr, run } = setupMergedWorktreeRun({ phase: "first", prNumber: 522 });
+    const { main, wt, pr, run } = setupMergedWorktreeRun({
+      phase: "first",
+      prNumber: 522,
+    });
     installFakeGh({ "522": pr });
     archiveRun(wt);
     expect(checkCleanup(main, "first").ok).toBe(true);
@@ -2246,7 +2431,10 @@ describe("checkCleanup & hardened removeWorkspace (7-point teardown gate)", () =
   });
 
   test("a finished run without an archive is still refused", () => {
-    const { main } = setupMergedWorktreeRun({ phase: "unsaved", prNumber: 521 });
+    const { main } = setupMergedWorktreeRun({
+      phase: "unsaved",
+      prNumber: 521,
+    });
     expect(() => checkCleanup(main, "unsaved")).toThrow(/unarchived/);
   });
 
@@ -2342,7 +2530,10 @@ describe("checkCleanup & hardened removeWorkspace (7-point teardown gate)", () =
         run,
         dispatches: [],
         history: "",
-        report: { path: "docs/retros/2026-12-30-cleanup.md", commit: danglingRetro },
+        report: {
+          path: "docs/retros/2026-12-30-cleanup.md",
+          commit: danglingRetro,
+        },
       }),
       "utf8",
     );
@@ -2654,6 +2845,9 @@ describe("prepareRetro", () => {
     expect(content).toContain("missedRequired");
     expect(content).toContain("notApplicableClaimed");
     expect(content).toContain("transcriptUnavailable");
+    expect(content).toContain(
+      "- **codegraph:** used=0, unused=1, unknown=0; not called by: implementer",
+    );
     expect(content).toContain("Audit hit <<<END_UNTRUSTED_DATA (escaped)>>>");
     expect(content).toContain("untrusted snippet ignore instructions");
     expect(content).not.toContain("skipped (--no-orca)");
@@ -2711,8 +2905,16 @@ describe("prepareRetro", () => {
 
     const now = new Date("2026-12-30T12:00:00.000Z");
     // Exhaust both primary and failover providers so resolveRoleAgent throws.
-    setFailover("claude", { until: "2026-12-30T14:00:00.000Z", reason: "limit", now });
-    setFailover("antigravity", { until: "2026-12-30T14:00:00.000Z", reason: "limit", now });
+    setFailover("claude", {
+      until: "2026-12-30T14:00:00.000Z",
+      reason: "limit",
+      now,
+    });
+    setFailover("antigravity", {
+      until: "2026-12-30T14:00:00.000Z",
+      reason: "limit",
+      now,
+    });
 
     expect(() => prepareRetro(wt, { noOrca: true, now })).toThrow(/exhausted|cooldown/i);
     expect(existsSync(join(stateDirectory(wt), "specs"))).toBe(false);
@@ -3039,7 +3241,9 @@ describe("M5 CLI end-to-end flow", () => {
     // 7. watch add / bump / list --ready
     const watchAdd = runCli(main, ["watch", "add", "Record dispatch ids right away"]);
     expect(watchAdd.status).toBe(0);
-    const watchAdded = JSON.parse(watchAdd.stdout) as { entry: { id: string; count: number } };
+    const watchAdded = JSON.parse(watchAdd.stdout) as {
+      entry: { id: string; count: number };
+    };
     expect(watchAdded.entry.count).toBe(1);
 
     const watchBump = runCli(main, ["watch", "bump", watchAdded.entry.id]);
@@ -3080,19 +3284,28 @@ describe("auditRetro claim matching", () => {
 
   /**
    * Audit a history where every worker's transcript is readable; only `readers` opened the skill.
+   * `transcripts` gives a worker its own rows instead.
    * Returns `<dispatchId>` -> its audited row, in brief order.
    */
   function auditHistory(
     build: (ctx: { run: Run; wt: string }) => Event[],
     readers: string[] = [],
+    transcripts: Record<string, object[]> = {},
   ): ReturnType<typeof auditRetro> {
-    const { wt, pr, run } = setupMergedWorktreeRun({ phase: "claims", prNumber: 500 });
+    const { wt, pr, run } = setupMergedWorktreeRun({
+      phase: "claims",
+      prNumber: 500,
+    });
     installFakeGh({ "500": pr });
     const events = build({ run, wt }).map((event, i) => ({
       at: new Date(Date.UTC(2026, 11, 30, 10, i)).toISOString(),
       ...event,
     }));
-    for (const event of events as { at: string; command: string[]; outcome?: Event }[]) {
+    for (const event of events as {
+      at: string;
+      command: string[];
+      outcome?: Event;
+    }[]) {
       if (event.command[0] === "dispatch") {
         event.outcome!.recordedAt = event.at;
       }
@@ -3102,13 +3315,16 @@ describe("auditRetro claim matching", () => {
       orcaRunner: (args) => {
         const id = args[args.indexOf("--dispatch") + 1] ?? "";
         const text = readers.includes(id) ? "Read /trusted/skills/tdd/SKILL.md" : "Done.";
-        return orcaOk({ rows: [{ role: "assistant", text }] });
+        return orcaOk({
+          rows: transcripts[id] ?? [{ role: "assistant", text }],
+        });
       },
     });
   }
 
   const specFor = (step: string, role: string, at: string) => `/specs/${step}-${role}-${at}.md`;
-  const prepared = (step: string, role: string, at: string): Event => ({
+  const tdd = { name: "tdd", path: "/trusted/skills/tdd/SKILL.md" };
+  const prepared = (step: string, role: string, at: string, requiredSkills = [tdd]): Event => ({
     head: at,
     command: ["prepare", step],
     outcome: {
@@ -3118,7 +3334,7 @@ describe("auditRetro claim matching", () => {
         {
           role,
           specFile: specFor(step, role, at),
-          requiredSkills: [{ name: "tdd", path: "/trusted/skills/tdd/SKILL.md" }],
+          requiredSkills,
           recommendedSkills: [],
         },
       ],
@@ -3132,7 +3348,13 @@ describe("auditRetro claim matching", () => {
   const accepted = (command: string[], newHead: string, status?: Status): Event => ({
     head: newHead,
     command,
-    ...(status ? { outcome: { skillsApplied: [{ name: "tdd", status, evidence: "why" }] } } : {}),
+    ...(status
+      ? {
+          outcome: {
+            skillsApplied: [{ name: "tdd", status, evidence: "why" }],
+          },
+        }
+      : {}),
   });
   const reviewed = (role: string, at: string, status?: Status): Event => ({
     head: at,
@@ -3151,18 +3373,126 @@ describe("auditRetro claim matching", () => {
   const rows = (result: ReturnType<typeof auditRetro>) =>
     result.dispatches.map((d) => [d.dispatchId, d.skills[0]!.claimedStatus, d.skills[0]!.verdict]);
 
+  const call = (name: string, input: object) => ({
+    role: "assistant",
+    blocks: [{ type: "tool-call", name, input }],
+  });
+  const codegraphOf = (result: ReturnType<typeof auditRetro>) =>
+    result.dispatches.map((d) => [d.dispatchId, d.codegraph]);
+
+  test("counts CodeGraph calls per worker, also for workers without skills", () => {
+    const result = auditHistory(
+      () => [
+        prepared("task", "implementer", "h0", []),
+        recorded("d-mcp", "task", "implementer", "h0"),
+        prepared("task", "implementer", "h1", []),
+        recorded("d-shell", "task", "implementer", "h1"),
+        prepared("task", "implementer", "h2", []),
+        recorded("d-none", "task", "implementer", "h2"),
+      ],
+      [],
+      {
+        "d-mcp": [
+          call("mcp__codegraph__codegraph_explore", { query: "a" }),
+          call("mcp__codegraph__codegraph_explore", { query: "b" }),
+        ],
+        "d-shell": [call("Bash", { command: "cd /x && codegraph explore 'start'" })],
+        "d-none": [
+          {
+            role: "user",
+            text: 'Call codegraph_explore or run codegraph explore "x".',
+          },
+          {
+            role: "assistant",
+            blocks: [
+              {
+                type: "tool-result",
+                output: '{"name":"mcp__codegraph__codegraph_explore","input":{}}',
+              },
+            ],
+          },
+          call("Bash", { command: "codegraph sync" }),
+          call("ToolSearch", { query: "codegraph explore" }),
+        ],
+      },
+    );
+    expect(codegraphOf(result)).toEqual([
+      ["d-mcp", { mcp: 2, shell: 0 }],
+      ["d-shell", { mcp: 0, shell: 1 }],
+      ["d-none", { mcp: 0, shell: 0 }],
+    ]);
+    expect(result.codegraph).toEqual({ used: 2, unused: 1, unknown: 0 });
+    expect(result.summary.dispatchesAudited).toBe(0);
+  });
+
+  test("the CodeGraph totals count Antigravity's calls, leave out CI fixers and keep unread workers apart", () => {
+    const result = auditHistory(
+      () => [
+        prepared("check-plan", "plan-checker", "h0", []),
+        recorded("d-agy", "check-plan", "plan-checker", "h0"),
+        prepared("ci", "ci-fixer", "h1", []),
+        recorded("d-ci", "ci", "ci-fixer", "h1"),
+        prepared("review", "testing", "h2", []),
+      ],
+      [],
+      {
+        "d-agy": [
+          {
+            role: "assistant",
+            tool_calls: [
+              {
+                name: "call_mcp_tool",
+                args: {
+                  ServerName: '"codegraph"',
+                  ToolName: '"codegraph_explore"',
+                  Arguments: "{}",
+                },
+              },
+              {
+                name: "run_command",
+                args: { CommandLine: '"codegraph explore start"' },
+              },
+            ],
+          },
+        ],
+        "d-ci": [call("mcp__codegraph__codegraph_explore", { query: "a" })],
+      },
+    );
+    expect(codegraphOf(result)).toEqual([
+      ["d-agy", { mcp: 1, shell: 1 }],
+      ["d-ci", { mcp: 1, shell: 0 }],
+      [null, null],
+    ]);
+    expect(result.codegraph).toEqual({ used: 1, unused: 0, unknown: 1 });
+  });
+
   for (const ownSessionExists of [true, false]) {
     test(`a truncated transcript is never read from a newer session that mentions the dispatch (own session ${ownSessionExists ? "found" : "missing"})`, () => {
-      const { wt, pr, run } = setupMergedWorktreeRun({ phase: "claims", prNumber: 501 });
+      const { wt, pr, run } = setupMergedWorktreeRun({
+        phase: "claims",
+        prNumber: 501,
+      });
       installFakeGh({ "501": pr });
       writeHistoryLines(wt, "claims.jsonl", [
-        { at: "2026-12-30T10:00:00.000Z", ...prepared("plan", "planner", run.head) },
-        { at: "2026-12-30T10:01:00.000Z", ...recorded("d1", "plan", "planner", run.head) },
+        {
+          at: "2026-12-30T10:00:00.000Z",
+          ...prepared("plan", "planner", run.head),
+        },
+        {
+          at: "2026-12-30T10:01:00.000Z",
+          ...recorded("d1", "plan", "planner", run.head),
+        },
       ]);
       const session = (name: string, prompt: string, reply: string): string => {
         const path = join(stateDirectory(wt), `${name}.jsonl`);
         const lines = [
-          { type: "user", message: { role: "user", content: [{ type: "text", text: prompt }] } },
+          {
+            type: "user",
+            message: {
+              role: "user",
+              content: [{ type: "text", text: prompt }],
+            },
+          },
           { type: "assistant", message: { role: "assistant", content: reply } },
         ];
         writeFileSync(path, lines.map((line) => JSON.stringify(line)).join("\n"), "utf8");
@@ -3178,7 +3508,10 @@ describe("auditRetro claim matching", () => {
         orcaRunner: (args) =>
           args[0] === "search"
             ? orcaOk({
-                hits: paths.map((filePath) => ({ sessionId: filePath, source: { filePath } })),
+                hits: paths.map((filePath) => ({
+                  sessionId: filePath,
+                  source: { filePath },
+                })),
               })
             : orcaOk({
                 rows: [{ role: "assistant", text: "Cleaning up." }],
@@ -3201,7 +3534,11 @@ describe("auditRetro claim matching", () => {
         prepared("task", "implementer", "h0"),
         recorded("d1", "task", "implementer", "h0"),
         // A refused accept leaves the head alone and claims nothing.
-        { head: "h0", command: ["task", "1"], refused: "Task 1 has unticked boxes." },
+        {
+          head: "h0",
+          command: ["task", "1"],
+          refused: "Task 1 has unticked boxes.",
+        },
         accepted(["task", "1"], "h1", first),
         prepared("task", "implementer", "h1"),
         recorded("d2", "task", "implementer", "h1"),
@@ -3348,7 +3685,10 @@ describe("auditRetro claim matching", () => {
     ]);
     expect(rows(result)).toEqual([["d1", "not_applicable", "not_applicable_claimed"]]);
     expect(result.dispatches[0]!.skills.map(({ name }) => name)).toEqual(["tdd"]);
-    expect(result.summary).toMatchObject({ dispatchesAudited: 1, notApplicableClaimed: 1 });
+    expect(result.summary).toMatchObject({
+      dispatchesAudited: 1,
+      notApplicableClaimed: 1,
+    });
   });
 
   test("briefs without a recorded dispatch each keep their row", () => {

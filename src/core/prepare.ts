@@ -25,7 +25,13 @@ import { writeLeanSettings } from "./lean.ts";
 import { extractTaskSection, parsePlan, parseSpec, type DocumentHeaders } from "./plan.ts";
 import { waitingCard } from "./queue.ts";
 import { getActivePortBlock, type PortBlockRow } from "./resources.ts";
-import { auditRetro, resolveRetro, type RetroAuditResult, type RetroResolution } from "./retro.ts";
+import {
+  auditRetro,
+  CODEGRAPH_STEPS,
+  resolveRetro,
+  type RetroAuditResult,
+  type RetroResolution,
+} from "./retro.ts";
 import { requiredRoles, reviewScopeBase } from "./review.ts";
 import {
   blobAt,
@@ -1489,6 +1495,16 @@ function formatRetroContext(
     lines.push("- **layer3Audit:** skipped (--no-orca)");
   } else {
     lines.push("```json", JSON.stringify(audit.summary, null, 2), "```");
+    const { used, unused, unknown } = audit.codegraph;
+    const without = new Set(
+      audit.dispatches
+        .filter((d) => CODEGRAPH_STEPS.has(d.step) && d.codegraph?.mcp === 0 && !d.codegraph.shell)
+        .map((d) => d.role),
+    );
+    lines.push(
+      "",
+      `- **codegraph:** used=${used}, unused=${unused}, unknown=${unknown}; not called by: ${[...without].join(", ") || "none"}`,
+    );
     const nonVerified = audit.dispatches.flatMap((d) =>
       d.skills
         .filter((s) => s.verdict !== "verified")

@@ -134,6 +134,11 @@ export interface RetroAuditSkill {
   verdict: SkillAuditVerdict;
 }
 
+export interface CodegraphCalls {
+  mcp: number;
+  shell: number;
+}
+
 export interface RetroAuditResult {
   selector: string | null;
   pr: { number: number; url: string };
@@ -145,6 +150,8 @@ export interface RetroAuditResult {
     notApplicableClaimed: number;
     transcriptUnavailable: number;
   };
+  /** How many planning checkers, implementers and reviewers asked CodeGraph at least once. */
+  codegraph: { used: number; unused: number; unknown: number };
   dispatches: Array<{
     dispatchId: string | null;
     step: string;
@@ -154,6 +161,8 @@ export interface RetroAuditResult {
     transcriptAvailable: boolean;
     truncated: boolean;
     reason?: string;
+    /** `null` if the transcript can't be read in full. */
+    codegraph: CodegraphCalls | null;
     skills: RetroAuditSkill[];
   }>;
   warnings: string[];
@@ -1095,9 +1104,53 @@ function tieClaims(
 
 const NON_EVIDENCE_ROLES = new Set(["user", "human", "system", "developer"]);
 
+/** Steps whose workers have to find their way in the code. */
+export const CODEGRAPH_STEPS = new Set(["task", "check-plan", "review"]);
+
 function normalizeTranscriptRole(role: string | null): string | null {
   const trimmed = role?.trim().toLowerCase() ?? "";
   return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Count the CodeGraph lookups that a worker made. Only real tool calls count: text that quotes one,
+ * such as a brief or a tool's output, is a string and stays unparsed.
+ */
+function countCodegraphCalls(entries: readonly OrcaTranscriptEntry[]): CodegraphCalls {
+  const calls: CodegraphCalls = { mcp: 0, shell: 0 };
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      value.forEach(walk);
+      return;
+    }
+    if (!isRecord(value)) {
+      return;
+    }
+    const input = [value.input, value.args, value.arguments].find(isRecord);
+    if (typeof value.name !== "string" || input === undefined) {
+      Object.values(value).forEach(walk);
+      return;
+    }
+    if (
+      value.name.endsWith("codegraph_explore") ||
+      (value.name === "call_mcp_tool" && String(input.ToolName).includes("codegraph_explore"))
+    ) {
+      calls.mcp += 1;
+    } else if (/\bcodegraph explore\b/.test(String(input.command ?? input.CommandLine))) {
+      calls.shell += 1;
+    }
+  };
+  for (const entry of entries) {
+    if (NON_EVIDENCE_ROLES.has(normalizeTranscriptRole(entry.role) ?? "")) {
+      continue;
+    }
+    try {
+      walk(JSON.parse(entry.raw));
+    } catch {
+      // Plain text has no tool calls.
+    }
+  }
+  return calls;
 }
 
 function extractVerifiableTranscriptText(entries: readonly OrcaTranscriptEntry[]): string[] {
@@ -1275,6 +1328,7 @@ export function auditRetro(
       selector: selector ?? null,
       pr: { number: resolved.pr.number, url: resolved.pr.url },
       summary: emptySummary,
+      codegraph: { used: 0, unused: 0, unknown: 0 },
       dispatches: [],
       warnings,
     };
@@ -1306,6 +1360,7 @@ export function auditRetro(
   const claims = tieClaims(claimsRoot, resolved.run, historyEntries, rows, allRecorded, warnings);
 
   const summary: RetroAuditResult["summary"] = { ...emptySummary };
+  const codegraphTotals: RetroAuditResult["codegraph"] = { used: 0, unused: 0, unknown: 0 };
   const dispatches: RetroAuditResult["dispatches"] = [];
 
   for (const row of onePerDispatch(rows)) {
@@ -1314,16 +1369,15 @@ export function auditRetro(
       ...prepared.requiredSkills.map((s) => ({ ...s, required: true })),
       ...prepared.recommendedSkills.map((s) => ({ ...s, required: false })),
     ];
-    if (allSkills.length === 0) {
-      continue;
+    if (allSkills.length > 0) {
+      summary.dispatchesAudited += 1;
     }
-
-    summary.dispatchesAudited += 1;
     const dispatchId = matched?.dispatchId ?? null;
     let transcriptAvailable = false;
     let truncated = false;
     let reason: string | undefined;
     let verifiableTexts: string[] = [];
+    let codegraph: CodegraphCalls | null = null;
 
     if (dispatchId === null) {
       reason = "no recorded dispatchId";
@@ -1371,12 +1425,19 @@ export function auditRetro(
         }
 
         verifiableTexts = extractVerifiableTranscriptText(entries);
+        codegraph = truncated ? null : countCodegraphCalls(entries);
       } else {
         if (transcript.warning) {
           warnings.push(transcript.warning);
         }
         reason = transcript.reason ?? transcript.warning ?? "transcript unavailable";
       }
+    }
+
+    if (CODEGRAPH_STEPS.has(prepared.step)) {
+      const key =
+        codegraph === null ? "unknown" : codegraph.mcp + codegraph.shell > 0 ? "used" : "unused";
+      codegraphTotals[key] += 1;
     }
 
     const rowClaims = claims.get(row);
@@ -1438,6 +1499,7 @@ export function auditRetro(
       transcriptAvailable,
       truncated,
       ...(reason !== undefined ? { reason } : {}),
+      codegraph,
       skills,
     });
   }
@@ -1446,6 +1508,7 @@ export function auditRetro(
     selector: selector ?? null,
     pr: { number: resolved.pr.number, url: resolved.pr.url },
     summary,
+    codegraph: codegraphTotals,
     dispatches,
     warnings,
   };
