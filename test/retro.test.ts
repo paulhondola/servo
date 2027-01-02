@@ -3451,13 +3451,63 @@ describe("auditRetro claim matching", () => {
     expect(result.summary.dispatchesAudited).toBe(0);
   });
 
-  test("the CodeGraph totals count Antigravity's calls, leave out CI fixers and keep unread workers apart", () => {
+  test("a CodeGraph call that the transcript holds several times counts once", () => {
+    const name = "mcp__codegraph__codegraph_explore";
+    const input = { query: "a" };
+    const inMessage = (type: string, id: string) => ({
+      type,
+      message: { role: "assistant", content: [{ type: "tool_use", id, name, input }] },
+    });
+    const result = auditHistory(
+      () => [
+        prepared("task", "implementer", "h0", []),
+        recorded("d-session", "task", "implementer", "h0"),
+        prepared("task", "implementer", "h1", []),
+        recorded("d-orca", "task", "implementer", "h1"),
+      ],
+      [],
+      {
+        // Claude's session file has up to three records of one call.
+        "d-session": [
+          { type: "call-started", toolUseId: "toolu_1", name, input },
+          inMessage("assistant", "toolu_1"),
+          inMessage("api-request-blob", "toolu_1"),
+          inMessage("assistant", "toolu_2"),
+        ],
+        "d-orca": [
+          ...["toolu_1", "toolu_1", "toolu_2"].map((callId) => ({
+            role: "assistant",
+            blocks: [
+              {
+                type: "tool-call",
+                name: "Bash",
+                input: { command: "codegraph explore a" },
+                callId,
+              },
+            ],
+          })),
+          call(name, input),
+          call(name, input),
+        ],
+      },
+    );
+    expect(codegraphOf(result)).toEqual([
+      ["d-session", { mcp: 2, shell: 0 }],
+      ["d-orca", { mcp: 2, shell: 2 }],
+    ]);
+  });
+
+  test("the CodeGraph totals count Antigravity's calls and those of fixers, and keep unread workers apart", () => {
     const result = auditHistory(
       () => [
         prepared("check-plan", "plan-checker", "h0", []),
         recorded("d-agy", "check-plan", "plan-checker", "h0"),
-        prepared("ci", "ci-fixer", "h1", []),
-        recorded("d-ci", "ci", "ci-fixer", "h1"),
+        prepared("fix-ci", "ci-fixer", "h1", []),
+        recorded("d-ci", "fix-ci", "ci-fixer", "h1"),
+        prepared("fix-review", "review-fixer", "h1", []),
+        recorded("d-review", "fix-review", "review-fixer", "h1"),
+        prepared("fix", "fixer", "h1", []),
+        recorded("d-fix", "fix", "fixer", "h1"),
         prepared("review", "testing", "h2", []),
       ],
       [],
@@ -3487,9 +3537,11 @@ describe("auditRetro claim matching", () => {
     expect(codegraphOf(result)).toEqual([
       ["d-agy", { mcp: 1, shell: 1 }],
       ["d-ci", { mcp: 1, shell: 0 }],
+      ["d-review", { mcp: 0, shell: 0 }],
+      ["d-fix", { mcp: 0, shell: 0 }],
       [null, null],
     ]);
-    expect(result.codegraph).toEqual({ used: 1, unused: 0, unknown: 1 });
+    expect(result.codegraph).toEqual({ used: 2, unused: 2, unknown: 1 });
   });
 
   test("a combined worker answers for the claims of all its roles", () => {

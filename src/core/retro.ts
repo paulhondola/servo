@@ -1131,7 +1131,14 @@ function mergeClaims(claims: readonly RowClaims[]): RowClaims {
 const NON_EVIDENCE_ROLES = new Set(["user", "human", "system", "developer"]);
 
 /** Steps whose workers have to find their way in the code. */
-export const CODEGRAPH_STEPS = new Set(["task", "check-plan", "review"]);
+export const CODEGRAPH_STEPS = new Set([
+  "task",
+  "check-plan",
+  "review",
+  "fix-ci",
+  "fix-review",
+  "fix",
+]);
 
 function normalizeTranscriptRole(role: string | null): string | null {
   const trimmed = role?.trim().toLowerCase() ?? "";
@@ -1140,10 +1147,24 @@ function normalizeTranscriptRole(role: string | null): string | null {
 
 /**
  * Count the CodeGraph lookups that a worker made. Only real tool calls count: text that quotes one,
- * such as a brief or a tool's output, is a string and stays unparsed.
+ * such as a brief or a tool's output, is a string and stays unparsed. A transcript can hold one call
+ * in several records, so calls with the same ID count once. Each call without an ID counts.
  */
 function countCodegraphCalls(entries: readonly OrcaTranscriptEntry[]): CodegraphCalls {
   const calls: CodegraphCalls = { mcp: 0, shell: 0 };
+  const seen = new Set<string>();
+  /** Whether an earlier record had this call. Orca, and the records of a Claude session, each name the ID differently. */
+  const repeated = (value: Record<string, unknown>): boolean => {
+    const id = [value.callId, value.toolUseId, value.id].find(
+      (entry): entry is string => typeof entry === "string" && entry.length > 0,
+    );
+    if (id === undefined) {
+      return false;
+    }
+    const known = seen.has(id);
+    seen.add(id);
+    return known;
+  };
   const walk = (value: unknown): void => {
     if (Array.isArray(value)) {
       value.forEach(walk);
@@ -1155,6 +1176,9 @@ function countCodegraphCalls(entries: readonly OrcaTranscriptEntry[]): Codegraph
     const input = [value.input, value.args, value.arguments].find(isRecord);
     if (typeof value.name !== "string" || input === undefined) {
       Object.values(value).forEach(walk);
+      return;
+    }
+    if (repeated(value)) {
       return;
     }
     if (
