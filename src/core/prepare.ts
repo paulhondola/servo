@@ -34,13 +34,16 @@ import {
 } from "./retro.ts";
 import { requiredRoles, reviewScopeBase, rolesOf } from "./review.ts";
 import {
+  BASE_LIMITS,
   blobAt,
   loadActive,
   openBlockers,
+  openRecheck,
   openSpecDifferences,
   pendingTask,
   status,
   type Finding,
+  type MergedPr,
   type PullRequestLike,
   type Run,
 } from "./run.ts";
@@ -102,6 +105,7 @@ export interface PrepareOptions {
   agent?: string;
   now?: Date;
   findPr?: (root: string, run: Run) => PullRequestLike | null;
+  mergedPrs?: (root: string, defaultBranch: string) => MergedPr[];
   promptsRoot?: string;
   codegraph?: CodegraphRunner;
   overrides?: {
@@ -696,17 +700,20 @@ function batchDispatches(
 
 /**
  * Return the plan heads that were checked before this one, oldest first. Each opened a round, and a
- * check against another version of the spec doesn't count.
+ * check against another version of the spec, or before the plan was bound, doesn't count.
  */
 function earlierPlanChecks(root: string, run: Run, dispatchHead: string): string[] {
   const { spec } = run;
-  return run.rounds.plan.heads.filter(
-    (entry) =>
-      entry !== dispatchHead &&
-      Boolean(spec) &&
-      isAncestor(root, entry, dispatchHead) &&
-      git(root, "ls-tree", "--object-only", entry, "--", spec!).trim() === run.specBlob,
-  );
+  const { heads, limit } = run.rounds.plan;
+  return heads
+    .slice(limit - BASE_LIMITS.plan)
+    .filter(
+      (entry) =>
+        entry !== dispatchHead &&
+        Boolean(spec) &&
+        isAncestor(root, entry, dispatchHead) &&
+        git(root, "ls-tree", "--object-only", entry, "--", spec!).trim() === run.specBlob,
+    );
 }
 
 /**
@@ -743,7 +750,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     `This card waits for the owner: ${waiting?.why} Run servo unpark after the answer.`,
   );
   const config = loadBaseConfig(root, run.base, run.allowedRuleFiles);
-  const currentStatus = status(root, options?.findPr);
+  const currentStatus = status(root, options?.findPr, options?.mergedPrs);
   requireCondition(currentStatus !== null, "No delivery run is in progress.");
 
   const actualStep = currentStatus.next.step;
@@ -916,22 +923,23 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     });
   } else if (step === "check-plan") {
     requireCondition(currentStatus.next.step === "check-plan", "Draft plan path unavailable.");
-    const draftedPlanPath = currentStatus.next.plan;
+    const { plan: draftedPlanPath, landed } = currentStatus.next;
+    const checkedRun = landed && !run.recheck ? openRecheck(root, run, landed) : run;
     const draftedPlanText = readCommittedRegularFile(root, dispatchHead, draftedPlanPath);
     const parsedDraft = parsePlan(draftedPlanText);
 
     const briefText = readCanonicalPrompt(promptsRoot, "plan-checker.md");
     // A recheck covers only what changed since the last check, and late ones hardly find anything
     // that one checker alone would miss.
-    const checks = earlierPlanChecks(root, run, dispatchHead);
-    const since = checks.at(-1) ?? null;
-    const count = checks.length >= 2 ? 1 : config.agents.planCheckers.length || 2;
+    const checks = earlierPlanChecks(root, checkedRun, dispatchHead);
+    const since = checks.at(-1) ?? checkedRun.recheck?.head ?? null;
+    const count = landed || checks.length >= 2 ? 1 : config.agents.planCheckers.length || 2;
     const scope = since === null ? "plan" : "since";
 
     for (let i = 0; i < count; i += 1) {
       const contextLines = formatCommonContext(
         root,
-        { ...run, plan: draftedPlanPath },
+        { ...checkedRun, plan: draftedPlanPath },
         config,
         step,
         dispatchHead,
@@ -940,6 +948,12 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
         scope,
       );
       contextLines.push(`- **draftPlan:** \`${draftedPlanPath}\``);
+      if (landed) {
+        // ponytail: exact for merge and squash commits. A rebase merge shows only its last commit.
+        contextLines.push(
+          `- **landed:** ${landed.map(({ number, commit }) => `#${number} (\`git diff ${commit}^1 ${commit}\`)`).join(", ")}`,
+        );
+      }
       contextLines.push(...formatHeadersSummary(parsedDraft.headers));
       if (run.notes.length > 0) {
         contextLines.push(
@@ -1470,7 +1484,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     mergeBase,
     maxParallel,
     batches: batchDispatches(allDispatches, maxParallel),
-    warnings: notLean === null ? [] : [notLean],
+    warnings: [...(currentStatus.warnings ?? []), ...(notLean === null ? [] : [notLean])],
   };
 }
 

@@ -9,6 +9,7 @@ import {
   ci,
   findPr,
   issueCreate,
+  mergedPrs,
   ready,
   tickTakesOver,
   type IssueKind,
@@ -1711,7 +1712,7 @@ async function main(): Promise<void> {
 
     case "status": {
       requireCondition(rest.length === 0, "Usage: servo status.");
-      printJson(status(root, findPr));
+      printJson(status(root, findPr, mergedPrs));
       return;
     }
 
@@ -1786,6 +1787,7 @@ async function main(): Promise<void> {
             agent,
             note,
             findPr,
+            mergedPrs,
             promptsRoot: resolve(import.meta.dir, "..", "prompts"),
           });
           remember(root, argv, { outcome: summarizePrepareOutcome(prepared) });
