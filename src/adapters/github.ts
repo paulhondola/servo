@@ -16,6 +16,7 @@ import {
   save,
   type Finding,
   type Landing,
+  type MergedPr,
   type Run,
 } from "../core/run.ts";
 import { scrubPublicText } from "../core/scrub.ts";
@@ -482,6 +483,39 @@ export function findPr(root: string, run: Run): PullRequest | null {
     `Multiple open pull requests exist for branch ${run.branch}.`,
   );
   return open[0]!;
+}
+
+/** List the newest pull requests that were merged into `defaultBranch`. */
+export function mergedPrs(root: string, defaultBranch: string): MergedPr[] {
+  const raw = gh(
+    root,
+    "pr",
+    "list",
+    "--state",
+    "merged",
+    "--base",
+    defaultBranch,
+    "--limit",
+    "100",
+    "--json",
+    "number,headRefName,mergedAt,mergeCommit",
+  );
+  const invalid = "GitHub returned an invalid merged pull request list.";
+  const parsed = parseJson(raw || "[]", invalid);
+  requireCondition(Array.isArray(parsed), invalid);
+  return parsed.map((entry) => {
+    const { number, headRefName, mergedAt, mergeCommit } = asRecord(entry, invalid);
+    const commit = asRecord(mergeCommit, invalid).oid;
+    requireCondition(
+      typeof number === "number" &&
+        typeof headRefName === "string" &&
+        typeof mergedAt === "string" &&
+        typeof commit === "string" &&
+        /^[0-9a-f]{40,64}$/.test(commit),
+      invalid,
+    );
+    return { number, branch: headRefName, mergedAt, commit };
+  });
 }
 
 /** Return the newest GitHub Actions run for `workflow` on `revision`, or `null` if none exists. */

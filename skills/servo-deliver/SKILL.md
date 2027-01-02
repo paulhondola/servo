@@ -128,6 +128,7 @@ Repeat until `next.step === "done"`:
 
 - **Every question about behavior says what happens today and what will happen,** with each choice. This goes for known gaps, a `spec gap`, a disputed blocker and a change of the spec. Take today's behavior from the existing code. For a note in an older form, find out what happens today before you ask.
 - **Post a question only if it isn't in the newest set that still waits for an answer.** A new set replaces the older one, so it repeats every question that is still open. Only a question that Servo wrote (`--ask`) is always posted alone: post the other open ones again after its answer.
+- **A question that rests on the unmerged code of a card in `Lands after` waits until that card has merged.** Servo then has the plan checked once more (`check-plan`), and the answer may no longer be needed.
 - **"Fix it" is not a decision yet.** If the human wants a known gap fixed in this PR, save the answer as a plain note, wait until every task is accepted and no worker is running, run `servo prepare fix --note <n>` with the number of that note, dispatch its `fixer`, and accept the commits with `servo fix`. The same goes for any other fix that the human asks for. The brief names the skills that `servo fix` will want. Only then save `Decided <n>: owner: <answer>`: from that note on, Servo may merge.
 
 **The extra review round:** a run has one review round beyond its two normal ones.

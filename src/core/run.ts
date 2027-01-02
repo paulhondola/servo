@@ -122,8 +122,21 @@ export interface RecordedDispatch {
   agent?: string;
   model?: string;
   specFile?: string;
+  /** The run's head when the worker started. */
+  head?: string;
   recordedAt: string;
 }
+
+/** A pull request that was merged into the default branch. */
+export interface MergedPr {
+  number: number;
+  branch: string;
+  mergedAt: string;
+  commit: string;
+}
+
+/** A dependency from "Lands after" that merged after the plan was bound. */
+export type Landed = Pick<MergedPr, "number" | "commit">;
 
 export interface HistoryEvent {
   at: string;
@@ -141,6 +154,12 @@ export interface Run {
   specBlob?: string;
   plan?: string;
   planBlob?: string;
+  /** When the plan passed its full check. Dependencies that merge later need another look at it. */
+  planBoundAt?: string;
+  /** The PRs of dependencies that merged later, and that the plan was already checked against. */
+  checkedPrs?: number[];
+  /** The open check of a bound plan against `landed`, with the plan and the head it started from. */
+  recheck?: { planBlob: string; head: string; landed: Landed[] };
   itemId?: string;
   /** Started from a `servo next` reservation, so Servo may resume it before its item is bound. */
   queued?: true;
@@ -178,7 +197,7 @@ export interface Run {
 
 export type Next =
   | { step: "plan" }
-  | { step: "check-plan"; plan: string }
+  | { step: "check-plan"; plan: string; landed?: Landed[] }
   | { step: "review-plan"; plan: string }
   | { step: "task" | "check-task"; task: number; title: string }
   | { step: "fix-ci"; runId: number; attempt: number; blockers?: Finding[] }
@@ -215,6 +234,8 @@ export interface Status {
   resolved?: string[];
   fixes?: number[];
   deferred?: Finding[];
+  /** What went wrong without stopping the work. */
+  warnings?: string[];
 }
 
 const KNOWN_GAP = /\bKnown gap:/;
@@ -886,6 +907,7 @@ export function recordDispatch(
     ...(agent !== undefined ? { agent } : {}),
     ...(model !== undefined ? { model } : {}),
     ...(specFile !== undefined ? { specFile } : {}),
+    head: run.head,
     recordedAt: (input.now ?? new Date()).toISOString(),
   };
   const existing = run.dispatches ?? [];
@@ -1420,9 +1442,22 @@ export function registerPhasePlan(root: string, path: string, checkedCommit: str
 
   if (activeRun) {
     const planBlob = git(root, "rev-parse", `HEAD:${path}`).trim();
-    const planChanged = activeRun.planBlob !== planBlob;
+    const { recheck, ...bound } = activeRun;
+    // Accepted tasks tick boxes, so a plan that was bound before is compared without them.
+    const planChanged = recheck
+      ? plan.body !== approvedPlan(root, { ...activeRun, planBlob: recheck.planBlob }).body
+      : activeRun.planBlob !== planBlob;
     return save(root, {
-      ...activeRun,
+      ...bound,
+      // A recheck covers only the PRs in its brief, so one that merged meanwhile still counts.
+      ...(recheck
+        ? {
+            checkedPrs: [
+              ...(activeRun.checkedPrs ?? []),
+              ...recheck.landed.map(({ number }) => number),
+            ],
+          }
+        : { planBoundAt: new Date().toISOString(), checkedPrs: undefined }),
       ...(card !== undefined ? { card } : {}),
       plan: path,
       planBlob,
@@ -1703,6 +1738,7 @@ export function start(
       ...(newSpec
         ? {
             specFrom: head(root),
+            recheck: undefined,
             rounds: { ...current.rounds, plan: { heads: [], limit: BASE_LIMITS.plan } },
           }
         : {}),
@@ -2212,10 +2248,60 @@ function nextAfterTasks(
   return blockers.length > 0 ? { step: "fix-review", blockers } : (undecided ?? { step: "ready" });
 }
 
-/** Compute the deterministic next delivery step for `root`, using `findPrFn` for PR state when provided. */
+/** The dependencies in "Lands after" that merged after the plan was bound, and that it wasn't checked against. */
+function landedSince(
+  root: string,
+  run: Run,
+  defaultBranch: string,
+  mergedPrsFn: (root: string, defaultBranch: string) => MergedPr[],
+): Landed[] {
+  const boundAt = Date.parse(run.planBoundAt ?? "");
+  const deps = runLandsAfter(root, run);
+  if (Number.isNaN(boundAt) || deps.length === 0) {
+    return [];
+  }
+  const landed = mergedPrsFn(root, defaultBranch)
+    .filter(
+      (pr) =>
+        Date.parse(pr.mergedAt) > boundAt &&
+        !run.checkedPrs?.includes(pr.number) &&
+        deps.some(
+          (dep) =>
+            dep === `#${pr.number}` ||
+            dep === pr.branch ||
+            (!dep.includes("/") && pr.branch.endsWith(`/${dep}`)),
+        ),
+    )
+    .map(({ number, commit }) => ({ number, commit }));
+  if (landed.length > 0) {
+    // The checker reads the merged diffs from this repository.
+    fetchMain(root, defaultBranch);
+  }
+  return landed;
+}
+
+/**
+ * Open the check of a bound plan against `landed`. The plan can be corrected until it is bound again,
+ * with as many new rounds as a first check has.
+ */
+export function openRecheck(root: string, run: Run, landed: Landed[]): Run {
+  const { planBlob, ...rest } = run;
+  const { heads } = run.rounds.plan;
+  return save(root, {
+    ...rest,
+    recheck: { planBlob: planBlob!, head: run.head, landed },
+    rounds: { ...run.rounds, plan: { heads, limit: heads.length + BASE_LIMITS.plan } },
+  });
+}
+
+/**
+ * Compute the deterministic next delivery step for `root`, using `findPrFn` for PR state and
+ * `mergedPrsFn` for merged dependencies when provided.
+ */
 export function status(
   root: string,
   findPrFn?: (root: string, run: Run) => PullRequestLike | null,
+  mergedPrsFn?: (root: string, defaultBranch: string) => MergedPr[],
 ): Status | null {
   const run = load(root);
   if (!run) {
@@ -2225,6 +2311,7 @@ export function status(
   const config = loadBaseConfig(root, run.base, run.allowedRuleFiles);
   const deferred = run.review?.findings.filter((finding) => finding.deferred) ?? [];
   const undecided = numbered(run, openDifferences(run));
+  const warnings: string[] = [];
   const report = (next: Next, pr: PullRequestLike | null = null): Status => ({
     mode: run.mode,
     ...(run.spec ? { spec: run.spec } : {}),
@@ -2242,6 +2329,7 @@ export function status(
     ...(run.resolved ? { resolved: run.resolved } : {}),
     ...(run.fixes ? { fixes: run.fixes } : {}),
     ...(deferred.length > 0 ? { deferred } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
   });
   if (run.done) {
     return report({ step: "done" }, run.pr ? lookupPr(root, run) : null);
@@ -2261,7 +2349,12 @@ export function status(
   }
   if (run.mode === "full" && !run.planBlob) {
     const drafted = run.plan ?? draftedPlanPath(root, run, config);
-    return report(drafted ? { step: "check-plan", plan: drafted } : { step: "plan" });
+    const landed = run.recheck?.landed;
+    return report(
+      drafted
+        ? { step: "check-plan", plan: drafted, ...(landed ? { landed } : {}) }
+        : { step: "plan" },
+    );
   }
   if (run.reviewPlan && !run.planReviewed) {
     return report({ step: "review-plan", plan: run.plan! });
@@ -2278,6 +2371,20 @@ export function status(
     );
   }
   if (pending) {
+    // A worker that has started this task finishes it first.
+    const started = run.dispatches?.some((d) => d.step === "task" && d.head === run.head);
+    if (run.mode === "full" && !started && mergedPrsFn) {
+      try {
+        const landed = landedSince(root, run, config.defaultBranch, mergedPrsFn);
+        if (landed.length > 0) {
+          return report({ step: "check-plan", plan: run.plan!, landed });
+        }
+      } catch (error) {
+        warnings.push(
+          `Couldn't tell whether a dependency in "Lands after" has merged, so the plan wasn't checked against it: ${(error as Error).message}`,
+        );
+      }
+    }
     return report({ step: "task", task: pending.number, title: pending.title });
   }
   const pr = lookupPr(root, run);

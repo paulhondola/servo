@@ -174,6 +174,7 @@ describe("prompts/ canonical provider-neutral library", () => {
     expect(planner).toMatch(/Do not build the change to plan it/);
     expect(planner).toMatch(/one named fact/);
     expect(readPrompt("prompts/plan-checker.md")).toMatch(/`since` is a commit/);
+    expect(readPrompt("prompts/plan-checker.md")).toMatch(/pinned context has `landed`/);
     const protocol = readPrompt("prompts/review-protocol.md");
     expect(protocol).toContain("`addedBug`");
     expect(protocol).toMatch(/can't be deferred/);

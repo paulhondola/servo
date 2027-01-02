@@ -410,6 +410,7 @@ describe("dispatch recording and stable historyFile pinning", () => {
       agent: "claude",
       model: "claude-sonnet-4-6",
       specFile: realpathSync(validSpec),
+      head: load(root)!.head,
       recordedAt: "2026-12-30T10:00:00.000Z",
     });
 
