@@ -13,7 +13,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { git, head } from "../src/adapters/git.ts";
+import type { PullRequest } from "../src/adapters/github.ts";
 import { recordApproval } from "../src/core/approvals.ts";
+import { CORE_REVIEWERS } from "../src/core/config.ts";
 import { update } from "../src/core/land.ts";
 import { LEAN_SETTINGS_PATH, writeLeanSettings } from "../src/core/lean.ts";
 import { park } from "../src/core/park.ts";
@@ -25,6 +27,7 @@ import {
   type AgentSpec,
 } from "../src/core/prepare.ts";
 import { endWaiting } from "../src/core/queue.ts";
+import { review, rolesOf } from "../src/core/review.ts";
 import {
   fix,
   load,
@@ -293,6 +296,160 @@ describe("lean settings", () => {
     const root = startPlanning({ extraFiles: { ".gitignore": `${LEAN_SETTINGS_PATH}\n` } });
     expect(prepare(root).warnings).toEqual([]);
     expect(existsSync(join(root, LEAN_SETTINGS_PATH))).toBe(false);
+  });
+});
+
+describe("reviewers that share a worker", () => {
+  /** A run whose only task is done, so its first review is due. */
+  function startReview(configToml: string, extraFiles?: Record<string, string>) {
+    const { root } = initRepoWithOrigin({ configToml, extraFiles });
+    const open = samplePlan("### Task 1: Ship\n- [ ] Done\n");
+    createBranchWithArtifact(root, "feat/review", "docs/plans/sample.md", open, "fast");
+    const run = start(root, "docs/plans/sample.md");
+    const done = commitFile(
+      root,
+      "docs/plans/sample.md",
+      samplePlan("### Task 1: Ship\n- [x] Done\n"),
+      "finish task 1",
+    );
+    const pr = makeOpenPr(done);
+    save(root, { ...run, head: done, ci: null, review: null });
+    const manifest = () => prepare(root, { step: "review", findPr: () => pr });
+    const roles = () =>
+      manifest()
+        .batches.flat()
+        .map((d) => d.role);
+    const dispatchFor = (role: string) =>
+      manifest()
+        .batches.flat()
+        .find((d) => d.role === role)!;
+    return { root, done, pr, manifest, roles, dispatchFor };
+  }
+
+  test("a combined brief holds the protocol once, and each role's brief and skills", () => {
+    const { dispatchFor } = startReview(
+      [
+        "[skills.required]",
+        'reviewer_testing = ["ponytail-review"]',
+        "[skills.recommended]",
+        'reviewer_requirements = ["ponytail-review", "impeccable"]',
+        "",
+      ].join("\n"),
+    );
+    const both = dispatchFor("requirements:testing");
+    const brief = readFileSync(both.specFile, "utf8");
+    expect(brief.split("# Review Protocol")).toHaveLength(2);
+    expect(brief).toContain("- **reviewerRoles:** `requirements`, `testing`");
+    const intro = brief.indexOf("You review as several roles: `requirements`, `testing`.");
+    expect(intro).toBeGreaterThan(0);
+    expect(intro).toBeLessThan(brief.indexOf("# Requirements Reviewer"));
+    expect(brief.indexOf("# Requirements Reviewer")).toBeLessThan(
+      brief.indexOf("# Testing Reviewer"),
+    );
+    expect(brief).toMatch(/`ponytail-review` — `[^`]+` — for `testing`\n/);
+    expect(brief).toMatch(/`impeccable` — `[^`]+` — for `requirements`\n/);
+    expect(brief).toContain("Record a skill in the reply of every role named after it.");
+    expect(brief).toContain("Return a JSON array with one structured report per role");
+    expect(both.skills.required.map((s) => s.name)).toEqual(["ponytail-review"]);
+    expect(both.skills.recommended.map((s) => s.name)).toEqual(["impeccable"]);
+  });
+
+  test("a role alone keeps its brief as it is", () => {
+    const { dispatchFor } = startReview(
+      '[reviewers]\nextra = ["custom"]\n[skills.required]\nreviewer_custom = ["ponytail-review"]\n',
+      { ".servo/reviewers/custom.md": "# Custom Reviewer\nCheck the domain rule.\n" },
+    );
+    const brief = readFileSync(dispatchFor("custom").specFile, "utf8");
+    expect(brief).toContain("- **reviewerRoles:** `custom`");
+    expect(brief).toMatch(/`ponytail-review` — `[^`]+`\n/);
+    expect(brief).toContain("Return a structured JSON-compatible report containing");
+    expect(brief).not.toContain("You review as several roles");
+    expect(brief).not.toContain("every role named after it");
+  });
+
+  test("roles of a group with different agents run apart, and so does every role without groups", () => {
+    const core = ["correctness", "requirements", "security", "testing"];
+    const agents = '[agents.roles]\ntesting = "claude:sonnet"\nreviewer = "claude:opus"\n';
+    expect(startReview(agents).roles()).toEqual(core);
+    expect(startReview("[reviewers]\ngroups = []\n").roles()).toEqual(core);
+  });
+
+  test("open blockers of a combined worker stand under their own role", () => {
+    const { root, done, dispatchFor, manifest } = startReview("");
+    const { mergeBase } = manifest();
+    save(root, {
+      ...load(root)!,
+      review: {
+        head: done,
+        mergeBase,
+        coverage: CORE_REVIEWERS.map((role) => ({
+          role,
+          head: done,
+          status: "reviewed",
+          evidence: "checked all lines thoroughly",
+        })),
+        findings: [
+          {
+            severity: "blocker",
+            role: "testing",
+            where: "src/app.ts:12",
+            problem: "no negative case",
+            breaks: ["main path"],
+          },
+        ],
+      },
+    });
+    const brief = readFileSync(dispatchFor("requirements:testing").specFile, "utf8");
+    expect(brief).toContain("Prior Open Blockers for `testing`");
+    expect(brief).not.toContain("Prior Open Blockers for `requirements`");
+  });
+
+  test("ten roles in five workers still need a report from each role", () => {
+    const briefs = Object.fromEntries(
+      ["grounding", "usability"].map((role) => [`.servo/reviewers/${role}.md`, `# ${role}\n`]),
+    );
+    const { root, done, pr, manifest } = startReview(
+      [
+        "[reviewers]",
+        'preset = "full"',
+        'extra = ["grounding", "usability"]',
+        "max_parallel = 5",
+        "groups = [",
+        '  ["requirements", "testing"],',
+        '  ["correctness", "reliability"],',
+        '  ["simplicity", "architecture"],',
+        '  ["security", "grounding"],',
+        '  ["usability", "performance"],',
+        "]",
+        "",
+      ].join("\n"),
+      briefs,
+    );
+    const { batches, mergeBase } = manifest();
+    expect(batches.map((batch) => batch.length)).toEqual([5]);
+    const roles = batches.flat().flatMap((d) => rolesOf(d.role));
+    expect(roles).toHaveLength(10);
+    const report = (covered: string[]) =>
+      review(
+        root,
+        {
+          head: done,
+          mergeBase,
+          coverage: covered.map((role) => ({
+            role,
+            head: done,
+            status: "reviewed",
+            evidence: "checked all lines thoroughly",
+          })),
+          findings: [],
+        },
+        { ...pr, isDraft: true, isCrossRepository: false, mergeable: "MERGEABLE" } as PullRequest,
+      );
+    save(root, { ...load(root)!, ci: { head: done, result: "passed", runId: 1, attempt: 1 } });
+    expect(() => report(roles.filter((role) => role !== "usability"))).toThrow(
+      "Review is missing required roles: usability.",
+    );
+    expect(report(roles).blockers).toEqual([]);
   });
 });
 
@@ -666,7 +823,14 @@ describe("prepare", () => {
     expect(initial.step).toBe("review");
     expect(initial.head).toBe(taskHead);
     expect(initial.maxParallel).toBe(4);
-    expect(initial.batches.map((b) => b.length)).toEqual([4, 4, 1]);
+    expect(initial.batches.map((b) => b.length)).toEqual([4, 1]);
+    expect(initial.batches.flat().map((d) => d.role)).toEqual([
+      "correctness:reliability",
+      "simplicity:architecture",
+      "security:performance",
+      "requirements:testing",
+      "custom",
+    ]);
     for (const dispatch of initial.batches.flat()) {
       expect(dispatch.readOnly).toBe(true);
       expect(dispatch.scope).toBe("full");
@@ -709,12 +873,15 @@ describe("prepare", () => {
     const prevReview: Review = {
       head: taskHead,
       mergeBase: initial.mergeBase,
-      coverage: initial.batches.flat().map((d) => ({
-        role: d.role,
-        head: taskHead,
-        status: "reviewed",
-        evidence: "checked all lines thoroughly",
-      })),
+      coverage: initial.batches
+        .flat()
+        .flatMap((d) => rolesOf(d.role))
+        .map((role) => ({
+          role,
+          head: taskHead,
+          status: "reviewed",
+          evidence: "checked all lines thoroughly",
+        })),
       findings: [
         {
           severity: "blocker",
@@ -759,8 +926,7 @@ describe("prepare", () => {
     const held = prepare(root, { step: "review", findPr: () => makeOpenPr(nextHead) });
     expect(held.batches.flat().map((d) => d.role)).toEqual([
       "correctness",
-      "requirements",
-      "testing",
+      "requirements:testing",
       "performance",
     ]);
     for (const d of held.batches.flat()) {

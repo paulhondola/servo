@@ -566,6 +566,36 @@ describe("git adapter", () => {
     expect(() => requireCondition(false, "Nope.")).toThrow("Nope.");
   });
 
+  test("reviewers.groups names the roles that share a worker", () => {
+    const repo = makeTempDir("servo-groups-config-");
+    const groups = (text: string) => {
+      writeRepoConfig(repo, text);
+      return loadConfig(repo).reviewers.groups;
+    };
+    const byDefault = [
+      ["requirements", "testing"],
+      ["correctness", "reliability"],
+      ["simplicity", "architecture"],
+      ["security", "performance"],
+    ];
+    expect(groups("")).toEqual(byDefault);
+    expect(groups('[reviewers]\npreset = "full"')).toEqual(byDefault);
+    expect(groups("[reviewers]\ngroups = []")).toEqual([]);
+    expect(groups('[reviewers]\ngroups = [["nobody", "testing"]]')).toEqual([
+      ["nobody", "testing"],
+    ]);
+    const twice = 'Config field "reviewers.groups" lists "testing" twice.';
+    expect(() => groups('[reviewers]\ngroups = [["testing", "security"], ["testing"]]')).toThrow(
+      twice,
+    );
+    expect(() => groups('[reviewers]\ngroups = [["testing", "testing"]]')).toThrow(twice);
+    expect(() => groups('[reviewers]\ngroups = "testing"')).toThrow("reviewers.groups");
+    expect(() => groups('[reviewers]\ngroups = ["testing"]')).toThrow("reviewers.groups[0]");
+    expect(() =>
+      groups(`[reviewers]\ngroups = [["${"a".repeat(40)}", "${"b".repeat(40)}"]]`),
+    ).toThrow("64");
+  });
+
   test("workers start lean unless the repo turns it off", () => {
     const repo = makeTempDir("servo-lean-config-");
     expect(loadConfig(repo).agents.leanWorkers).toBe(true);

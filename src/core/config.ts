@@ -48,6 +48,8 @@ export interface ServoReviewersConfig {
   promptsDir: string;
   followUpWholePr: readonly string[];
   holdRoles: readonly string[];
+  /** Roles of one group share a worker if they also review the same scope with the same agent. */
+  groups: readonly (readonly string[])[];
   maxParallel: number;
 }
 
@@ -185,6 +187,12 @@ export const DEFAULT_CONFIG: Omit<ServoConfig, "name"> = deepFreeze({
     promptsDir: ".servo/reviewers",
     followUpWholePr: ["requirements", "security"],
     holdRoles: ["correctness", "requirements", "testing"],
+    groups: [
+      ["requirements", "testing"],
+      ["correctness", "reliability"],
+      ["simplicity", "architecture"],
+      ["security", "performance"],
+    ],
     maxParallel: 4,
   },
   agents: {
@@ -323,6 +331,35 @@ function readStringArray(
     );
     return item.trim();
   });
+}
+
+/** Groups may name roles that this repo doesn't have, so that the default fits every preset. */
+function readReviewerGroups(
+  rawReviewers: Record<string, unknown>,
+  fallback: readonly (readonly string[])[],
+): readonly (readonly string[])[] {
+  const raw = rawReviewers.groups;
+  if (raw === undefined) {
+    return fallback;
+  }
+  const label = "reviewers.groups";
+  requireCondition(Array.isArray(raw), `Config field "${label}" must be an array of role lists.`);
+  const groups = raw.map((_, i) =>
+    readStringArray({ group: raw[i] }, "group", [], `${label}[${i}]`),
+  );
+  const seen = new Set<string>();
+  for (const role of groups.flat()) {
+    requireCondition(!seen.has(role), `Config field "${label}" lists "${role}" twice.`);
+    seen.add(role);
+  }
+  for (const [i, group] of groups.entries()) {
+    // The joined names are the worker's role, which `servo dispatch record` limits.
+    requireCondition(
+      group.join(":").length <= 64,
+      `Config field "${label}[${i}]" is longer than 64 characters when its roles are joined.`,
+    );
+  }
+  return groups;
 }
 
 /** A glob that starts with "!" matches everything else, so it would let untested code count as tested. */
@@ -814,6 +851,7 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
         base.reviewers.holdRoles,
         "reviewers.hold_roles",
       ),
+      groups: readReviewerGroups(rawReviewers, base.reviewers.groups),
       maxParallel: readPositiveInt(
         rawReviewers,
         "max_parallel",

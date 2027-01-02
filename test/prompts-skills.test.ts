@@ -135,6 +135,16 @@ describe("prompts/ canonical provider-neutral library", () => {
     }
   });
 
+  test("a worker with several roles answers for each of them", () => {
+    const protocol = readPrompt("prompts/review-protocol.md");
+    expect(protocol).toContain("each assigned role brief");
+    expect(protocol).toMatch(/several roles[^\n]*array with one such report per role/);
+    const deliver = readPrompt("skills/servo-deliver/SKILL.md");
+    expect(deliver).toMatch(/`--role`[^\n]*`dispatch\.role` unchanged[^\n]*several roles/);
+    expect(deliver).toContain("one coverage entry per role");
+    expect(deliver).toMatch(/incomplete role[^\n]*only that role's reply/);
+  });
+
   test("prompts scope work to the pinned card only when the spec's items carry card keys", () => {
     for (const relPath of [
       "prompts/planner.md",

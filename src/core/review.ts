@@ -31,6 +31,11 @@ function assertPlanBoundAndReviewed(run: Run): void {
   );
 }
 
+/** The reviewer roles of a worker, whose role is their names joined by ":". */
+export function rolesOf(role: string): string[] {
+  return role.split(":");
+}
+
 /** Return the required reviewer roles for the current run phase and open blockers. */
 export function requiredRoles(
   run: Run,
