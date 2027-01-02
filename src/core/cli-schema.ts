@@ -317,6 +317,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
     notes: [
       "Cannot combine --once and --wait.",
       "Exits 0 on pending when --once is passed; exits 1 on failure or pending without --once.",
+      "While landing, review means that the hold reviewers haven't read a resolved conflict or a later fix yet. Without one it says pending until CI has finished.",
     ],
   },
   {

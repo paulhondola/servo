@@ -101,7 +101,7 @@ Never poll CI in a loop. On `next.step === "ci"`, run `servo ci --once` (exit `0
 
 - **`passed`, `review`, `failed`, `failing`, or `conflicted`:** Immediately follow `servo-deliver`.
 - **`missing` (immediately after `publish` while Actions registers):** If `prRef` is present on an initial check, arm a shorter `watch-pr` wait (e.g., `--for 15m`, `--runs-in chat`), link it, set `waiting`, and end your turn. Escalate to `Needs you` only if a deadline wake still reports `missing` or `prRef` is absent.
-- **`pending` with `fastRunUrl` (review not yet recorded for `HEAD`):** Run `orca automations trigger-options` to check `github.workflow_finished`. If supported, arm:
+- **`pending` with `fastRunUrl` (review not yet recorded for `HEAD`; while landing, only if `servo status` shows a `landing.hold`):** Run `orca automations trigger-options` to check `github.workflow_finished`. If supported, arm:
   ```text
   orca automations create --bot <me> --name "Fast CI <slug>" --once --by <+30m> --runs-in chat --item <id> --on "github.workflow_finished run=<fastRunUrl>" --prompt "Resume servo delivery in <worktree-path> for item <id>: run servo ci --once and servo status, then follow servo-deliver."
   ```
