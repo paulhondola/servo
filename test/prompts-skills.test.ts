@@ -231,6 +231,14 @@ describe("prompts/ canonical provider-neutral library", () => {
     }
   });
 
+  test("workers that change code claim only checks that they ran and skills that they read in full", () => {
+    for (const name of ["implementer", "ci-fixer", "review-fixer", "fixer"]) {
+      expect(readPrompt(`prompts/${name}.md`), name).toMatch(
+        /only if you ran it and read its output\. A skipped test counts as not run\. A skill is `applied` only if you read every file/,
+      );
+    }
+  });
+
   test("the merge resolver leaves the wider tests to CI when only generated files conflict", () => {
     expect(readPrompt("prompts/merge-resolver.md")).toMatch(
       /every conflicted file is generated[^\n]*second build[^\n]*lint, format and type checks instead of the targeted tests[^\n]*leave the wider tests to CI/,
