@@ -1422,7 +1422,7 @@ function formatRetroContext(
     if (resolved.kind === "archive") {
       lines.push(
         `- **archivePath:** \`${resolved.archivePath}\``,
-        `- **archivedReport:** \`${resolved.report.path}\` @ \`${resolved.report.commit}\``,
+        `- **archivedReport:** ${resolved.report ? `\`${resolved.report.path}\` @ \`${resolved.report.commit}\`` : "none"}`,
       );
     }
   }

@@ -47,6 +47,8 @@ A fix run may change no rule file at all, declared or not.
 4. **`servo start`** accepts the plan without a stored approval when the branch is reserved for a fix, `[fixes]` is on, every bug of the plan is in the reservation and has a task, the branch changes nothing but the plan, and it declares no rule file and no approved runs. It refuses when a file that the plan names is changed in another open worktree.
 5. **Delivery** is the normal loop: a worker per task, CI, review by the four core reviewers, landing. The PR closes its bugs.
 
+A fix gets a branch name that no local branch and no archived run has: `bugs-<number>` of one of its bugs, or else with a number from `-2` on. Every finished run is archived, and an archived name can't be registered again.
+
 ## 5. When the PR waits for Paul
 
 The reasons in §6 of the main design, and one more: the change is larger than `max_lines`. It then waits as a held PR, with one question on the phone.

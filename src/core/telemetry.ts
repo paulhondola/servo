@@ -146,8 +146,8 @@ export interface RunTelemetryInput {
   failoverCount: number;
   postMergeFixes?: number;
   laterFallout?: number;
-  reportPath: string;
-  reportCommit: string;
+  /** The retrospective's report. `null` for a run without one. */
+  report: { path: string; commit: string } | null;
   reviewerScores?: readonly ReviewerScoreInput[];
   skillAudits?: readonly SkillAuditRecordInput[];
 }
@@ -177,6 +177,8 @@ export interface StatsResult {
   };
   runs: {
     total: number;
+    /** Runs with a retrospective. Only these have reviewer and skill figures. */
+    withRetro: number;
     full: number;
     fast: number;
     outcomes: Record<RunOutcome, number>;
@@ -260,6 +262,7 @@ interface RawRunRow {
   post_merge_fixes: number;
   later_fallout: number;
   archived_at: string;
+  report_path: string;
 }
 
 interface RawReviewerRow {
@@ -488,6 +491,7 @@ function emptyStatsResult(filters: StatsResult["filters"]): StatsResult {
     filters,
     runs: {
       total: 0,
+      withRetro: 0,
       full: 0,
       fast: 0,
       outcomes: {
@@ -582,8 +586,11 @@ export function recordRunTelemetry(input: RunTelemetryInput): { runKey: string }
     input.laterFallout === undefined
       ? 0
       : requireNonNegativeInt(input.laterFallout, "laterFallout");
-  const reportPath = requireNonEmptyString(input.reportPath, "reportPath");
-  const reportCommit = requireNonEmptyString(input.reportCommit, "reportCommit");
+  // Both columns are NOT NULL, so a run without a report stores empty strings.
+  const reportPath = input.report ? requireNonEmptyString(input.report.path, "report.path") : "";
+  const reportCommit = input.report
+    ? requireNonEmptyString(input.report.commit, "report.commit")
+    : "";
 
   const seenRoles = new Set<string>();
   const reviewerScores = (input.reviewerScores ?? []).map((entry) => {
@@ -652,8 +659,8 @@ export function recordRunTelemetry(input: RunTelemetryInput): { runKey: string }
          failover_count = excluded.failover_count,
          post_merge_fixes = ${input.postMergeFixes === undefined ? "runs.post_merge_fixes" : "excluded.post_merge_fixes"},
          later_fallout = ${input.laterFallout === undefined ? "runs.later_fallout" : "excluded.later_fallout"},
-         report_path = excluded.report_path,
-         report_commit = excluded.report_commit`,
+         report_path = ${input.report === null ? "runs.report_path" : "excluded.report_path"},
+         report_commit = ${input.report === null ? "runs.report_commit" : "excluded.report_commit"}`,
     ).run(
       runKey,
       repo,
@@ -751,12 +758,14 @@ export function queryStats(options?: StatsQueryOptions): StatsResult {
       .prepare(
         `SELECT run_key, repo, phase, pr_number, mode, outcome, cycle_seconds,
                 task_count, plan_rounds, ci_rounds, review_rounds, landing_laps,
-                blockers_total, failover_count, post_merge_fixes, later_fallout, archived_at
+                blockers_total, failover_count, post_merge_fixes, later_fallout, archived_at,
+                report_path
          FROM runs${runWhere.clause}
          ORDER BY archived_at DESC, run_key DESC`,
       )
       .all(...runWhere.params) as RawRunRow[];
 
+    let withRetro = 0;
     let full = 0;
     let fast = 0;
     const outcomes: Record<RunOutcome, number> = {
@@ -775,6 +784,9 @@ export function queryStats(options?: StatsQueryOptions): StatsResult {
     let laterFalloutTotal = 0;
 
     for (const row of runRows) {
+      if (row.report_path !== "") {
+        withRetro += 1;
+      }
       if (row.mode === "full") {
         full += 1;
       } else {
@@ -950,6 +962,7 @@ export function queryStats(options?: StatsQueryOptions): StatsResult {
       filters,
       runs: {
         total: totalRuns,
+        withRetro,
         full,
         fast,
         outcomes,

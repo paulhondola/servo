@@ -129,7 +129,7 @@ After it merges:
    git fetch origin <default_branch>
    servo board link-spec <component> <spec-path>
    ```
-2. Release the `phase` claim (`servo claim release`) if not already released and remove the temporary planning worktree (`orca worktree rm <name>`). Each child card can then be planned and delivered independently.
+2. Release the `phase` claim (`servo claim release`) if not already released and remove the temporary planning worktree (`orca worktree rm --worktree <selector>`). Each child card can then be planned and delivered independently.
 3. A child card needs no spec of its own. Create its worktree as in step 1.4, then register it for the shared spec:
    ```text
    servo workspace register <kind>/<card-key> --spec <spec-path> --card "<card-key>, #<number>"

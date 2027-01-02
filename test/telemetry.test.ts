@@ -11,6 +11,7 @@ import {
   recordFailoverEvent,
   recordRunTelemetry,
   telemetryDbPath,
+  type RunTelemetryInput,
 } from "../src/core/telemetry.ts";
 
 let tempRoots: string[] = [];
@@ -82,6 +83,7 @@ describe("telemetry.sqlite", () => {
       filters: { repo: null, since: null, limit: 10 },
       runs: {
         total: 0,
+        withRetro: 0,
         full: 0,
         fast: 0,
         outcomes: {
@@ -104,6 +106,40 @@ describe("telemetry.sqlite", () => {
       failovers: { total: 0, byProvider: {}, recent: [] },
       recentRuns: [],
     });
+  });
+
+  test("a run without a report counts as a run, and never erases a report that was stored", () => {
+    const run: RunTelemetryInput = {
+      runKey: "alpha#11@start",
+      repo: "alpha",
+      phase: "auth",
+      branch: "feat/auth",
+      prNumber: 11,
+      prUrl: "https://github.com/org/alpha/pull/11",
+      mode: "full",
+      outcome: "auto_merged",
+      startedAt: "2026-12-29T08:00:00.000Z",
+      archivedAt: "2026-12-29T10:00:00.000Z",
+      cycleSeconds: 7200,
+      taskCount: 1,
+      planRounds: 1,
+      ciRounds: 1,
+      reviewRounds: 1,
+      landingLaps: 1,
+      blockersTotal: 0,
+      blockersWaived: 0,
+      blockersDeferred: 0,
+      failoverCount: 0,
+      report: null,
+    };
+    recordRunTelemetry(run);
+    expect(queryStats().runs).toMatchObject({ total: 1, withRetro: 0 });
+    expect(() => recordRunTelemetry({ ...run, report: { path: "a.md", commit: "" } })).toThrow(
+      /report\.commit/,
+    );
+    recordRunTelemetry({ ...run, report: { path: "docs/retros/a.md", commit: "abc" } });
+    recordRunTelemetry(run);
+    expect(queryStats().runs).toMatchObject({ total: 1, withRetro: 1 });
   });
 
   test("recordRunTelemetry writes all tables atomically and upserts idempotently on runKey", () => {
@@ -132,8 +168,7 @@ describe("telemetry.sqlite", () => {
       failoverCount: 1,
       postMergeFixes: 1,
       laterFallout: 0,
-      reportPath: "docs/retros/2026-12-29-auth.md",
-      reportCommit: "abc1234",
+      report: { path: "docs/retros/2026-12-29-auth.md", commit: "abc1234" },
       reviewerScores: [
         { role: "correctness", confirmed: 2, falseAlarm: 1, missed: 0, unchecked: 0 },
       ],
@@ -180,8 +215,7 @@ describe("telemetry.sqlite", () => {
       failoverCount: 1,
       postMergeFixes: 2,
       laterFallout: 1,
-      reportPath: "docs/retros/2026-12-29-auth.md",
-      reportCommit: "def5678",
+      report: { path: "docs/retros/2026-12-29-auth.md", commit: "def5678" },
       reviewerScores: [{ role: "security", confirmed: 1, falseAlarm: 0, missed: 1, unchecked: 2 }],
       skillAudits: [
         {
@@ -269,8 +303,7 @@ describe("telemetry.sqlite", () => {
       blockersWaived: 0,
       blockersDeferred: 0,
       failoverCount: 0,
-      reportPath: "docs/retros/p1.md",
-      reportCommit: "aaa1111",
+      report: { path: "docs/retros/p1.md", commit: "aaa1111" },
       reviewerScores: [
         { role: "correctness", confirmed: 3, falseAlarm: 1, missed: 0 },
         { role: "testing", confirmed: 0, falseAlarm: 0, missed: 2, unchecked: 1 },
@@ -302,8 +335,7 @@ describe("telemetry.sqlite", () => {
       blockersWaived: 1,
       blockersDeferred: 0,
       failoverCount: 1,
-      reportPath: "docs/retros/p2.md",
-      reportCommit: "bbb2222",
+      report: { path: "docs/retros/p2.md", commit: "bbb2222" },
       reviewerScores: [{ role: "correctness", confirmed: 1, falseAlarm: 1, missed: 1 }],
       skillAudits: [
         // Both verified and missed_required in same run -> counts under unverified/missed bucket
@@ -333,8 +365,7 @@ describe("telemetry.sqlite", () => {
       blockersWaived: 0,
       blockersDeferred: 1,
       failoverCount: 0,
-      reportPath: "docs/retros/p3.md",
-      reportCommit: "ccc3333",
+      report: { path: "docs/retros/p3.md", commit: "ccc3333" },
       skillAudits: [
         { role: "impl", skillName: "tdd", required: true, verdict: "unverified_claim" },
         { role: "impl", skillName: "ui", required: true, verdict: "transcript_unavailable" },
@@ -361,14 +392,14 @@ describe("telemetry.sqlite", () => {
       blockersWaived: 0,
       blockersDeferred: 0,
       failoverCount: 0,
-      reportPath: "docs/retros/p4.md",
-      reportCommit: "ddd4444",
+      report: { path: "docs/retros/p4.md", commit: "ddd4444" },
       skillAudits: [{ role: "impl", skillName: "tdd", required: true, verdict: "verified" }],
     });
 
     const stats = queryStats();
     expect(stats.runs).toEqual({
       total: 4,
+      withRetro: 4,
       full: 2,
       fast: 2,
       outcomes: {
@@ -471,8 +502,7 @@ describe("telemetry.sqlite", () => {
       blockersWaived: 0,
       blockersDeferred: 0,
       failoverCount: 0,
-      reportPath: "docs/retros/old.md",
-      reportCommit: "111",
+      report: { path: "docs/retros/old.md", commit: "111" },
     });
     recordRunTelemetry({
       runKey: "alpha#2@new",
@@ -495,8 +525,7 @@ describe("telemetry.sqlite", () => {
       blockersWaived: 0,
       blockersDeferred: 0,
       failoverCount: 0,
-      reportPath: "docs/retros/new-a.md",
-      reportCommit: "222",
+      report: { path: "docs/retros/new-a.md", commit: "222" },
     });
     recordRunTelemetry({
       runKey: "alpha#3@newest",
@@ -519,8 +548,7 @@ describe("telemetry.sqlite", () => {
       blockersWaived: 0,
       blockersDeferred: 0,
       failoverCount: 1,
-      reportPath: "docs/retros/new-b.md",
-      reportCommit: "333",
+      report: { path: "docs/retros/new-b.md", commit: "333" },
     });
     recordRunTelemetry({
       runKey: "beta#1@new",
@@ -543,8 +571,7 @@ describe("telemetry.sqlite", () => {
       blockersWaived: 0,
       blockersDeferred: 0,
       failoverCount: 0,
-      reportPath: "docs/retros/other.md",
-      reportCommit: "444",
+      report: { path: "docs/retros/other.md", commit: "444" },
     });
 
     recordFailoverEvent({

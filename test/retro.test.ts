@@ -21,7 +21,13 @@ import { acquireClaim, releaseClaim } from "../src/core/claim.ts";
 import { setFailover } from "../src/core/failover.ts";
 import { prepareRetro } from "../src/core/prepare.ts";
 import { acquireLease, acquirePorts, releaseLease } from "../src/core/resources.ts";
-import { archiveRetro, auditRetro, checkCleanup, resolveRetro } from "../src/core/retro.ts";
+import {
+  archiveRetro,
+  archiveRun,
+  auditRetro,
+  checkCleanup,
+  resolveRetro,
+} from "../src/core/retro.ts";
 import {
   collectRunHistoryPaths,
   load,
@@ -1787,7 +1793,7 @@ describe("archiveRetro", () => {
     const again = archiveRetro(wt, reportPath, undefined, {
       now: new Date("2026-12-30T11:05:00.000Z"),
     });
-    expect(again.report.commit).toBe(reportCommit);
+    expect(again.report?.commit).toBe(reportCommit);
     const statsAfterReArchive = queryStats({ repo: archive.repository });
     expect(statsAfterReArchive.runs.total).toBe(1);
     expect(statsAfterReArchive.runs.postMergeFixesTotal).toBe(1);
@@ -1917,7 +1923,7 @@ describe("archiveRetro", () => {
       scoresPath: stateScores,
       auditPath: stateAudit,
     });
-    expect(okFromState.report.path).toBe(validReport);
+    expect(okFromState.report?.path).toBe(validReport);
 
     // 11. Symlinked <commonGitDir>/servo-delivery refused.
     rmSync(deliveryDir, { recursive: true, force: true });
@@ -1926,6 +1932,107 @@ describe("archiveRetro", () => {
       archiveRetro(wt, validReport, undefined, { scoresPath: stateScores, auditPath: stateAudit }),
     ).toThrow(/symlink/i);
     rmSync(deliveryDir, { force: true });
+  });
+});
+
+describe("archiveRun", () => {
+  afterEach(() => {
+    restoreFakeGh();
+  });
+
+  test("a finished run is archived without a report, and its retrospective adds one", () => {
+    const { main, wt, pr, run } = setupMergedWorktreeRun({ phase: "no-retro", prNumber: 510 });
+    installFakeGh({ "510": pr });
+    const { path, archive } = archiveRun(wt);
+    expect(archive.report).toBeNull();
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(queryStats().runs).toMatchObject({ total: 1, withRetro: 0 });
+    expect(archiveRun(wt).archive).toEqual(archive);
+
+    expect(resolveRetro(wt, undefined, { noOrca: true }).kind).toBe("live");
+    expect(resolveRetro(main, "510", { noOrca: true }).kind).toBe("live");
+
+    // What happens after the merge is in the archive that the retrospective writes.
+    remember(wt, ["note", "after the merge"]);
+    const reportPath = "docs/retros/2027-01-02-no-retro.md";
+    git(wt, "checkout", "-b", "docs/retro-no-retro");
+    const commit = commitFile(wt, reportPath, "# Retro\n", "docs: retro");
+    const withReport = archiveRetro(wt, reportPath);
+    expect(withReport.report).toEqual({ path: reportPath, commit });
+    expect(withReport.history).toContain("after the merge");
+    expect(queryStats().runs).toMatchObject({ total: 1, withRetro: 1 });
+    expect(resolveRetro(main, "510", { noOrca: true })).toMatchObject({
+      kind: "archive",
+      report: { path: reportPath },
+    });
+
+    // The report stays when the run is archived again.
+    expect(archiveRun(wt).archive.report).toEqual({ path: reportPath, commit });
+    expect(queryStats().runs.withRetro).toBe(1);
+    expect(load(wt)?.start).toBe(run.start);
+  });
+
+  test("an archive of another run under the same PR is never replaced", () => {
+    const { wt, pr, run } = setupMergedWorktreeRun({ phase: "other-run", prNumber: 511 });
+    installFakeGh({ "511": pr });
+    const { path } = archiveRun(wt);
+    const saved = JSON.parse(readFileSync(path, "utf8"));
+    const other = JSON.stringify({ ...saved, run: { ...run, start: "0".repeat(40) } });
+    writeFileSync(path, other);
+    expect(() => archiveRun(wt)).toThrow(/different run/i);
+    expect(readFileSync(path, "utf8")).toBe(other);
+  });
+
+  test("without its worktree, an archived run still resolves and has no report", () => {
+    const { main, wt, pr } = setupMergedWorktreeRun({ phase: "swept", prNumber: 512 });
+    installFakeGh({ "512": pr });
+    archiveRun(wt);
+    git(main, "worktree", "remove", "--force", wt);
+    expect(resolveRetro(main, "512", { noOrca: true })).toMatchObject({
+      kind: "archive",
+      report: null,
+    });
+    const brief = prepareRetro(main, { selector: "512", noOrca: true }).dispatch.specFile;
+    expect(readFileSync(brief, "utf8")).toContain("- **archivedReport:** none");
+  });
+
+  test("an unmerged PR, another checkout and a symlink are refused", () => {
+    const { main, wt, pr } = setupMergedWorktreeRun({ phase: "refused", prNumber: 513 });
+    const gh = installFakeGh({ "513": { ...pr, state: "OPEN" } });
+    expect(() => archiveRun(wt)).toThrow(/merged pull request/);
+    gh.setPrs({ "513": pr });
+    expect(() => archiveRun(main)).toThrow(/No finished delivery run/);
+
+    const { path } = archiveRun(wt);
+    const outside = join(makeTempDir("servo-outside-archive-"), "file.json");
+    writeFileSync(outside, "{}");
+    rmSync(path);
+    symlinkSync(outside, path);
+    expect(() => archiveRun(wt)).toThrow(/non-regular archive/);
+    expect(readFileSync(outside, "utf8")).toBe("{}");
+  });
+
+  test("a run whose telemetry can't be stored isn't archived, so its worktree stays", () => {
+    const { main, wt, pr } = setupMergedWorktreeRun({ phase: "no-stats", prNumber: 515 });
+    installFakeGh({ "515": pr });
+    const database = join(process.env.SERVO_STATE_HOME!, "telemetry.sqlite");
+    symlinkSync(join(makeTempDir("servo-elsewhere-"), "db"), database);
+    expect(() => archiveRun(wt)).toThrow(/symlinked telemetry/);
+    expect(() => checkCleanup(main, "no-stats")).toThrow(/unarchived/);
+
+    rmSync(database);
+    archiveRun(wt);
+    expect(queryStats().runs.total).toBe(1);
+    expect(checkCleanup(main, "no-stats").ok).toBe(true);
+  });
+
+  test("an archive with a malformed report is skipped", () => {
+    const { main, wt, pr } = setupMergedWorktreeRun({ phase: "malformed", prNumber: 514 });
+    installFakeGh({ "514": pr });
+    const { path, archive } = archiveRun(wt);
+    writeFileSync(path, JSON.stringify({ ...archive, report: { path: 3 } }));
+    git(main, "worktree", "remove", "--force", wt);
+    expect(resolveRetro(main, "514", { noOrca: true }).kind).toBe("pr");
   });
 });
 
@@ -1987,7 +2094,7 @@ describe("a retro report merged before it is archived", () => {
 
       rmSync(archiveDirectory(wt), { recursive: true });
       git(wt, "reset", "--hard", "origin/main");
-      expect(archiveRetro(wt, reportPath).report.commit).toBe(git(wt, "rev-parse", "origin/main"));
+      expect(archiveRetro(wt, reportPath).report?.commit).toBe(git(wt, "rev-parse", "origin/main"));
     });
   }
 
@@ -2019,7 +2126,7 @@ describe("a retro report merged before it is archived", () => {
 
     restoreFakeGh();
     installFakeGh({ "910": { ...pr, mergeCommit: { oid: mergeCommit } } });
-    expect(archiveRetro(wt, reportPath).report.path).toBe(reportPath);
+    expect(archiveRetro(wt, reportPath).report?.path).toBe(reportPath);
   });
 
   test("refuses a changed report and every branch the unmerged case refuses", () => {
@@ -2079,6 +2186,70 @@ describe("a retro report merged before it is archived", () => {
 });
 
 describe("checkCleanup & hardened removeWorkspace (7-point teardown gate)", () => {
+  afterEach(() => {
+    restoreFakeGh();
+  });
+
+  test("the cleanup check ignores what an install or a test run makes again, and nothing else", () => {
+    const { main, wt, pr } = setupMergedWorktreeRun({ phase: "caches", prNumber: 520 });
+    installFakeGh({ "520": pr });
+    const caches = [
+      ".venv/bin/python",
+      "apps/ui/node_modules/a/index.js",
+      "bench/__pycache__/a.pyc",
+      ".pytest_cache/x",
+      ".ruff_cache/x",
+      ".import_linter_cache/a.json",
+      "apps/ui/.svelte-kit/x",
+      "docs/.DS_Store",
+    ];
+    commitFile(
+      wt,
+      ".gitignore",
+      ".venv/\nnode_modules/\n__pycache__/\n.pytest_cache/\n.ruff_cache/\n.import_linter_cache/\n.svelte-kit/\n.DS_Store\nbench/results/\n.env\n",
+      "ignore",
+    );
+    archiveRun(wt);
+    for (const path of caches) {
+      writeRel(wt, path, "x\n");
+    }
+    expect(checkCleanup(main, "caches")).toMatchObject({
+      ok: true,
+      nextAction: `orca worktree rm --worktree path:${realpathSync(wt)}`,
+    });
+
+    writeRel(wt, "bench/results/run.json", "{}\n");
+    expect(() => checkCleanup(main, "caches")).toThrow("(bench/results/run.json)");
+    rmSync(join(wt, "bench/results"), { recursive: true });
+    writeRel(wt, ".env", "SECRET=1\n");
+    expect(() => checkCleanup(main, "caches")).toThrow("(.env)");
+  });
+
+  test("the archive of a finished run doesn't cover other work in its worktree", () => {
+    const { main, wt, pr, run } = setupMergedWorktreeRun({ phase: "first", prNumber: 522 });
+    installFakeGh({ "522": pr });
+    archiveRun(wt);
+    expect(checkCleanup(main, "first").ok).toBe(true);
+
+    // The next phase is being planned here, and has no run yet.
+    git(wt, "checkout", "-b", "feat/second");
+    commitFile(wt, "docs/specs/second.md", specMarkdown(), "add spec");
+    expect(() => checkCleanup(main, "first")).toThrow(/"feat\/second".*not in its archive/);
+
+    // The report's own branch is part of the finished run.
+    git(wt, "checkout", "-b", "docs/retro-first", run.branch);
+    const reportPath = "docs/retros/2027-01-02-first.md";
+    commitFile(wt, reportPath, "# Retro\n", "docs: retro");
+    expect(() => checkCleanup(main, "first")).toThrow(/not in its archive/);
+    archiveRetro(wt, reportPath);
+    expect(checkCleanup(main, "first").ok).toBe(true);
+  });
+
+  test("a finished run without an archive is still refused", () => {
+    const { main } = setupMergedWorktreeRun({ phase: "unsaved", prNumber: 521 });
+    expect(() => checkCleanup(main, "unsaved")).toThrow(/unarchived/);
+  });
+
   test("enforces all 7 teardown invariants and passes when every gate holds", () => {
     const { root: main } = createRepoWithOrigin();
     const wsHome = makeTempDir("servo-cleanup-ws-");
@@ -2245,8 +2416,10 @@ describe("prepareRetro", () => {
       blockersWaived: 0,
       blockersDeferred: 0,
       failoverCount: 0,
-      reportPath: "docs/retros/2026-12-29-prior.md",
-      reportCommit: "1111111111111111111111111111111111111111",
+      report: {
+        path: "docs/retros/2026-12-29-prior.md",
+        commit: "1111111111111111111111111111111111111111",
+      },
     });
     addWatch("Always check empty-state handling in CLI output", {
       repo: repoName,
@@ -2599,8 +2772,7 @@ describe("prepareRetro", () => {
       blockersWaived: 0,
       blockersDeferred: 0,
       failoverCount: 0,
-      reportPath: "docs/retros/2026-12-30-arch.md",
-      reportCommit: wtHead,
+      report: { path: "docs/retros/2026-12-30-arch.md", commit: wtHead },
     });
     addWatch("Lesson matching config.name", {
       repo: basename(main),

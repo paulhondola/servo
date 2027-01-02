@@ -47,7 +47,13 @@ import {
   recoverStaleLeases,
   releaseLease,
 } from "../src/core/resources.ts";
-import { archiveRetro, auditRetro, checkCleanup, resolveRetro } from "../src/core/retro.ts";
+import {
+  archiveRetro,
+  archiveRun,
+  auditRetro,
+  checkCleanup,
+  resolveRetro,
+} from "../src/core/retro.ts";
 import { review } from "../src/core/review.ts";
 import {
   bindItem,
@@ -697,13 +703,13 @@ function parseRetroAuditArgs(args: string[]): { selector?: string; maxPages?: nu
 }
 
 function parseRetroArchiveArgs(args: string[]): {
-  reportPath: string;
+  reportPath?: string;
   selector?: string;
   scoresPath?: string;
   auditPath?: string;
 } {
   const usage =
-    "Usage: servo retro archive <report-path> [<selector>] [--scores <file>] [--audit <file>].";
+    "Usage: servo retro archive [<report-path> [<selector>] [--scores <file>] [--audit <file>]].";
   let reportPath: string | undefined;
   let selector: string | undefined;
   let scoresPath: string | undefined;
@@ -733,9 +739,9 @@ function parseRetroArchiveArgs(args: string[]): {
       throw new Error(usage);
     }
   }
-  requireCondition(reportPath !== undefined && reportPath.length > 0, usage);
+  requireCondition(args.length === 0 || Boolean(reportPath), usage);
   return {
-    reportPath,
+    ...(reportPath !== undefined ? { reportPath } : {}),
     ...(selector !== undefined ? { selector } : {}),
     ...(scoresPath !== undefined ? { scoresPath } : {}),
     ...(auditPath !== undefined ? { auditPath } : {}),
@@ -1146,6 +1152,15 @@ function runGuarded<T>(root: string, token: string, argv: string[], operation: (
   } catch (error) {
     recordRefusal(root, token, argv, error);
     throw error;
+  }
+}
+
+/** Archive a run whose merge is already recorded. The merge counts, whatever goes wrong here. */
+function archiveLanded(root: string, token: string): { path: string } | { warning: string } {
+  try {
+    return { path: withClaim(root, token, () => archiveRun(root)).path };
+  } catch (error) {
+    return { warning: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -1800,10 +1815,12 @@ async function main(): Promise<void> {
       if (sub === "archive") {
         const { reportPath, selector, scoresPath, auditPath } = parseRetroArchiveArgs(args);
         const archived = withClaim(root, token, () =>
-          archiveRetro(root, reportPath, selector, {
-            ...(scoresPath !== undefined ? { scoresPath } : {}),
-            ...(auditPath !== undefined ? { auditPath } : {}),
-          }),
+          reportPath === undefined
+            ? archiveRun(root).archive
+            : archiveRetro(root, reportPath, selector, {
+                ...(scoresPath !== undefined ? { scoresPath } : {}),
+                ...(auditPath !== undefined ? { auditPath } : {}),
+              }),
         );
         printJson(archived);
         return;
@@ -1818,7 +1835,7 @@ async function main(): Promise<void> {
         return;
       }
       throw new Error(
-        "Usage: servo retro <resolve [<plan-or-PR>] [--no-orca]|audit [<plan-or-PR>] [--max-pages <n>]|archive <report-path> [<selector>] [--scores <file>] [--audit <file>]|check-cleanup <phase>>.",
+        "Usage: servo retro <resolve [<plan-or-PR>] [--no-orca]|audit [<plan-or-PR>] [--max-pages <n>]|archive [<report-path> [<selector>] [--scores <file>] [--audit <file>]]|check-cleanup <phase>>.",
       );
     }
 
@@ -2017,9 +2034,10 @@ async function main(): Promise<void> {
         flag === undefined || (flag === "--item" && itemId !== undefined && more.length === 0),
         "Usage: servo land [--ask | --item <id>].",
       );
-      printJson(
-        runGuarded(root, token, argv, () => (itemId ? landAnswer(root, itemId) : land(root))),
+      const landed = runGuarded(root, token, argv, () =>
+        itemId ? landAnswer(root, itemId) : land(root),
       );
+      printJson(load(root)?.done ? { ...landed, archived: archiveLanded(root, token) } : landed);
       return;
     }
 

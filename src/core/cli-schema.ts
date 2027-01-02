@@ -487,6 +487,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
     notes: [
       "Automatically releases land:<repoRoot> on done, held, or ask.",
       "Auto-merge requires a matching approval in approvals.sqlite.",
+      "A finished run is archived. If the output has archived.warning, run servo retro archive once its cause is gone.",
       "--ask prints a question for a held PR and needs no claim; post it unchanged as a Needs you card.",
       "--item <id> reads the owner's answer from Orca and merges the held PR at the commit it was asked about.",
     ],
@@ -613,15 +614,17 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       },
       {
         name: "archive",
-        usage: "servo retro archive <report-path> [<selector>] [--scores <file>] [--audit <file>]",
+        usage:
+          "servo retro archive [<report-path> [<selector>] [--scores <file>] [--audit <file>]]",
         summary:
-          "Archive a committed retro report and record run telemetry (requires SERVO_CLAIM).",
+          "Archive this worktree's finished run and its telemetry, with a committed retro report if one is given (requires SERVO_CLAIM).",
         flags: ["--scores <file>", "--audit <file>"],
       },
       {
         name: "check-cleanup",
         usage: "servo retro check-cleanup <phase>",
-        summary: "Verify all 7 teardown invariants before removing a phase worktree.",
+        summary:
+          "Verify all 7 teardown invariants before removing a phase worktree. Ignored files that an install, a build or a test run makes again don't count.",
         flags: [],
       },
     ],

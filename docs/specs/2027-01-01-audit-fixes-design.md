@@ -63,16 +63,16 @@ Servo's first day of unattended work (31 December 16:40 to 1 January 17:50) merg
 
 **Archive when a run finishes.** When `servo land` marks a run as done, it writes the archive and the telemetry row: run, dispatches, history and PR, without a report. `servo retro archive` later adds the report, the scores and the skill audit to the same file.
 
-- A failed archive doesn't undo the merge. `servo land` reports it as a warning, and the cleanup check goes on refusing that worktree.
+- A failed archive doesn't undo the merge. `servo land` reports it as a warning, and the cleanup check goes on refusing that worktree. `servo retro archive` without arguments tries again, and also archives a run that finished before this rule or whose PR was merged before it was ready.
 - `servo stats` counts runs without a retro, and says how many have one. Reviewer and skill figures cover only those.
 - The six lost histories stay lost.
 
-**Cleanup check.** `servo retro check-cleanup` ignores files that any install or test run makes again: `.venv`, `node_modules`, `__pycache__`, `.pytest_cache`, `.ruff_cache`, `.import_linter_cache` and `.DS_Store`. Any other ignored file still refuses, by name. Benchmark results are such files.
+**Cleanup check.** `servo retro check-cleanup` ignores files that any install or test run makes again: `.venv`, `node_modules`, `__pycache__`, `.pytest_cache`, `.ruff_cache`, `.import_linter_cache`, `.svelte-kit` and `.DS_Store`. Any other ignored file still refuses, by name. Benchmark results are such files.
 
 **Sweep** is set up in Orca, outside this repo, after PR 2 is merged and live:
 
 - It runs daily at 16:00 for Groundly and Servo.
-- It removes a worktree by itself only if its PR is merged, `servo retro check-cleanup` passes, and no agent or open chat is there.
+- It removes a worktree by itself only if its PR is merged, `servo retro check-cleanup` passes, no agent or open chat is there, and the run's Item is done or canceled. Until then "Run a retrospective?" may still be open, and its report can be archived only from that worktree.
 - It deletes a local branch by itself only if its tip is on `origin/<default branch>` after a fetch, and no worktree has it checked out. It never touches `main` or `v1`.
 - Everything else goes in one question, and only when something in it is new. With nothing to ask, it posts only what it removed.
 

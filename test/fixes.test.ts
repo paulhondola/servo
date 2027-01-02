@@ -12,7 +12,11 @@ import { prepare } from "../src/core/prepare.ts";
 import { loadQueue, reservedStart, restCard, settleStart } from "../src/core/queue.ts";
 import { acquireLease, listLeases, withWritableResourcesDb } from "../src/core/resources.ts";
 import { load, runCards, save, start } from "../src/core/run.ts";
-import { registerCurrentWorkspace, stateDirectory } from "../src/core/workspace.ts";
+import {
+  archiveDirectory,
+  registerCurrentWorkspace,
+  stateDirectory,
+} from "../src/core/workspace.ts";
 import {
   BOARD_CONFIG,
   commitFile,
@@ -580,6 +584,29 @@ describe("tries", () => {
     const { root, next } = setup({ cards: [bug(22)], config: ON });
     const left = createWorktree(root, "bugs-99", "fixes, #99");
     expect(next()).toMatchObject({ worktree: left, branch: "feat/bugs-99", card: "fixes, #22" });
+  });
+});
+
+describe("the branch of a fix", () => {
+  /** What `servo land` leaves of a finished run, as far as its name matters. */
+  const archivePhase = (root: string, phase: string): void => {
+    const archives = archiveDirectory(root);
+    mkdirSync(archives, { recursive: true });
+    const run = { branch: `feat/${phase}`, start: "0".repeat(40) };
+    writeFileSync(join(archives, `demo-${phase}.json`), JSON.stringify({ phase, run }));
+  };
+
+  test("never has a name that a branch or an archived run has", () => {
+    const { root, next } = setup({ cards: [bug(22)], config: ON });
+    archivePhase(root, "bugs-22");
+    git(root, "branch", "fix/bugs-22-2");
+    expect(next()).toMatchObject({ branch: "fix/bugs-22-3", bugs: [{ number: 22 }] });
+  });
+
+  test("has another bug's free name before one with a number", () => {
+    const { root, next } = setup({ cards: [bug(22), bug(23)], config: ON });
+    archivePhase(root, "bugs-22");
+    expect(next()).toMatchObject({ branch: "fix/bugs-23", card: "fixes, #22" });
   });
 });
 
