@@ -1,6 +1,6 @@
 # Servo: fewer tokens per card
 
-**Status:** Draft, waiting for Paul's approval
+**Status:** Approved by Paul on 2 January 2027
 **Extends:** [`../spec.md`](../spec.md) §4 and [`2027-01-01-audit-fixes-design.md`](2027-01-01-audit-fixes-design.md)
 
 ---
