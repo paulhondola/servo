@@ -232,7 +232,7 @@ describe("prompts/ canonical provider-neutral library", () => {
   });
 
   test("workers that change code claim only checks that they ran and skills that they read in full", () => {
-    for (const name of ["implementer", "ci-fixer", "review-fixer", "fixer"]) {
+    for (const name of ["implementer", "ci-fixer", "review-fixer", "fixer", "merge-resolver"]) {
       expect(readPrompt(`prompts/${name}.md`), name).toMatch(
         /only if you ran it and read its output\. A skipped test counts as not run\. A skill is `applied` only if you read every file/,
       );
@@ -243,6 +243,15 @@ describe("prompts/ canonical provider-neutral library", () => {
     expect(readPrompt("skills/servo-phase/SKILL.md")).toMatch(
       /Compare each acceptance item with what CI and the repository's rules do today\./,
     );
+  });
+
+  test("a fix beside running jobs reads the failed jobs again, and a known flake starts no second fixer", () => {
+    const deliver = readPrompt("skills/servo-deliver/SKILL.md");
+    for (const content of [deliver, readPrompt("prompts/ci-fixer.md")]) {
+      expect(content).toMatch(/read the run's failed jobs again/);
+    }
+    expect(deliver).toMatch(/already classified as an unrelated flake, don't start another/);
+    expect(deliver).toMatch(/`servo ci --wait`, again if it ends in `pending`/);
   });
 
   test("the merge resolver leaves the wider tests to CI when only generated files conflict", () => {
