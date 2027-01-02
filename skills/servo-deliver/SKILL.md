@@ -132,7 +132,7 @@ Repeat until `next.step === "done"`:
 
 1. In a Bot chat, run `servo park --item <id> --flaky <issue> --why "Flaky test #<issue> blocks the PR"`. The card gives up its slot and the landing lock, which the fix needs to merge. `servo next` starts the fix at once, or waits for one that is under way. End your turn: no question is open, so nothing else is posted.
 2. You are woken when the wait is over. Run `servo unpark` first. If the issue is closed, bring the fix in, with `servo land` while landing and with `servo update` before, and go on with `ci`. If it is still open, no fix will come by itself: ask the human, with what was tried.
-3. If `servo park` refuses, do what it says. It refuses where small fixes are off and when Servo may not fix this issue. Then ask the human, as for any other failure that this PR didn't cause. Do the same for a test without such an issue, and in a Worktree Chat.
+3. If `servo park` refuses, do what it says. It refuses where small fixes are off, when Servo may not fix this issue, and when its fix is this run's own work, waits for this run or was left alone. Then ask the human, as for any other failure that this PR didn't cause. Do the same for a test without such an issue, and in a Worktree Chat.
 
 **A newer version of the spec** on the default branch doesn't concern a running card, unless the card's own question caused the change or it touches a numbered line with the card's key. For the second case, look before `servo ready`: run `git fetch origin` and `git diff <specBlob> origin/<default_branch>:<spec>` (`specBlob` is in every worker brief). In both cases don't run `servo ready` until the steps below are done: once a card is landing it keeps its version, and the change needs a new card.
 

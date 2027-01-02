@@ -6,7 +6,14 @@ import { listOrcaWorkers, readOrcaItem, type OrcaRunner } from "../adapters/orca
 import { componentCode, componentState, findApproval, repoKey } from "./approvals.ts";
 import { currentClaim } from "./claim.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
-import { deliveries, QUIET_MS, keptSlots, usedSlots, type Delivery } from "./deliveries.ts";
+import {
+  deliveries,
+  isAbandoned,
+  QUIET_MS,
+  keptSlots,
+  usedSlots,
+  type Delivery,
+} from "./deliveries.ts";
 import { failoverStatus, parseAgentSpec } from "./failover.ts";
 import {
   absentSince,
@@ -202,14 +209,31 @@ function busyIssues(
   ]);
 }
 
-/** Whether a chat has reserved the fix of `issue`, or a run works on it. */
-function isUnderWay(issue: number, runs: readonly Delivery[], queue: Queue, now: Date): boolean {
-  return (
-    queue.actions.some((action) => isLive(action, now) && fixBugs(action).includes(issue)) ||
-    runs.some(
-      (run) => !run.waiting?.rests && (cardNumber(run.card) === issue || run.fixes.includes(issue)),
-    )
+/**
+ * What happens to the fix of `issue`. It is under way if a chat has reserved it, or if a run works on it
+ * that goes on by itself. A run that its owner left alone or that was abandoned doesn't, and one that
+ * waits for another flaky test does only if that fix isn't stuck. So no ring of waits is under way.
+ */
+function fixState(
+  issue: number,
+  state: { runs: readonly Delivery[]; queue: Queue; now: Date },
+  seen: readonly number[] = [],
+): "none" | "stuck" | "under-way" {
+  const { runs, queue, now } = state;
+  if (seen.includes(issue)) {
+    return "stuck";
+  }
+  if (queue.actions.some((action) => isLive(action, now) && fixBugs(action).includes(issue))) {
+    return "under-way";
+  }
+  const working = runs.filter((run) => cardNumber(run.card) === issue || run.fixes.includes(issue));
+  const goesOn = working.some(
+    (run) =>
+      !run.waiting?.rests &&
+      !isAbandoned(run, now) &&
+      (run.flaky === null || fixState(run.flaky, state, [...seen, issue]) !== "stuck"),
   );
+  return goesOn ? "under-way" : working.length > 0 ? "stuck" : "none";
 }
 
 /** What a card that is blocked by the flaky test of `issue` can expect. */
@@ -224,8 +248,12 @@ export function flakyFix(
   if (fixedAt !== null) {
     return { fixedAt };
   }
-  if (isUnderWay(issue, runs, queue, now)) {
+  const fix = fixState(issue, state);
+  if (fix === "under-way") {
     return { underWay: true };
+  }
+  if (fix === "stuck") {
+    return { why: "it is this run's own work, waits for this run in turn, or was left alone" };
   }
   if (config.fixes.maxIssues === 0) {
     return { why: `[fixes] is off on ${config.defaultBranch}` };
@@ -626,7 +654,7 @@ function candidates(
   const mayStart = slotIsFree && unanswered < MAX_UNANSWERED;
   // A card stands still until this test is fixed, so another fix or a fresh question doesn't delay it.
   const unblocking = facts.blocking
-    .filter(({ number }) => mayStart && !isUnderWay(number, runs, queue, now))
+    .filter(({ number }) => mayStart && fixState(number, { runs, queue, now }) === "none")
     .map((bug) => fixOf([bug]));
   for (const run of runs) {
     if (run.flaky !== null && !run.waiting?.rests) {

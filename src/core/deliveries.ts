@@ -84,9 +84,21 @@ export function deliveries(
 }
 
 /**
- * Count the slots in use: running cards that don't wait, and reservations whose card isn't running
- * yet. A run started by hand holds its slot only while something happens in it, and its first history
- * entry follows right after its start. `except` names a worktree whose own reservation doesn't count.
+ * Whether a run was started by hand and nothing has happened in it for an hour. Nobody resumes it. The
+ * first history entry follows right after the start, so a run without one has just begun.
+ */
+export function isAbandoned(run: Delivery, now: Date): boolean {
+  return (
+    !run.own &&
+    !run.waiting &&
+    run.lastEntryAt !== null &&
+    now.getTime() - Date.parse(run.lastEntryAt) >= QUIET_MS
+  );
+}
+
+/**
+ * Count the slots in use: running cards that neither wait nor are abandoned, and reservations whose
+ * card isn't running yet. `except` names a worktree whose own reservation doesn't count.
  */
 export function usedSlots(
   runs: readonly Delivery[],
@@ -94,13 +106,7 @@ export function usedSlots(
   options: { now: Date; except?: string },
 ): number {
   const { now, except } = options;
-  const running = runs.filter(
-    (run) =>
-      !run.waiting &&
-      (run.own ||
-        run.lastEntryAt === null ||
-        now.getTime() - Date.parse(run.lastEntryAt) < QUIET_MS),
-  );
+  const running = runs.filter((run) => !run.waiting && !isAbandoned(run, now));
   const reserved = queue.actions.filter((action) => {
     if (!isLive(action, now) || (except !== undefined && action.worktree === except)) {
       return false;

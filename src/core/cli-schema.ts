@@ -416,7 +416,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       "Releases the worktree's ports, surfaces and landing lock. The claim and the worktree stay.",
       "A waiting card uses no slot, and servo prepare gives it no workers.",
       "--rest is for a card that its owner wants left alone: only servo unpark continues it.",
-      "--flaky <issue> waits for the fix of a known flaky test instead of an answer. servo next starts that fix unless it is under way, and continues the card once the issue is closed or no fix will come. It refuses if [fixes] can't take the issue: then ask the owner.",
+      "--flaky <issue> waits for the fix of a known flaky test instead of an answer. servo next starts that fix unless it is under way, and continues the card once the issue is closed or no fix will come. It refuses if [fixes] can't take the issue, if its fix is this run's own work, waits for this run in turn or was left alone, or if the worktree isn't registered: then ask the owner.",
     ],
   },
   {
