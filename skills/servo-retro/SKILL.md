@@ -112,7 +112,7 @@ Present concisely:
 
 **Hard gate:** Never edit repo rules/harness files, modify `servo`, push `docs/retro-<slug>`, or open improvement PRs until the human explicitly approves — and never while an active delivery run is in progress.
 
-Never merge an improvement PR or the report's own PR with `gh pr merge`. In Bot mode use `servo merge <pr> --ask` and, after the answer, `servo merge <pr> --item <id>`. It refuses while another PR is landing, because a merge would cost that one another CI run. It also refuses rule files: the human merges those by hand, and you ask for that only while `servo lease list` shows no `land` lock.
+Never merge an improvement PR or the report's own PR with `gh pr merge`. In Bot mode use `servo merge <pr> --ask` and, after the answer, `servo merge <pr> --item <id>`. It refuses while another PR is landing, because a merge would cost that one another CI run. Its question lists every rule file that the PR changes, so post it unchanged. It refuses only `forbidden_delivery` files: the human merges those by hand, and you ask for that only while `servo lease list` shows no `land` lock.
 
 ## 8. Verified Worktree Teardown
 

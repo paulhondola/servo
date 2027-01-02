@@ -188,8 +188,12 @@ export interface Board {
   /** Component number to the text of its issue. */
   components: Record<number, string>;
   cards: BoardCard[];
-  /** `gh` fails when a query is about this: "project", "bugs", or an issue number. */
+  /** `gh` fails when a query is about this: "project", "bugs", "view", or an issue number. */
   fail?: string;
+  /** What `gh issue view` prints when it fails. */
+  error?: string;
+  /** Issues that GitHub no longer has. */
+  gone?: number[];
   pageSize?: number;
 }
 
@@ -213,7 +217,16 @@ if (args[0] === "repo") {
 }
 const board = JSON.parse(readFileSync(join(dir, "board.json"), "utf8"));
 if (args[0] === "issue" && args[1] === "view") {
-  const { closed } = board.cards.find((card) => card.number === Number(args[2]));
+  if (board.fail === "view") {
+    console.error(board.error ?? "HTTP 502: Bad Gateway");
+    process.exit(1);
+  }
+  const found = board.cards.find((card) => card.number === Number(args[2]));
+  if (!found || board.gone?.includes(found.number)) {
+    console.error("GraphQL: Could not resolve to an issue or pull request with the number of " + args[2] + ". (repository.issue)");
+    process.exit(1);
+  }
+  const { closed } = found;
   console.log(JSON.stringify({ state: closed ? "CLOSED" : "OPEN", closedAt: closed ? "2026-12-31T11:59:00Z" : null }));
   process.exit(0);
 }
@@ -276,6 +289,10 @@ if (about === "project") {
   } } };
 } else {
   const card = board.cards.find((entry) => entry.number === Number(about));
+  if (board.gone?.includes(Number(about))) {
+    console.error("gh: Could not resolve to an Issue with the number of " + about + ".");
+    process.exit(1);
+  }
   const issue = card
     ? { ...node(card), subIssues: { totalCount: 0, nodes: [] }, parent: card.parent ? component(card.parent) : null }
     : component(about);

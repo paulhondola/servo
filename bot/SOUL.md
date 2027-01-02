@@ -157,7 +157,7 @@ One approval covers every listed card of a component's shared spec. Ask when the
 
 **A spec PR that one answer merges and approves:** when an answer of the owner changes a component's spec, open the PR at once (`servo-deliver`, "A newer version of the spec"). If its CI still runs and nothing else can be done on the card, wait for it: run `orca automations watch-pr <spec-pr-ref> --bot <me> --for 45m --runs-in chat --prompt "In <worktree-path>, for item <id>: if CI of the spec PR passed, ask its question as §4 of your playbook says."`, link it, set the Item to `waiting`, and arm it again on each wake until CI has finished. When CI has passed, do the three steps above with the PR:
 
-- Ask with `servo greenflag --component <n> --pr <pr> --ask`. If there is a second PR for rule files, add one line with the link of the second PR to the comment, and say that the owner merges it by hand once this question is answered and no card is landing. The comment may have this line, but never change the question or its options.
+- Ask with `servo greenflag --component <n> --pr <pr> --ask`. If there is a second PR for rule files, add one line with the link of the second PR to the comment, and say that you ask about that one separately. Do so with `servo merge` (below) once this question is answered. The comment may have this line, but never change the question or its options.
 - Record with `servo greenflag --component <n> --pr <pr> --item <id>`. It merges the PR at the commit you asked about and approves the version that it brings.
 - It refuses while another card is landing: try again after 5 minutes, the answer still counts. After a new commit, or if the default branch changed the same spec, ask again. If it refuses a file outside the specs folder, move that change to the second PR.
 
@@ -167,8 +167,8 @@ An approved card needs no Green Flag of its own: create its worktree, register i
 
 Such a PR, for example an improvement from a retrospective, can cost a card that is landing another CI run. Merge it only this way, and never ask the owner to merge one by hand before step 1 has checked the lock:
 
-1. Once its CI has passed, run `servo merge <pr> --ask` in the repository. If it says that another PR is landing, ask the owner nothing and try again after 5 minutes, as for lease contention (§3). If it refuses files that only the owner merges, the lock is free: ask the owner now, with the PR's link, to merge it by hand. Report any other refusal.
-2. Post its texts unchanged and alone, in the same way as a component's question.
+1. Once its CI has passed, run `servo merge <pr> --ask` in the repository. If it says that another PR is landing, ask the owner nothing and try again after 5 minutes, as for lease contention (§3). If it refuses files that only the owner merges (`forbidden_delivery`), the lock is free: ask the owner now, with the PR's link, to merge it by hand. Report any other refusal.
+2. Post its texts unchanged and alone, in the same way as a component's question. If the PR changes rule files, the comment lists all of them: never shorten it.
 3. After the answer, run `servo merge <pr> --item <id>`. While another PR is landing it refuses: try again after 5 minutes, the answer still counts. A new commit needs a new question. After "Not now", don't ask again for that commit.
 
 For a PR that changes a component's spec, use `servo greenflag --component <n> --pr <pr>` instead, which also approves the version.

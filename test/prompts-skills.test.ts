@@ -573,7 +573,7 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
       .split("**A newer version of the spec** on the default")[1]!
       .split("\n\n**")[0]!;
     expect(steps).toMatch(/open a PR for it at once[^\n]*without asking/);
-    expect(steps).toMatch(/second PR[^\n]*the human merges that one by hand/i);
+    expect(steps).toMatch(/second PR[^\n]*its own question with `servo merge`/i);
     const soul = readPrompt("bot/SOUL.md");
     for (const command of [
       "servo greenflag --component <n> --pr <pr> --ask",
