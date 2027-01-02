@@ -63,7 +63,7 @@ Servo's first day of unattended work (31 December 16:40 to 1 January 17:50) merg
 
 **Archive when a run finishes.** When `servo land` marks a run as done, it writes the archive and the telemetry row: run, dispatches, history and PR, without a report. `servo retro archive` later adds the report, the scores and the skill audit to the same file.
 
-- A failed archive doesn't undo the merge. `servo land` reports it as a warning, and the cleanup check goes on refusing that worktree.
+- A failed archive doesn't undo the merge. `servo land` reports it as a warning, and the cleanup check goes on refusing that worktree. `servo retro archive` without arguments tries again, and also archives a run that finished before this rule or whose PR was merged before it was ready.
 - `servo stats` counts runs without a retro, and says how many have one. Reviewer and skill figures cover only those.
 - The six lost histories stay lost.
 

@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -18,9 +19,11 @@ import { delimiter, dirname, join, resolve } from "node:path";
 
 import { git, head } from "../src/adapters/git.ts";
 import { recordApproval } from "../src/core/approvals.ts";
+import { acquireClaim } from "../src/core/claim.ts";
 import { CORE_REVIEWERS, FULL_REVIEWERS } from "../src/core/config.ts";
-import { load, save, type Review } from "../src/core/run.ts";
+import { load, save, start, type Review } from "../src/core/run.ts";
 import { runSetup } from "../src/core/setup.ts";
+import { archiveDirectory, ensureWorkspace } from "../src/core/workspace.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const BIN_PATH = join(REPO_ROOT, "bin", "servo.ts");
@@ -556,7 +559,7 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
       }),
     );
 
-    const landStatus = parseJsonStdout<{ next: { step: string } }>(
+    const landStatus = parseJsonStdout<{ next: { step: string }; archived: { path: string } }>(
       runCli(ws.root, ["land"], {
         stateHome,
         fakeBin: fakeGh.fakeBin,
@@ -564,6 +567,10 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
       }),
     );
     expect(landStatus.next.step).toBe("done");
+    // The archive holds the merge itself.
+    const landArchive = JSON.parse(readFileSync(landStatus.archived.path, "utf8"));
+    expect(landArchive.report).toBeNull();
+    expect(JSON.parse(landArchive.history.trim().split("\n").at(-1)).command).toEqual(["land"]);
 
     const mergeCalls = fakeGh.readLog().filter((args) => args[0] === "pr" && args[1] === "merge");
     expect(mergeCalls).toEqual([["pr", "merge", "42", "--merge", "--match-head-commit", taskHead]]);
@@ -572,6 +579,68 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
       runCli(ws.root, ["status"], { stateHome, fakeBin: fakeGh.fakeBin }),
     );
     expect(finalStatus.next.step).toBe("done");
+  });
+
+  test("a failed archive is a warning, and servo retro archive tries again", () => {
+    const stateHome = process.env.SERVO_STATE_HOME!;
+    const { root: main } = createRepoWithOrigin();
+    const { root } = ensureWorkspace(main, "feat/warned", makeTempDir("servo-e2e-wthome-"), "fast");
+    commitFile(root, "docs/plans/warned.md", makePlan(), "add plan");
+    recordApproval({
+      root,
+      artifactPath: "docs/plans/warned.md",
+      mode: "fast",
+      autoMerge: false,
+      source: "chat",
+    });
+    const run = start(root, "docs/plans/warned.md");
+    const url = "https://github.com/example/demo/pull/43";
+    save(root, {
+      ...run,
+      pr: { number: 43, url },
+      landing: { reviewed: run.head, laps: 0, fixed: [] },
+    });
+    // The owner merged the PR on GitHub.
+    const { fakeBin } = installFakeGh({
+      pr: {
+        number: 43,
+        url,
+        state: "MERGED",
+        isDraft: false,
+        isCrossRepository: false,
+        baseRefName: "main",
+        headRefOid: run.head,
+        mergeable: "UNKNOWN",
+      },
+      runs: [],
+    });
+    const { token: claim } = acquireClaim(root, "deliver", "s1");
+    const options = { stateHome, fakeBin, claim };
+    const archives = archiveDirectory(root);
+    mkdirSync(dirname(archives), { recursive: true });
+    symlinkSync(makeTempDir("servo-e2e-elsewhere-"), archives);
+
+    const landed = runCli(root, ["land"], options);
+    expect(landed.status).toBe(0);
+    expect(JSON.parse(landed.stdout).next.step).toBe("done");
+    expect(JSON.parse(landed.stdout).archived.warning).toContain("symlink");
+    expect(load(root)?.done).toBe(true);
+
+    rmSync(archives);
+    for (const args of [
+      ["--scores", "scores.json"],
+      ["--audit", "audit.json"],
+    ]) {
+      const refused = runCli(root, ["retro", "archive", ...args], options);
+      expect(refused.status).toBe(1);
+      expect(refused.stderr).toContain("Usage: servo retro archive");
+    }
+    expect(runCli(root, ["retro", "archive"], { stateHome, fakeBin }).status).toBe(1);
+    const archived = parseJsonStdout<{ report: null; pr: { number: number } }>(
+      runCli(root, ["retro", "archive"], options),
+    );
+    expect(archived).toMatchObject({ report: null, pr: { number: 43 } });
+    expect(readdirSync(archives)).toHaveLength(1);
   });
 
   test("Groundly-configured repo full Spec-level Green Flag + schema-clash hook E2E", () => {
@@ -887,7 +956,10 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
       }),
     );
 
-    const heldStatus = parseJsonStdout<{ next: { step: string; reason?: string } }>(
+    const heldStatus = parseJsonStdout<{
+      next: { step: string; reason?: string };
+      archived?: unknown;
+    }>(
       runCli(wtRoot, ["land"], {
         stateHome,
         fakeBin: fakeGh.fakeBin,
@@ -896,6 +968,7 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
     );
     expect(heldStatus.next.step).toBe("held");
     expect(heldStatus.next.reason).toContain("app/db.py");
+    expect(heldStatus.archived).toBeUndefined();
 
     const mergeCalls = fakeGh.readLog().filter((args) => args[0] === "pr" && args[1] === "merge");
     expect(mergeCalls).toEqual([]);

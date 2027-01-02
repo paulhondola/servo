@@ -60,7 +60,8 @@ export interface RetroArchive {
   run: Run;
   dispatches: RecordedDispatch[];
   history: string;
-  report: { path: string; commit: string };
+  /** `null` until the run has a retrospective. */
+  report: { path: string; commit: string } | null;
   mergedBeforeReady?: boolean;
 }
 
@@ -99,7 +100,7 @@ export type RetroResolution =
       phase: string | null;
       pr: { url: string; number: number };
       run: Run;
-      report: { path: string; commit: string };
+      report: { path: string; commit: string } | null;
       mergedBeforeReady: boolean;
       retrosDir: string;
       previousRetros: string[];
@@ -349,6 +350,10 @@ function listPreviousRetros(root: string, retrosDir: string): string[] {
   return files.slice(0, 3).map((entry) => `${normalized}/${entry.name}`);
 }
 
+function isReport(value: unknown): value is { path: string; commit: string } {
+  return isRecord(value) && typeof value.path === "string" && typeof value.commit === "string";
+}
+
 function loadArchiveEntries(root: string): LoadedArchive[] {
   const directory = archiveDirectory(root);
   const dirStat = safeLstat(directory);
@@ -375,15 +380,14 @@ function loadArchiveEntries(root: string): LoadedArchive[] {
       typeof parsed.pr.number === "number" &&
       typeof parsed.pr.url === "string" &&
       isRecord(parsed.run) &&
-      isRecord(parsed.report) &&
-      typeof parsed.report.path === "string" &&
-      typeof parsed.report.commit === "string"
+      (parsed.report === undefined || parsed.report === null || isReport(parsed.report))
     ) {
       const archive = parsed as unknown as RetroArchive;
       entries.push({
         path: filePath,
         archive: {
           ...archive,
+          report: archive.report ?? null,
           dispatches: Array.isArray(archive.dispatches) ? archive.dispatches : [],
           history: typeof archive.history === "string" ? archive.history : "",
         },
@@ -688,6 +692,12 @@ export function resolveRetro(
       matchesLiveSelector(item.root, item.run, trimmedSelector, prSelector),
     );
   }
+
+  // A run without a report is still waiting for its retrospective, which needs its worktree.
+  matchedArchives = matchedArchives.filter(
+    ({ archive }) =>
+      archive.report !== null || !matchedLives.some((live) => live.run.start === archive.run.start),
+  );
 
   // Deduplicate live runs that correspond to an already-matched archive.
   if (matchedArchives.length === 1 && matchedLives.length > 0) {
@@ -1880,8 +1890,7 @@ function writeTelemetryForArchive(
         }
       : {}),
     ...(options.skillAudits !== undefined ? { skillAudits: options.skillAudits } : {}),
-    reportPath: archive.report.path,
-    reportCommit: archive.report.commit,
+    report: archive.report,
   });
 }
 
@@ -1903,7 +1912,7 @@ function assertMergedReportOfDelivery(
   root: string,
   relPath: string,
   mergeBase: string,
-  source: Extract<RetroResolution, { kind: "live" }>,
+  source: LiveRun,
   defaultBranch: string,
 ): void {
   const { pr } = source;
@@ -1939,6 +1948,113 @@ function assertMergedReportOfDelivery(
   );
 }
 
+type LiveRun = Extract<RetroResolution, { kind: "live" }>;
+
+/** The merged run of this worktree. An archive can't be written from any other checkout. */
+function resolveOwnRun(root: string, selector?: string): LiveRun {
+  const source = resolveRetro(root, selector, { includeArchive: false, noOrca: true });
+  requireCondition(
+    source.kind === "live" && realpathSafe(source.root) === realpathSafe(root),
+    "Retro archive must be run from the original phase worktree of the live run.",
+  );
+  return source;
+}
+
+/**
+ * Write the archive and the telemetry row of a finished run. An archive that has a report is never
+ * changed: the same report, or none, only refreshes the telemetry.
+ */
+function writeArchive(
+  root: string,
+  source: LiveRun,
+  report: RetroArchive["report"],
+  options: {
+    scores: ReturnType<typeof parseScoresFile> | null;
+    skillAudits: SkillAuditRecordInput[] | undefined;
+    now?: Date;
+  },
+): { path: string; archive: RetroArchive } {
+  const telemetry = {
+    scores: options.scores,
+    skillAudits: options.skillAudits,
+    archivedAt: (options.now ?? new Date()).toISOString(),
+  };
+  const dir = archiveDirectory(root);
+  const servoDeliveryDir = dirname(dir);
+  for (const targetDir of [servoDeliveryDir, dir]) {
+    const stat = safeLstat(targetDir);
+    if (stat !== null) {
+      requireCondition(
+        !stat.isSymbolicLink() && stat.isDirectory(),
+        `Refusing symlink or non-directory archive path at "${targetDir}".`,
+      );
+    }
+  }
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  const path = join(dir, `${encodeURIComponent(source.repository)}-${source.pr.number}.json`);
+
+  const existingStat = safeLstat(path);
+  if (existingStat !== null) {
+    requireCondition(
+      !existingStat.isSymbolicLink() && existingStat.isFile(),
+      `Refusing non-regular archive file at "${path}".`,
+    );
+    let saved: RetroArchive;
+    try {
+      saved = JSON.parse(readFileSync(path, "utf8")) as RetroArchive;
+    } catch {
+      throw new Error(`Existing archive file is corrupted or malformed JSON: "${path}".`);
+    }
+    requireCondition(
+      isRecord(saved) && isRecord(saved.run) && (!saved.report || isReport(saved.report)),
+      `Existing archive file is malformed: "${path}".`,
+    );
+    requireCondition(
+      saved.run.start === source.run.start,
+      "A different run already uses this archive key.",
+    );
+    if (saved.report) {
+      requireCondition(
+        report === null ||
+          (saved.report.path === report.path && saved.report.commit === report.commit),
+        "A different retrospective already uses this archive key.",
+      );
+      const historyParsed = parseArchiveHistory(saved.history ?? "");
+      writeTelemetryForArchive(root, saved, historyParsed.entries, telemetry);
+      return { path, archive: saved };
+    }
+  }
+
+  const mergedHistory = readMergedRunHistory(source.historyPaths);
+  const archive: RetroArchive = {
+    repository: source.repository,
+    phase: source.phase,
+    pr: { url: source.pr.url, number: source.pr.number },
+    run: source.run,
+    dispatches: source.recordedDispatches,
+    history: mergedHistory.rawJsonl,
+    report,
+    ...(source.mergedBeforeReady ? { mergedBeforeReady: true } : {}),
+  };
+
+  const tempPath = `${path}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  try {
+    writeFileSync(tempPath, `${JSON.stringify(archive, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+      flush: true,
+    });
+    renameSync(tempPath, path);
+  } catch (err) {
+    rmSync(tempPath, { force: true });
+    throw err;
+  }
+
+  writeTelemetryForArchive(root, archive, mergedHistory.entries, telemetry);
+  return { path, archive };
+}
+
 /** Archive a committed retro report on a separate branch and record run telemetry atomically. */
 export function archiveRetro(
   root: string,
@@ -1950,11 +2066,7 @@ export function archiveRetro(
   const safeReportPath = validateReportPath(reportPath, config);
   assertNoWorkingTreeSymlink(root, safeReportPath);
 
-  const source = resolveRetro(root, selector, { includeArchive: false, noOrca: true });
-  requireCondition(
-    source.kind === "live" && realpathSafe(source.root) === realpathSafe(root),
-    "Retro archive must be run from the original phase worktree of the live run.",
-  );
+  const source = resolveOwnRun(root, selector);
 
   assertCommittedRegularFile(root, safeReportPath);
   requireCondition(
@@ -2005,89 +2117,17 @@ export function archiveRetro(
   const skillAudits =
     options?.auditPath !== undefined ? parseAuditFile(root, options.auditPath) : undefined;
 
-  const reportCommit = head(root);
-  const archivedAt = (options?.now ?? new Date()).toISOString();
-  const dir = archiveDirectory(root);
-  const servoDeliveryDir = dirname(dir);
-  for (const targetDir of [servoDeliveryDir, dir]) {
-    const stat = safeLstat(targetDir);
-    if (stat !== null) {
-      requireCondition(
-        !stat.isSymbolicLink() && stat.isDirectory(),
-        `Refusing symlink or non-directory archive path at "${targetDir}".`,
-      );
-    }
-  }
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
-  const archivePath = join(
-    dir,
-    `${encodeURIComponent(source.repository)}-${source.pr.number}.json`,
-  );
+  const report = { path: safeReportPath, commit: head(root) };
+  return writeArchive(root, source, report, { scores, skillAudits, now: options?.now }).archive;
+}
 
-  const existingStat = safeLstat(archivePath);
-  if (existingStat !== null) {
-    requireCondition(
-      !existingStat.isSymbolicLink() && existingStat.isFile(),
-      `Refusing non-regular archive file at "${archivePath}".`,
-    );
-    let saved: RetroArchive;
-    try {
-      saved = JSON.parse(readFileSync(archivePath, "utf8")) as RetroArchive;
-    } catch {
-      throw new Error(`Existing archive file is corrupted or malformed JSON: "${archivePath}".`);
-    }
-    requireCondition(
-      isRecord(saved) && isRecord(saved.run) && isRecord(saved.report),
-      `Existing archive file is malformed: "${archivePath}".`,
-    );
-    if (
-      saved.run.start === source.run.start &&
-      saved.report.path === safeReportPath &&
-      saved.report.commit === reportCommit
-    ) {
-      const historyParsed = parseArchiveHistory(saved.history ?? "");
-      writeTelemetryForArchive(root, saved, historyParsed.entries, {
-        scores,
-        skillAudits,
-        archivedAt,
-      });
-      return saved;
-    }
-    throw new Error("A different retrospective already uses this archive key.");
-  }
-
-  const mergedHistory = readMergedRunHistory(source.historyPaths);
-  const archive: RetroArchive = {
-    repository: source.repository,
-    phase: source.phase,
-    pr: { url: source.pr.url, number: source.pr.number },
-    run: source.run,
-    dispatches: source.recordedDispatches,
-    history: mergedHistory.rawJsonl,
-    report: { path: safeReportPath, commit: reportCommit },
-    ...(source.mergedBeforeReady ? { mergedBeforeReady: true } : {}),
-  };
-
-  const tempPath = `${archivePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
-  try {
-    writeFileSync(tempPath, `${JSON.stringify(archive, null, 2)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-      flush: true,
-    });
-    renameSync(tempPath, archivePath);
-  } catch (err) {
-    rmSync(tempPath, { force: true });
-    throw err;
-  }
-
-  writeTelemetryForArchive(root, archive, mergedHistory.entries, {
-    scores,
-    skillAudits,
-    archivedAt,
-  });
-  return archive;
+/** Archive the finished run of this worktree. A report that its archive already has stays. */
+export function archiveRun(
+  root: string,
+  options?: { now?: Date },
+): { path: string; archive: RetroArchive } {
+  const source = resolveOwnRun(root);
+  return writeArchive(root, source, null, { scores: null, skillAudits: undefined, ...options });
 }
 
 /** Read-only 7-point teardown check delegating to `validateWorkspaceRemoval`. */

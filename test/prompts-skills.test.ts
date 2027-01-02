@@ -328,6 +328,11 @@ describe("skills/ global Orca skills", () => {
     expect(retroSkill).toContain("servo retro audit");
     expect(retroSkill).toContain("servo retro archive");
     expect(retroSkill).toContain("servo retro check-cleanup");
+    // An archive that servo land wrote has no report, and doesn't mean that the retro is done.
+    expect(retroSkill).toContain("`report: null`");
+    expect(readFileSync(join(REPO_ROOT, "skills/servo-deliver/SKILL.md"), "utf8")).toContain(
+      "archived.warning",
+    );
     expect(retroSkill).toContain("servo watch");
     expect(retroSkill).toContain("servo stats");
     expect(retroSkill).toContain("servo prepare retro");

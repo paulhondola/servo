@@ -166,6 +166,8 @@ Resolution rules:
    - Path/stem/slug selector: matches `archive.phase`, `run.plan`, `run.spec`, basenames, stems, or branch phase slug across archives and `workspaceRoots(root)`.
 2. **Validation:**
    - Refuses when multiple distinct deliveries match (`Several deliveries match: ...`).
+   - When an archive and its own live run both match, the archive wins if it has a report. Without one, the live run wins, because its retrospective is still to come.
+   - An archive without a report has `report: null`. One whose `report` is malformed is skipped.
    - For `live` runs, requires `pr.state === "MERGED"` and `pr.baseRefName === config.defaultBranch`. Sets `mergedBeforeReady = !(run.done || Boolean(run.landing) || (run.readyPending && run.pr?.url === pr.url && pr.headRefOid === run.head))`.
    - For a merged PR with no matching live run or archive, returns `{ kind: "pr", pr, retrosDir, previousRetros }`.
    - Refuses if no matching finished delivery exists.
@@ -251,9 +253,9 @@ Deterministic verification that skills injected by `servo prepare` (Layer 1) and
    }
    ```
 
-### 4.3 `servo retro archive <report-path> [selector] [--scores <file>] [--audit <file>]`
+### 4.3 `servo retro archive [<report-path> [<selector>] [--scores <file>] [--audit <file>]]`
 
-Guarded command (requires `SERVO_CLAIM`, verified via `withClaim`):
+Guarded command (requires `SERVO_CLAIM`, verified via `withClaim`). Without arguments it archives the merged run of this worktree without a report (`archiveRun()`), from any branch: steps 1 and 2 don't apply. `servo land` does the same for a run that it finishes, right after its own history entry, and prints `archived: { path }` or, if that failed, `archived: { warning }` with exit code `0`.
 
 1. **Path & commit validation:**
    - Validate `reportPath` is a safe relative `.md` path strictly inside `config.paths.retrosDir` (reject `..`, leading `/`, backslashes, symlinks).
@@ -271,9 +273,9 @@ Guarded command (requires `SERVO_CLAIM`, verified via `withClaim`):
      - `--audit`: output of `servo retro audit` (uses `dispatches[].skills[]` to populate `skill_audits`).
 3. **Atomic archive write:**
    - Target path: `<commonGitDir>/servo-delivery/archive/<encodeURIComponent(repository)>-<prNumber>.json` (`0o700` dir, `0o600` file via temp-file rename).
-   - **Idempotency:** If archive file already exists, require `saved.run.start === run.start && saved.report.path === reportPath && saved.report.commit === commit`, then still upsert telemetry idempotently and return `saved`. Otherwise fail closed (`A different retrospective already uses this archive key.`).
+   - **Idempotency:** If an archive file already exists, its `run.start` must be the run's (`A different run already uses this archive key.`). One without a report is replaced, with the history read again from the worktree. One with a report never changes: for the same path and commit, or for a call without a report, telemetry is upserted and `saved` returned. Any other report fails closed (`A different retrospective already uses this archive key.`).
 4. **Automatic telemetry write:**
-   - Calls `recordRunTelemetry(...)` in `telemetry.sqlite` (deriving mechanical metrics from `archive.run`, merged `history`, `pr`, and optional `--scores` / `--audit`).
+   - Calls `recordRunTelemetry(...)` in `telemetry.sqlite` (deriving mechanical metrics from `archive.run`, merged `history`, `pr`, and optional `--scores` / `--audit`). A run without a report stores `''` in `report_path` and `report_commit`, and never overwrites a stored report.
 
 ### 4.4 `servo retro check-cleanup <phase>` & Hardened `servo workspace remove <phase>`
 
@@ -397,7 +399,7 @@ Read-only command that works **outside a git repo** (does not create `telemetry.
 - **`--limit`:** Positive integer `1..100` (default `10`).
 - **Output JSON:**
   - `filters`: `{ repo: string | null, since: string | null, limit: number }`
-  - `runs`: `{ total, full, fast, outcomes: { auto_merged, held_merged, merged_before_ready }, autoMergeRate, medianCycleSeconds, p90CycleSeconds, avgTasks, avgRounds: { plan, ci, review }, avgLandingLaps, avgBlockers, postMergeFixesTotal, laterFalloutTotal }`
+  - `runs`: `{ total, withRetro, full, fast, outcomes: { auto_merged, held_merged, merged_before_ready }, autoMergeRate, medianCycleSeconds, p90CycleSeconds, avgTasks, avgRounds: { plan, ci, review }, avgLandingLaps, avgBlockers, postMergeFixesTotal, laterFalloutTotal }`. `total` counts every archived run, and `withRetro` those with a report. Only a retrospective gives `reviewers` and `skills` figures.
   - `reviewers`: `Array<{ role, runs, confirmed, falseAlarm, missed, unchecked, precision }>` (sorted by `role`; `precision = confirmed / (confirmed + falseAlarm)` rounded to 4 decimals or `null`)
   - `skills`: `Array<{ skillName, total, verified, unverifiedClaim, missedRequired, notApplicableClaimed, transcriptUnavailable, verifiedRate, avgBlockersWhenVerified, avgBlockersWhenUnverified }>`
     - `avgBlockersWhenVerified`: mean `runs.blockers_total` across distinct runs where this skill had `verified` (and no `unverified_claim` / `missed_required`).
@@ -473,7 +475,7 @@ Provider-neutral retrospective analyst brief structured in four clear stages:
 ### 6.3 `skills/servo-retro/SKILL.md`, `skills/servo-deliver/SKILL.md` & `bot/SOUL.md`
 
 - **`skills/servo-retro/SKILL.md`** (auto-symlinked into `~/.agents/skills` and `~/.claude/skills` by `servo setup`):
-  1. Run `servo retro resolve [plan-or-PR]`. If archived, return the committed report path and commit SHA.
+  1. Run `servo retro resolve [plan-or-PR]`. If archived with a report, return its path and commit SHA. If archived without one, the worktree is gone and no retrospective is possible.
   2. In the finished phase worktree, acquire `servo claim acquire retro <session>` (or `servo claim recover retro <owner> <session>` after verifying zero active delivery workers via `orca orchestration worker-list`).
   3. Run `servo retro audit [selector]` and save its JSON output (e.g. `<stateDir>/retro-audit.json`) for archiving.
   4. Ask the human check-in (_"What was annoying or needed your hand?"_) — directly in Worktree Chat, or via one `Needs you` card in Bot mode.
@@ -501,7 +503,7 @@ Commands resolved **inside a git repo**:
 - `servo dispatch record <dispatch-id> --step <step> --role <role> [--agent <agent>] [--model <model>] [--spec-file <path>]` _(guarded by `SERVO_CLAIM`)_
 - `servo retro resolve [<plan-or-PR>] [--no-orca]`
 - `servo retro audit [<plan-or-PR>] [--max-pages <n>]`
-- `servo retro archive <report-path> [<selector>] [--scores <file>] [--audit <file>]` _(guarded by `SERVO_CLAIM`)_
+- `servo retro archive [<report-path> [<selector>] [--scores <file>] [--audit <file>]]` _(guarded by `SERVO_CLAIM`)_
 - `servo retro check-cleanup <phase>`
 - `servo prepare retro [--selector <plan|PR>] [--agent <id>] [--no-orca]`
 
@@ -520,7 +522,7 @@ Commands resolved **inside a git repo**:
 | `retro archive` given a symlink, path traversal (`..`), file outside `retrosDir`, unmerged PR, wrong branch (`main` or feature branch), or existing non-matching file                                           | **Fail closed (exit 1)** naming the exact invariant before touching the archive directory or `telemetry.sqlite`.                                                                         |
 | `retro check-cleanup` or `workspace remove` targeted at a worktree with ignored files (e.g. `.env`), active claim, active port/surface lease, mismatched archive `run.start`, or dangling `HEAD` / retro commit | **Fail closed (exit 1)** naming the exact blocker — zero data loss.                                                                                                                      |
 | `servo watch` or `servo context` encounters a symlinked `lessons/` dir or `watch.jsonl`                                                                                                                         | **Fail closed (exit 1)** on write; skip with warning on read (`context`).                                                                                                                |
-| `servo stats` run before any retro has been archived (`telemetry.sqlite` absent)                                                                                                                                | Returns valid zeroed JSON stats without creating an empty database file.                                                                                                                 |
+| `servo stats` run before any run has been archived (`telemetry.sqlite` absent)                                                                                                                                  | Returns valid zeroed JSON stats without creating an empty database file.                                                                                                                 |
 | `servo failover set` called when `telemetry.sqlite` write fails                                                                                                                                                 | Cooldown update in `resources.sqlite` still succeeds; telemetry failure is isolated so quota failover is never blocked.                                                                  |
 
 ---

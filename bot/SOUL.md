@@ -181,7 +181,7 @@ At `held` without open blockers, run `servo land --ask` in the worktree and post
 
 After a phase PR merges and `next.step === "done"` (leases and `deliver` claim released) and the owner said yes in the message after the merge (§3), run a retrospective in this phase's Bot chat (or a dedicated Bot chat that the owner opens) following `skills/servo-retro/SKILL.md`:
 
-1. **Resolve & claim:** Run `servo retro resolve [<plan-or-PR>]`. If not yet archived, acquire `servo claim acquire retro <session-id>` inside the phase worktree (or `servo claim recover <owner> retro <session-id>` after verifying zero active workers).
+1. **Resolve & claim:** Run `servo retro resolve [<plan-or-PR>]`. If it returns an archive without a report, the worktree is gone: say that no retrospective is possible any more, and stop. If it returns `kind: "live"`, acquire `servo claim acquire retro <session-id>` inside the phase worktree (or `servo claim recover <owner> retro <session-id>` after verifying zero active workers).
 2. **Audit:** Run `servo retro audit [<plan-or-PR>] > <stateDir>/retro-audit.json` to verify Layer 3 skill attestations across worker transcripts.
 3. **Human check-in:** The message after the merge (§3) has asked _"What was annoying or needed your hand?"_. Use that answer, and ask on a `Needs you` card only if that message was never sent.
 4. **Delegate analysis:** Render the self-contained retro brief and launch a worker:
