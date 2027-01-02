@@ -152,6 +152,8 @@ Repeat until `next.step === "done"`:
 - the offer to run a retrospective (`/servo-retro`) before the worktree is removed;
 - the question "What was annoying or needed your hand?".
 
+After a run of small fixes (`fixes` in `servo status`) the message has neither the offer nor that question: it only reports.
+
 ## 4. Parallel Leases, Failover & Stale Recovery
 
 - **Port blocks & exclusive surfaces:** Use `servo lease acquire <resource> [--ttl <seconds>]` and `servo lease release <resource|all>`. `gui:<bundleId>` fails closed unless allowlisted in `verification.allowed_app_bundle_ids`. Inspect active leases with `servo lease list [--all]`.

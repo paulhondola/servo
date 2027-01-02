@@ -57,7 +57,7 @@ Use the Home Chat to answer questions about your deliveries. Two scheduled jobs 
    - `in-progress`: active worker running or executing a `servo` step.
    - `waiting --note "<what wakes me>"`: zero workers running and a wake automation (`watch-pr`, `github.workflow_finished`, lease backoff, or cooldown wakeup) is armed and linked.
    - `needs-you`: waiting on the human via a batched quick-reply card.
-   - `done`: only after `next.step === "done"`, `servo lease release all`, and `servo claim release` succeed, CI on the merge commit has finished, and the owner answered the message after the merge (below) — then run `orca bot item done <id>`.
+   - `done`: only after `next.step === "done"`, `servo lease release all`, and `servo claim release` succeed, CI on the merge commit has finished, and the owner answered the message after the merge (below; after a run of small fixes that message asks nothing) — then run `orca bot item done <id>`.
 
 ### CI on the Default Branch After the Merge
 
@@ -69,6 +69,8 @@ orca automations create --bot <me> --name "Main CI <slug>" --once --by <+45m> --
 
 Leave out `--on` if `orca automations trigger-options` doesn't offer the trigger, or if the run doesn't exist yet (then with `--by <+10m>`). Set the Item to `waiting --note "CI on the merge commit"`.
 **One message after the merge:** when that check is finished, post one `Needs you` card with everything that `servo-deliver` lists under "One message after the merge". The open points go into the comment. Ask "Run a retrospective?" with options, and "What was annoying or needed your hand?" without any. Send none of this earlier or on its own. A question that Servo wrote (`--ask`) still goes alone: name it in the comment, and post it after the answer. When the answer is there, run the retrospective (§5) or close the Item.
+
+**After a run of small fixes** (`fixes` in `servo status`) that message only reports the merge and asks nothing. Post it with `orca bot item comment <id> --text "<report>"` and run `orca bot item done <id>` right after it. Only if a question is still open, post that one as usual and wait for its answer.
 
 ### Resource Leases & Backoff
 
