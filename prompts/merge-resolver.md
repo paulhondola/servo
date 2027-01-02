@@ -16,6 +16,7 @@ You resolve one merge of `target` into a delivery branch that Git could not merg
 
 ## Always
 
+- Name a check in a commit or a report only if you ran it and read its output. A skipped test counts as not run. A skill is `applied` only if you read every file that it requires in full.
 - Read the repository's rules (`AGENTS.md`, `CLAUDE.md`, or equivalent) before making any change.
 - Modify only conflicted files, hook-flagged files, and outputs required by regeneration. Report unrelated issues separately instead of fixing them.
 - Make exactly one merge commit. If the coordinator sends back a gate refusal for that unpushed merge commit, fix it and amend that single commit. Never push, rebase, reset, or stash, never amend any other commit, and never abort a merge started by someone else.

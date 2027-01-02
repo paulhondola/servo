@@ -197,6 +197,27 @@ describe("prompts/ canonical provider-neutral library", () => {
     expect(checker).toMatch(/`Today:`, `After this change:` or `Spec:` is missing or wrong/);
   });
 
+  test("unclear wording of a Must item reaches the owner, whoever finds it", () => {
+    const deliver = readPrompt("skills/servo-deliver/SKILL.md");
+    expect(deliver).toMatch(
+      /wording of a `Must` item is always asked,\*\* even if the plan is no worse than today/,
+    );
+    expect(deliver).toMatch(/Never defer it or file it for later, even if it breaks `none`/);
+    expect(deliver).toMatch(/Auto-defer[^|]*but not unclear wording of a `Must` item/);
+    for (const path of ["prompts/planner.md", "prompts/plan-checker.md"]) {
+      expect(readPrompt(path), path).toMatch(
+        /can be read in two ways[^\n]*`Spec: unclear wording`/,
+      );
+    }
+    const protocol = readPrompt("prompts/review-protocol.md");
+    expect(protocol).toMatch(/Unclear wording of a `Must` item is never deferred/);
+    expect(protocol).toMatch(/owner's decision on how to read an item, that settles its wording/);
+    expect(readPrompt("prompts/reviewers/requirements.md")).toMatch(
+      /undecided `Known gap:` about an item's wording isn't a finding/,
+    );
+    expect(readPrompt("docs/spec.md")).toMatch(/Unclear wording of a `Must` or acceptance item/);
+  });
+
   test("every text that writes a known gap shows the form that servo note accepts", () => {
     const form = "Known gap: <problem>. Today: <what happens now>. After this change: <what will";
     for (const path of [
@@ -208,6 +229,29 @@ describe("prompts/ canonical provider-neutral library", () => {
     ]) {
       expect(readFileSync(join(REPO_ROOT, path), "utf8"), path).toContain(form);
     }
+  });
+
+  test("workers that change code claim only checks that they ran and skills that they read in full", () => {
+    for (const name of ["implementer", "ci-fixer", "review-fixer", "fixer", "merge-resolver"]) {
+      expect(readPrompt(`prompts/${name}.md`), name).toMatch(
+        /only if you ran it and read its output\. A skipped test counts as not run\. A skill is `applied` only if you read every file/,
+      );
+    }
+  });
+
+  test("the spec session compares each acceptance item with CI and the repository's rules", () => {
+    expect(readPrompt("skills/servo-phase/SKILL.md")).toMatch(
+      /Compare each acceptance item with what CI and the repository's rules do today\./,
+    );
+  });
+
+  test("a fix beside running jobs reads the failed jobs again, and a known flake starts no second fixer", () => {
+    const deliver = readPrompt("skills/servo-deliver/SKILL.md");
+    for (const content of [deliver, readPrompt("prompts/ci-fixer.md")]) {
+      expect(content).toMatch(/read the run's failed jobs again/);
+    }
+    expect(deliver).toMatch(/already classified as an unrelated flake, don't start another/);
+    expect(deliver).toMatch(/`servo ci --wait`, again if it ends in `pending`/);
   });
 
   test("the merge resolver leaves the wider tests to CI when only generated files conflict", () => {
