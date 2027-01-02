@@ -2203,7 +2203,15 @@ function nextAfterTasks(
     return undecided;
   }
   if (run.ci?.head !== revision) {
-    return { step: "ci" };
+    // The fix gets a CI run of its own, so it doesn't wait for this one.
+    const blockers = knownBlockers(run);
+    const fixable =
+      !landing ||
+      (!undecided &&
+        landing.hold !== undefined &&
+        landing.reviewed === revision &&
+        !landing.fixed.includes("review"));
+    return blockers.length > 0 && fixable ? { step: "fix-review", blockers } : { step: "ci" };
   }
   if (run.ci.result === "failed") {
     if (landing?.fixed.includes("ci")) {

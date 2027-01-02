@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { git, head } from "../src/adapters/git.ts";
-import { ci, type PullRequest } from "../src/adapters/github.ts";
+import { ci, ready, type PullRequest } from "../src/adapters/github.ts";
 import { recordApproval } from "../src/core/approvals.ts";
 import { CORE_REVIEWERS } from "../src/core/config.ts";
 import { prepare } from "../src/core/prepare.ts";
@@ -514,6 +514,165 @@ describe("ci({ once: true })", () => {
         commitFile(root, "src/feature.ts", "export const value = 2;\n", "fix");
         expect(fix(root).landing?.fixed).toEqual(["ci"]);
       });
+    });
+  }
+
+  for (const [name, config] of [
+    ["one workflow", ""],
+    ["a fast workflow", '[ci]\nfast_workflow = "fast.yml"\n'],
+  ] as const) {
+    describe(`a reviewed commit whose CI still runs (${name})`, () => {
+      const blocker: Finding = {
+        severity: "blocker",
+        role: "testing",
+        where: "src/feature.ts:1",
+        problem: "Broken assertion",
+        breaks: ["main path"],
+        addedBug: true,
+      };
+      const pending = () => {
+        const root = createRepoWithOrigin();
+        const { doneHead } = startFastRun(root, config);
+        const pr = makePr({ headRefOid: doneHead });
+        const workflow = (databaseId: number, conclusion: string | null) => ({
+          stdout: JSON.stringify([
+            {
+              databaseId,
+              headSha: doneHead,
+              status: conclusion ? "completed" : "in_progress",
+              conclusion,
+              attempt: 1,
+            },
+          ]),
+        });
+        const fakeGh = (unit: "success" | "failure") =>
+          installFakeGh({
+            "pr list": [{ stdout: JSON.stringify([pr]) }],
+            "pr view": [{ stdout: JSON.stringify(pr) }],
+            "run list": [workflow(900, null), ...(config ? [workflow(901, unit)] : [])],
+            "run view": [
+              {
+                stdout: JSON.stringify({
+                  jobs: [
+                    { name: "unit", status: "completed", conclusion: unit },
+                    { name: "macos", status: "in_progress", conclusion: null },
+                  ],
+                }),
+              },
+            ],
+          });
+        const check = (unit: "success" | "failure" = "success") => {
+          fakeGh(unit);
+          return ci(root, { once: true });
+        };
+        const report = (findings: Finding[], status = "reviewed") =>
+          review(
+            root,
+            {
+              head: doneHead,
+              mergeBase: git(root, "merge-base", "origin/main", doneHead).trim(),
+              coverage: CORE_REVIEWERS.map((role) => ({
+                role,
+                head: doneHead,
+                status,
+                evidence: "Read the whole change",
+              })),
+              findings,
+            },
+            pr,
+          );
+        const step = () => status(root, () => pr)?.next;
+        const prepareFix = () => prepare(root, { step: "fix-review", findPr: () => pr }).step;
+        return { root, doneHead, pr, fakeGh, check, report, step, prepareFix };
+      };
+
+      test("an open blocker is fixed without waiting, and nothing gets ready before CI", async () => {
+        const { root, doneHead, pr, check, report, step, prepareFix } = pending();
+        report([blocker]);
+        const { review: saved } = load(root)!;
+        expect(await check()).toMatchObject({ result: "pending", blockers: saved!.findings });
+        expect(step()).toEqual({ step: "fix-review", blockers: saved!.findings });
+        expect(prepareFix()).toBe("fix-review");
+        await expect(ready(root)).rejects.toThrow("CI must pass for the current commit");
+
+        // The fix uses a review round, and its own commit waits for its own CI and review.
+        round(root, "review");
+        const fixed = commitFile(root, "src/feature.ts", "export const value = 2;\n", "fix");
+        fix(root);
+        expect(load(root)!.rounds.review.heads).toEqual([doneHead]);
+        const next = () => status(root, () => ({ ...pr, headRefOid: fixed }))?.next;
+        expect(next()).toEqual({ step: "ci" });
+        save(root, {
+          ...load(root)!,
+          ci: { head: fixed, result: "passed", runId: 902, attempt: 1 },
+        });
+        expect(next()).toEqual({ step: "review", since: doneHead });
+      });
+
+      test("without an open blocker it waits for CI", async () => {
+        const { check, report, step, prepareFix } = pending();
+        report([{ ...blocker, waived: "The owner accepts it" }]);
+        const outcome = await check();
+        expect(outcome.result).toBe("pending");
+        expect(outcome.blockers).toBeUndefined();
+        expect(step()).toEqual({ step: "ci" });
+        expect(prepareFix).toThrow(/at step "ci"/);
+      });
+
+      test("an incomplete review starts no fix", async () => {
+        const { check, report, step, prepareFix } = pending();
+        expect(() => report([blocker], "failed")).toThrow("Review is incomplete");
+        expect((await check()).blockers).toBeUndefined();
+        expect(step()).toEqual({ step: "ci" });
+        expect(prepareFix).toThrow(/at step "ci"/);
+      });
+
+      test("a job that failed before the review was recorded is fixed in the same push", async () => {
+        const { root, check, report, step, prepareFix } = pending();
+        expect((await check("failure")).result).toBe("failing");
+        report([blocker]);
+        expect((await check("failure")).result).toBe("failing");
+        expect(step()).toMatchObject({ step: "fix-ci", blockers: load(root)!.review!.findings });
+        expect(prepareFix).toThrow(/at step "fix-ci"/);
+      });
+
+      test("while landing, a blocker of the hold reviewers is fixed without waiting, but only once", async () => {
+        const { root, doneHead, check, report, step } = pending();
+        report([blocker]);
+        const land = (landing: Partial<Landing>) =>
+          save(root, {
+            ...load(root)!,
+            landing: { reviewed: doneHead, laps: 1, fixed: [], hold: "conflict", ...landing },
+          });
+        land({});
+        expect(step()?.step).toBe("fix-review");
+        expect((await check()).blockers).toHaveLength(1);
+        for (const waits of [{ fixed: ["review" as const] }, { hold: undefined }]) {
+          land(waits);
+          expect(step()).toEqual({ step: "ci" });
+          expect((await check()).blockers).toBeUndefined();
+        }
+
+        land({});
+        commitFile(root, "src/feature.ts", "export const value = 2;\n", "fix");
+        expect(fix(root).landing?.fixed).toEqual(["review"]);
+      });
+
+      if (!config) {
+        test("servo ci stops waiting when a blocker is open, and --wait doesn't", async () => {
+          const { root, fakeGh, report } = pending();
+          report([blocker]);
+          fakeGh("success");
+          const wait = async () => {
+            throw new Error("waited");
+          };
+          expect(await ci(root, { wait })).toMatchObject({
+            result: "pending",
+            blockers: [{ problem: blocker.problem }],
+          });
+          await expect(ci(root, { wait, whole: true })).rejects.toThrow("waited");
+        });
+      }
     });
   }
 

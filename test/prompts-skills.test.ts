@@ -277,6 +277,8 @@ describe("prompts/ canonical provider-neutral library", () => {
     for (const content of [deliver, readPrompt("prompts/ci-fixer.md")]) {
       expect(content).toMatch(/read the run's failed jobs again/);
     }
+    expect(deliver).toMatch(/failed jobs of that run once more with `gh run view <runId>`/);
+    expect(readPrompt("bot/SOUL.md")).toMatch(/or `pending` with `blockers`:\*\* Immediately/);
     expect(deliver).toMatch(/already classified as an unrelated flake, don't start another/);
     expect(deliver).toMatch(/`servo ci --wait`, again if it ends in `pending`/);
   });

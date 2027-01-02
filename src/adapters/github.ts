@@ -14,6 +14,7 @@ import {
   runCardNumber,
   runCards,
   save,
+  status,
   type Finding,
   type Landing,
   type MergedPr,
@@ -614,6 +615,12 @@ export async function ci(
     });
   };
 
+  /** The blockers whose fix doesn't wait for CI, as `next.step` says. */
+  const fixableNow = (): { blockers?: Finding[] } => {
+    const next = status(root, () => pr)?.next;
+    return next?.step === "fix-review" ? { blockers: next.blockers } : {};
+  };
+
   if (options?.once) {
     const prRef = prRefFromUrl(pr.url);
     if (pr.mergeable === "CONFLICTING") {
@@ -748,6 +755,7 @@ export async function ci(
       attempt: primary?.attempt ?? 0,
       ...meta,
       ...(earlyReview ? { earlyReview } : {}),
+      ...fixableNow(),
     };
   }
 
@@ -812,8 +820,14 @@ export async function ci(
       return early;
     }
 
-    if (pendingWaits >= PENDING_WAITS) {
-      return { result: "pending", runId: current.databaseId, attempt: current.attempt };
+    const fixable = whole ? {} : fixableNow();
+    if (fixable.blockers || pendingWaits >= PENDING_WAITS) {
+      return {
+        result: "pending",
+        runId: current.databaseId,
+        attempt: current.attempt,
+        ...fixable,
+      };
     }
     await wait(POLL_MS);
     pendingWaits += 1;

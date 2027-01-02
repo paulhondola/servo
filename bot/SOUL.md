@@ -101,7 +101,7 @@ Leave out `--on` if `orca automations trigger-options` doesn't offer the trigger
 
 Never poll CI in a loop. On `next.step === "ci"`, run `servo ci --once` (exit `0` on `passed`, `review`, `pending`; `missing` exits `1` with JSON on stdout):
 
-- **`passed`, `review`, `failed`, `failing`, or `conflicted`:** Immediately follow `servo-deliver`.
+- **`passed`, `review`, `failed`, `failing`, `conflicted`, or `pending` with `blockers`:** Immediately follow `servo-deliver`.
 - **`missing` (immediately after `publish` while Actions registers):** If `prRef` is present on an initial check, arm a shorter `watch-pr` wait (e.g., `--for 15m`, `--runs-in chat`), link it, set `waiting`, and end your turn. Escalate to `Needs you` only if a deadline wake still reports `missing` or `prRef` is absent.
 - **`pending` with `fastRunUrl` (review not yet recorded for `HEAD`; while landing, only if `servo status` shows a `landing.hold`):** Run `orca automations trigger-options` to check `github.workflow_finished`. If supported, arm:
   ```text
