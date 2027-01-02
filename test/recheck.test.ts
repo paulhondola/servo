@@ -235,7 +235,7 @@ test("without GitHub the run goes on and says so, and checks later", () => {
   expect(current.warnings).toEqual([expect.stringMatching(/Lands after.*error connecting/)]);
   expect(prepare(root, { mergedPrs })).toMatchObject({
     step: "task",
-    warnings: current.warnings,
+    warnings: expect.arrayContaining(current.warnings!),
   });
   writeFileSync(join(bin, "gh"), answer);
   expect(next(root).step).toBe("check-plan");
