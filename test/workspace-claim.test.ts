@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -19,6 +20,7 @@ import {
   unguarded,
   withClaim,
 } from "../src/core/claim.ts";
+import { LEAN_SETTINGS_PATH, writeLeanSettings } from "../src/core/lean.ts";
 import {
   archiveDirectory,
   bindWorkspacePlan,
@@ -320,6 +322,22 @@ describe("what Servo put into a worktree itself", () => {
     expect(() => removeWorkspace(main, "indexed")).toThrow(/ignored untracked files \(run\.log\)/);
     rmSync(join(ws.root, "run.log"));
     removeWorkspace(main, "indexed");
+    expect(existsSync(ws.root)).toBe(false);
+  });
+
+  test("Servo's own settings file doesn't block a removal, a changed one does", () => {
+    const { main } = createRepoWithOrigin();
+    writeFileSync(join(main, ".gitignore"), `${LEAN_SETTINGS_PATH}\n`);
+    git(main, "add", ".");
+    git(main, "commit", "-m", "ignore it");
+    git(main, "push");
+    const ws = ensureWorkspace(main, "feat/lean", makeTempDir("servo-home-"));
+    expect(writeLeanSettings(ws.root, stateDirectory(ws.root))).toBeNull();
+    appendFileSync(join(ws.root, LEAN_SETTINGS_PATH), "\n");
+    expect(() => removeWorkspace(main, "lean")).toThrow(/settings\.local\.json/);
+    rmSync(join(ws.root, LEAN_SETTINGS_PATH));
+    expect(writeLeanSettings(ws.root, stateDirectory(ws.root))).toBeNull();
+    removeWorkspace(main, "lean");
     expect(existsSync(ws.root)).toBe(false);
   });
 

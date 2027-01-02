@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { git, requireCondition } from "./git.ts";
@@ -64,8 +64,24 @@ export function usesCodegraph(root: string): boolean {
   return git(root, "ls-tree", "HEAD", "--", ".codegraph").startsWith("040000 ");
 }
 
+/** A symlink in the index folder, which a branch can commit, and which codegraph would write through. */
+function symlinkIn(root: string): string | null {
+  const folder = join(root, ".codegraph");
+  const stat = lstatSync(folder, { throwIfNoEntry: false });
+  if (stat === undefined || stat.isSymbolicLink()) {
+    return stat === undefined ? null : ".codegraph";
+  }
+  const link = readdirSync(folder, { withFileTypes: true }).find((entry) => entry.isSymbolicLink());
+  return link === undefined ? null : `.codegraph/${link.name}`;
+}
+
 /** Bring the index of this checkout up to date, or build it. Throws with the cause. */
 export function refreshIndex(root: string, runner: CodegraphRunner = runCodegraph): void {
+  const link = symlinkIn(root);
+  requireCondition(
+    link === null,
+    `This repo needs a CodeGraph index, but ${link} is a symlink, which codegraph would write through.`,
+  );
   const exists = existsSync(join(root, ".codegraph", "codegraph.db"));
   // Without --quiet, because codegraph then keeps the reason of a failure to itself.
   const result = runner(root, [exists ? "sync" : "init"]);

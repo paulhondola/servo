@@ -21,6 +21,7 @@ import {
   type FailoverResolution,
 } from "./failover.ts";
 import { isPlanning } from "./deliveries.ts";
+import { writeLeanSettings } from "./lean.ts";
 import { extractTaskSection, parsePlan, parseSpec, type DocumentHeaders } from "./plan.ts";
 import { waitingCard } from "./queue.ts";
 import { getActivePortBlock, type PortBlockRow } from "./resources.ts";
@@ -46,7 +47,7 @@ import {
 } from "./skills.ts";
 import { queryStats, type StatsResult } from "./telemetry.ts";
 import { listWatch, type WatchEntry } from "./watch.ts";
-import { stateDirectory } from "./workspace.ts";
+import { commonGitDir, gitDir, stateDirectory } from "./workspace.ts";
 
 export { parseAgentSpec, type AgentSpec } from "./failover.ts";
 
@@ -84,6 +85,8 @@ export interface PrepareManifest {
   mergeBase: string;
   maxParallel: number;
   batches: PreparedDispatch[][];
+  /** What went wrong without stopping the work. */
+  warnings: string[];
 }
 
 export interface PrepareOptions {
@@ -752,6 +755,12 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
   if (indexed) {
     refreshIndex(root, options?.codegraph);
   }
+  // In the primary checkout these settings would also apply to its owner's own chats. They are
+  // written for every agent, because a failover can change it between prepare and start.
+  const notLean =
+    config.agents.leanWorkers && gitDir(root) !== commonGitDir(root)
+      ? writeLeanSettings(root, stateDirectory(root))
+      : null;
 
   const promptsRoot = options?.promptsRoot ?? DEFAULT_PROMPTS_ROOT;
   const activePortBlock = PORT_INJECTION_STEPS.has(step)
@@ -1358,6 +1367,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     mergeBase,
     maxParallel,
     batches: batchDispatches(allDispatches, maxParallel),
+    warnings: notLean === null ? [] : [notLean],
   };
 }
 

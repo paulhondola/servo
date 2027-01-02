@@ -55,6 +55,8 @@ export interface ServoAgentsConfig {
   default: string;
   failover: string;
   planCheckers: readonly string[];
+  /** Claude workers start without the user's plugins and the tools that they never need. */
+  leanWorkers: boolean;
   roles: Readonly<Record<string, string>>;
 }
 
@@ -189,6 +191,7 @@ export const DEFAULT_CONFIG: Omit<ServoConfig, "name"> = deepFreeze({
     default: "claude",
     failover: "antigravity",
     planCheckers: [],
+    leanWorkers: true,
     roles: {},
   },
   verification: {
@@ -826,6 +829,12 @@ function applyLayer(base: ServoConfig, raw: Record<string, unknown>): ServoConfi
         "plan_checkers",
         base.agents.planCheckers,
         "agents.plan_checkers",
+      ),
+      leanWorkers: readBoolean(
+        rawAgents,
+        "lean_workers",
+        base.agents.leanWorkers,
+        "agents.lean_workers",
       ),
       roles: readStringMap(rawAgents, "roles", base.agents.roles, "agents.roles"),
     },

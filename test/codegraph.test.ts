@@ -76,6 +76,24 @@ test("a missing index is built, an existing one is refreshed", () => {
   expect(calls).toEqual([["init"], ["sync"]]);
 });
 
+test("codegraph never writes through a symlink", () => {
+  const outside = join(tempDir(), "target");
+  for (const name of ["codegraph.db", "codegraph.db-wal"]) {
+    const root = repo({ tracked: true });
+    symlinkSync(outside, join(root, ".codegraph", name));
+    const calls: string[][] = [];
+    expect(() => refreshIndex(root, fake(calls))).toThrow(`.codegraph/${name} is a symlink`);
+    expect(calls).toEqual([]);
+  }
+
+  const swapped = repo({ tracked: true });
+  rmSync(join(swapped, ".codegraph"), { recursive: true });
+  symlinkSync(tempDir(), join(swapped, ".codegraph"));
+  const calls: string[][] = [];
+  expect(() => refreshIndex(swapped, fake(calls))).toThrow(".codegraph is a symlink");
+  expect(calls).toEqual([]);
+});
+
 test("a failure names its cause", () => {
   const root = repo({ tracked: true });
   expect(() =>

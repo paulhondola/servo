@@ -109,10 +109,10 @@ Any repository without `.servo/config.toml` works out of the box with lean unive
 - `invariants = ["main path", "data integrity", "privacy", "security"]`
 - `paths`: `specs_dir = "docs/specs"`, `plans_dir = "docs/plans"`, `retros_dir = "docs/retros"`, `protected_rules = ["AGENTS.md", "CLAUDE.md", ".github", ".servo/config.toml"]`, `forbidden_delivery = [".servo/hooks", ".mcp.json"]`
 - `reviewers.preset = "core"` (4 roles: `correctness`, `requirements`, `security`, `testing`; `"full"` enables all 8 universal roles: `correctness`, `architecture`, `security`, `simplicity`, `testing`, `reliability`, `performance`, `requirements`), `follow_up_whole_pr = ["requirements", "security"]`, `hold_roles = ["correctness", "requirements", "testing"]`, `max_parallel = 4`
-- `agents.default = "claude"`, `agents.failover = "antigravity"`
+- `agents.default = "claude"`, `agents.failover = "antigravity"`, `agents.lean_workers = true` (§4.6)
 - `skills`: zero-config defaults mark built-in role bindings as `recommended` (`phase_grill = ["mattpocock:grilling"]`, `planner = ["superpowers:writing-plans"]`, `implementer = ["superpowers:test-driven-development", "ponytail", "superpowers:verification-before-completion"]`, `implementer_ui = ["impeccable", "modern-web-guidance"]`, `fixer = ["superpowers:systematic-debugging", "superpowers:verification-before-completion"]`, `reviewer_simplicity = ["ponytail-review"]`, `reviewer_testing = ["mattpocock:tdd", "superpowers:test-driven-development"]`, `reviewer_architecture = ["mattpocock:codebase-design", "mattpocock:domain-modeling"]`, `reviewer_correctness = ["ponytail-review", "superpowers:systematic-debugging"]`, `reviewer_requirements = ["mattpocock:code-review"]`, `reviewer_usability_ui = ["impeccable", "break-ui", "review-animations"]`) with `ui_globs = ["**/*.svelte", "**/*.tsx", "**/*.jsx", "**/*.css"]`; optional user-wide `~/.local/state/servo/defaults.toml` or per-repo `.servo/config.toml` promotes any subset to `[skills.required]` for hard enforcement
 - `github.board.enabled = false`
-- CodeGraph: off, unless the repo tracks a `.codegraph/` folder (`codegraph init`, then commit `.codegraph/.gitignore`). Then `servo init` and `servo workspace register` build the index of a new worktree and only warn if that fails (`codegraph: "missing"` with `warning`). `servo prepare` brings the index up to date before it writes a brief, tells the worker to ask CodeGraph before it opens source files, and refuses with the cause if it can't.
+- CodeGraph: off, unless the repo tracks a `.codegraph/` folder (`codegraph init`, then commit `.codegraph/.gitignore`). Then `servo init` and `servo workspace register` build the index of a new worktree and only warn if that fails (`codegraph: "missing"` with `warning`). `servo prepare` brings the index up to date before it writes a brief, tells the worker to ask CodeGraph before it opens source files, and refuses with the cause if it can't, or if a symlink in `.codegraph/` would lead its writes elsewhere.
 
 ### Groundly Reference Configuration (`.servo/config.toml`)
 
@@ -149,6 +149,7 @@ max_parallel = 4
 default = "claude"
 failover = "antigravity"
 plan_checkers = ["claude:opus", "antigravity"]
+lean_workers = true              # Claude workers start without plugins and unused tools
 
 [agents.roles]
 planner = "claude:opus"
@@ -323,7 +324,7 @@ A running card holds a slot until it waits or is done. A run that a person start
 1. **Evidence Collection (`servo retro resolve`):** Reads `<slug>.jsonl`, `run.json`, PR/CI history, post-merge fixes, and provider-neutral Orca transcripts (`orca orchestration worker-read` + `orca search --since` across both Claude and Antigravity), plus the owner's answer to _"What was annoying or needed your hand?"_ from the message after the merge.
 2. **Audit & Scoring:** Grades each reviewer (confirmed blockers, false alarms, misses found later), checks deferred `later` fallout, and evaluates whether the _previous_ retro's changes reduced rework (proposing removals when they did not).
 3. **Graduation Rule:** Only graduate lessons seen **twice** (within a run or across retros) or **once if severe**; singletons log to `lessons/watch.jsonl` for future `servo context`. Always prefer the strongest lever: **Deterministic Check / Linter / Test → Repo Rule → Agent Prompt**.
-4. **Two-Tier Outputs & Teardown:** Proposes small, human-reviewed PRs (never silent edits) to **`~/Developer/servo`** (universal guards, prompts, skills) and/or the **target repo** (repo rules, linters, hooks), adds the report to the run's archive via `servo retro archive`, verifies that nothing in the worktree can be lost (ignored files count, except CodeGraph's index in a repo that tracks `.codegraph/`, and caches that an install, a build or a test run makes again), and removes it via `orca worktree rm` after the owner's approval. A cleanup bot that the owner set up may remove one by its own rules once the same check passes.
+4. **Two-Tier Outputs & Teardown:** Proposes small, human-reviewed PRs (never silent edits) to **`~/Developer/servo`** (universal guards, prompts, skills) and/or the **target repo** (repo rules, linters, hooks), adds the report to the run's archive via `servo retro archive`, verifies that nothing in the worktree can be lost (ignored files count, except CodeGraph's index in a repo that tracks `.codegraph/`, Servo's own unchanged settings file, and caches that an install, a build or a test run makes again), and removes it via `orca worktree rm` after the owner's approval. A cleanup bot that the owner set up may remove one by its own rules once the same check passes.
 5. **A Run Without a Retro:** `servo land` archives each run that it finishes and records its telemetry, without a report. A failed archive never undoes the merge: the output has `archived.warning`, the cleanup check refuses the worktree, and `servo retro archive` without arguments tries again. A later retro adds its report, its scores and its skill audit, and needs the original worktree for that.
 
 ### 4.5 External Skill Enforcement (4-Layer Model)
@@ -341,6 +342,16 @@ To enforce external engineering and UI skills (such as `superpowers`, `mattpococ
    - Rather than slowing active workers with real-time transcript parsing, `/retro` compares the resolved `SKILL.md` paths injected by `servo prepare` (logged in `<slug>.jsonl`) against each worker's Orca transcript (`orca orchestration worker-read --source transcript`) to flag fake attestations (skills claimed in reports but never read or invoked) and track whether required skills actually reduced defects in `telemetry.sqlite`.
 4. **Layer 4 — Deterministic Skill Hooks (`pre_ready` & Live Verification):**
    - Objective checks shipped by skills (e.g., `impeccable` CLI/browser audits, anti-slop DOM/CSS inspectors, `ponytail` shortcut/debt checks) plug directly into `[hooks].pre_ready` or the `"Check it for real"` task so outcomes are verified mechanically rather than by prompt compliance alone.
+
+### 4.6 What a Worker Starts With
+
+Without limits a Claude worker starts with about 51,000 tokens of plugins, connectors and tools that it hardly ever uses. `servo prepare` therefore writes `.claude/settings.local.json` into the run's worktree, which brings this to about 21,000:
+
+- every plugin in the user's `settings.json` (`$CLAUDE_CONFIG_DIR`, else `~/.claude`) is off. Required skills still work, because a brief gives each one as an absolute path.
+- claude.ai connectors, bundled skills, auto memory and the advisor are off, and the list of skills is cut to `skillListingBudgetFraction = 0.002`.
+- the tools `Workflow`, `Agent`, `AskUserQuestion`, `ScheduleWakeup`, `ReportFindings`, `ListAgents`, `Artifact`, `NotebookEdit`, `EnterPlanMode`, `ExitPlanMode`, `EnterWorktree`, `ExitWorktree`, `CronCreate`, `CronDelete`, `CronList`, `RemoteTrigger`, `SavePlugin`, `SendToProject`, `SendToProjectContext`, `PushNotification` and `WebSearch` are denied.
+
+These settings only save tokens, so they never stop the work. Servo writes them only into a linked worktree, only if git ignores the path, and never through a symlink or over a file that it didn't write itself. Otherwise the output of `prepare` says why in `warnings`. Planning comes before the first `prepare` and keeps every plugin. `agents.lean_workers = false` turns this off.
 
 ---
 
@@ -412,6 +423,7 @@ servo/
 │       ├── review.ts           # Core/full/extra coverage, narrowed rounds, waiver carry-forward
 │       ├── land.ts             # update/land, ownMerge proof, pre_land hooks, land lock, merge vs hold
 │       ├── skills.ts           # Trusted local skill resolver, role/glob matcher & evidence gate
+│       ├── lean.ts             # Claude settings with which a worker starts small
 │       ├── prepare.ts          # Deterministic dispatch planner + --spec-file renderer
 │       ├── resources.ts        # Global resources.sqlite (ports, surface/bench locks, land queue)
 │       ├── queue.ts            # Waiting cards, reservations and checks in resources.sqlite

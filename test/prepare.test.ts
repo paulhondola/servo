@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { git, head } from "../src/adapters/git.ts";
 import { recordApproval } from "../src/core/approvals.ts";
 import { update } from "../src/core/land.ts";
+import { LEAN_SETTINGS_PATH } from "../src/core/lean.ts";
 import { park } from "../src/core/park.ts";
 import {
   parseAgentSpec,
@@ -240,6 +241,45 @@ describe("the CodeGraph index", () => {
       },
     });
     expect(onlyBrief(manifest).toLowerCase()).not.toContain("codegraph");
+  });
+});
+
+describe("lean settings", () => {
+  /** The run of `startPlanning`, in a linked worktree like every delivery. */
+  function startInWorktree(configToml = ""): string {
+    const { root } = initRepoWithOrigin({
+      configToml,
+      extraFiles: { ".gitignore": `${LEAN_SETTINGS_PATH}\n` },
+    });
+    createBranchWithArtifact(root, "feat/sample", "docs/specs/sample.md", sampleSpec(), "full");
+    git(root, "checkout", "main");
+    const worktree = join(makeTempDir("servo-prepare-wt-"), "sample");
+    git(root, "worktree", "add", worktree, "feat/sample");
+    start(worktree, "docs/specs/sample.md");
+    return worktree;
+  }
+
+  test("prepare writes them, and warns when it leaves a file alone", () => {
+    const worktree = startInWorktree();
+    expect(prepare(worktree).warnings).toEqual([]);
+    expect(existsSync(join(worktree, LEAN_SETTINGS_PATH))).toBe(true);
+    writeFileSync(join(worktree, LEAN_SETTINGS_PATH), "{}");
+    const again = prepare(worktree);
+    expect(again.warnings).toEqual([expect.stringContaining("isn't Servo's")]);
+    expect(again.batches.flat()).toHaveLength(1);
+    expect(readFileSync(join(worktree, LEAN_SETTINGS_PATH), "utf8")).toBe("{}");
+  });
+
+  test("lean_workers = false writes nothing", () => {
+    const worktree = startInWorktree("[agents]\nlean_workers = false\n");
+    expect(prepare(worktree).warnings).toEqual([]);
+    expect(existsSync(join(worktree, LEAN_SETTINGS_PATH))).toBe(false);
+  });
+
+  test("the primary checkout keeps the settings of its owner's chats", () => {
+    const root = startPlanning({ extraFiles: { ".gitignore": `${LEAN_SETTINGS_PATH}\n` } });
+    expect(prepare(root).warnings).toEqual([]);
+    expect(existsSync(join(root, LEAN_SETTINGS_PATH))).toBe(false);
   });
 });
 

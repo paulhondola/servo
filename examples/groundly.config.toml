@@ -30,6 +30,7 @@ max_parallel = 4
 default = "claude"
 failover = "antigravity"
 plan_checkers = ["claude:opus", "antigravity"]
+lean_workers = true # Claude workers start without plugins and unused tools
 
 [agents.roles]
 planner = "claude:opus"
