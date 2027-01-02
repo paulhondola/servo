@@ -625,6 +625,47 @@ describe("prepare", () => {
     expect(Array.isArray(dispatches[0]!.recommendedSkills)).toBe(true);
   });
 
+  for (const checkers of ['plan_checkers = ["claude:opus", "antigravity"]', ""]) {
+    test(`from the second recheck on, only the first checker checks (${checkers || "default checkers"})`, () => {
+      const root = startPlanning({ configToml: `[agents]\n${checkers}\n` });
+      const agents = () =>
+        prepare(root, { step: "check-plan" })
+          .batches.flat()
+          .map((d) => d.agent);
+      let version = 0;
+      const correct = () =>
+        commitFile(
+          root,
+          "docs/plans/sample.md",
+          samplePlan(`### Task 1: Build core\n- [ ] Version ${(version += 1)}\n`),
+          "docs: correct the plan",
+        );
+      const both = ["claude", checkers ? "antigravity" : "claude"];
+
+      correct();
+      expect(agents()).toEqual(both);
+      round(root, "plan");
+      const first = head(root);
+      correct();
+      expect(agents()).toEqual(both);
+      round(root, "plan");
+      expect(agents()).toEqual(both);
+      const second = head(root);
+      correct();
+      expect(agents()).toEqual(["claude"]);
+      expect(agents()).toEqual(["claude"]);
+      const [late] = prepare(root, { step: "check-plan" }).batches.flat();
+      expect(late!.since).toBe(second);
+      expect(late!.since).not.toBe(first);
+
+      // A newly approved spec version starts over.
+      commitFile(root, "docs/specs/sample.md", `${sampleSpec()}\nOne more rule.\n`, "docs: respec");
+      const specBlob = git(root, "rev-parse", "HEAD:docs/specs/sample.md").trim();
+      save(root, { ...load(root)!, specBlob });
+      expect(agents()).toEqual(both);
+    }, 20_000);
+  }
+
   test("without a slot an answered card gets a planner and checkers, and no implementer", () => {
     const { root } = initRepoWithOrigin();
     createBranchWithArtifact(root, "feat/sample", "docs/specs/sample.md", sampleSpec(), "full");

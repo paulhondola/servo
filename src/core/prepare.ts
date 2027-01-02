@@ -695,16 +695,18 @@ function batchDispatches(
 }
 
 /**
- * Return the last plan head a round was opened on, so a recheck covers only what changed since.
- * `null` asks for a full check: nothing was checked before this head, or the approved spec changed.
+ * Return the plan heads that were checked before this one, oldest first. Each opened a round, and a
+ * check against another version of the spec doesn't count.
  */
-function planCheckedSince(root: string, run: Run, dispatchHead: string): string | null {
-  const checked = run.rounds.plan.heads.findLast((entry) => entry !== dispatchHead);
-  if (checked === undefined || !run.spec || !isAncestor(root, checked, dispatchHead)) {
-    return null;
-  }
-  const spec = git(root, "ls-tree", "--object-only", checked, "--", run.spec).trim();
-  return spec === run.specBlob ? checked : null;
+function earlierPlanChecks(root: string, run: Run, dispatchHead: string): string[] {
+  const { spec } = run;
+  return run.rounds.plan.heads.filter(
+    (entry) =>
+      entry !== dispatchHead &&
+      Boolean(spec) &&
+      isAncestor(root, entry, dispatchHead) &&
+      git(root, "ls-tree", "--object-only", entry, "--", spec!).trim() === run.specBlob,
+  );
 }
 
 /**
@@ -919,9 +921,11 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     const parsedDraft = parsePlan(draftedPlanText);
 
     const briefText = readCanonicalPrompt(promptsRoot, "plan-checker.md");
-    const count = config.agents.planCheckers.length > 0 ? config.agents.planCheckers.length : 2;
-
-    const since = planCheckedSince(root, run, dispatchHead);
+    // A recheck covers only what changed since the last check, and late ones hardly find anything
+    // that one checker alone would miss.
+    const checks = earlierPlanChecks(root, run, dispatchHead);
+    const since = checks.at(-1) ?? null;
+    const count = checks.length >= 2 ? 1 : config.agents.planCheckers.length || 2;
     const scope = since === null ? "plan" : "since";
 
     for (let i = 0; i < count; i += 1) {
