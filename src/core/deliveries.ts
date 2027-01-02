@@ -20,12 +20,21 @@ export interface Delivery {
   mark: string;
   lastEntryAt: string | null;
   waiting: WaitingCard | null;
+  /** The flaky test whose fix it waits for, and not for its owner. */
+  flaky: number | null;
   /** Whether it makes its plan while it waits for a slot. */
   planning: boolean;
 }
 
 function progressMark(run: Run): string {
-  const { notes: _notes, dispatches: _dispatches, itemId: _item, queued: _queued, ...rest } = run;
+  const {
+    notes: _notes,
+    dispatches: _dispatches,
+    itemId: _item,
+    queued: _queued,
+    flaky: _flaky,
+    ...rest
+  } = run;
   return createHash("sha256").update(JSON.stringify(rest)).digest("hex");
 }
 
@@ -67,6 +76,7 @@ export function deliveries(
         mark: progressMark(run),
         lastEntryAt: history.entries.at(-1)?.at ?? null,
         waiting,
+        flaky: waiting && !waiting.answeredAt ? (run.flaky ?? null) : null,
         planning: isPlanning(run, waiting),
       },
     ];

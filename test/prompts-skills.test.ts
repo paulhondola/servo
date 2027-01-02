@@ -466,6 +466,28 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
     expect(content).toContain("+5m");
   });
 
+  test("every text for Servo's chats sends other PRs through servo merge", () => {
+    for (const path of [
+      "bot/SOUL.md",
+      "skills/servo-cli/SKILL.md",
+      "skills/servo-deliver/SKILL.md",
+      "skills/servo-phase/SKILL.md",
+      "skills/servo-retro/SKILL.md",
+    ]) {
+      const text = readFileSync(join(REPO_ROOT, path), "utf8");
+      expect(text, path).toContain("servo merge <pr> --ask");
+      expect(text, path).toContain("servo merge <pr> --item <id>");
+    }
+  });
+
+  test("after a run of small fixes the owner gets a report and no question", () => {
+    const deliver = readFileSync(join(REPO_ROOT, "skills/servo-deliver/SKILL.md"), "utf8");
+    const message = deliver.slice(deliver.indexOf("**One message after the merge:**"));
+    expect(message).toMatch(/run of small fixes \(`fixes` in `servo status`\)[^\n]*neither/);
+    const soul = readFileSync(join(REPO_ROOT, "bot", "SOUL.md"), "utf8");
+    expect(soul).toMatch(/run of small fixes[^\n]*asks nothing[^\n]*orca bot item done <id>/);
+  });
+
   test("the playbook tells a scheduled chat what to do with every action", () => {
     const soul = readFileSync(join(REPO_ROOT, "bot", "SOUL.md"), "utf8");
     for (const action of [
@@ -485,6 +507,8 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
       "servo next --retry",
       "servo park --item",
       "servo start --now",
+      "`--flaky <issue>`",
+      "`why: flaky-fixed`",
       "`flaky`",
       "`planning: true`",
       "servo unpark",

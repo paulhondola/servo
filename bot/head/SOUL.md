@@ -53,7 +53,7 @@ Servo last looked for work at <hh:mm>
 - **Stuck** also counts the open bugs with the label `needs-planning`. Servo left them out of its small fixes, and a comment on each says why (`gh issue list --label needs-planning --state open`).
 - **Needs you** lists:
   - each component that a skipped card names in "It waits for the owner's approval of component #<n>". Say that it waits for approval. `servo next` itself names only one, and none once its question is posted.
-  - each waiting card whose `answeredAt` is `null` and whose `rests` is `false`, with its question. The others need no answer now.
+  - each waiting card whose `answeredAt` is `null` and whose `rests` is `false`, with its question. The others need no answer now, and neither does a card that `skipped` lists with a flaky test: it waits for that test's fix.
   - each held PR, and each card for which two tries failed.
 
   The owner answers on Servo's own cards in Orca, not here.

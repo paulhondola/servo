@@ -62,6 +62,8 @@
       "Bash(servo update *)",
       "Bash(servo land)",
       "Bash(servo land *)",
+      "Bash(servo merge)",
+      "Bash(servo merge *)",
       "Bash(servo lease)",
       "Bash(servo lease *)",
       "Bash(servo failover)",

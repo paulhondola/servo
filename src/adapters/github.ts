@@ -302,6 +302,16 @@ function workflowJobs(root: string, runId: number): WorkflowJob[] {
   return parsed.jobs.map(parseWorkflowJob);
 }
 
+/** What the reviewers of `revision` read last, or `null` if no review is due. While landing, only an unread change that holds the PR needs one. */
+function dueReview(run: Run, revision: string): { since?: string } | null {
+  const { landing } = run;
+  if (landing && !landing.hold) {
+    return null;
+  }
+  const since = landing ? landing.reviewed : run.review?.head;
+  return since === revision ? null : since ? { since } : {};
+}
+
 function checkEarly(
   run: Run,
   revision: string,
@@ -322,7 +332,8 @@ function checkEarly(
       ...(blockers.length > 0 ? { blockers } : {}),
     };
   }
-  if (!whole && earlyReviewOnShortJobs && run.review?.head !== revision && jobs.length > 0) {
+  const due = dueReview(run, revision);
+  if (!whole && earlyReviewOnShortJobs && due && jobs.length > 0) {
     const slowSet = new Set(slowJobs);
     const shortJobs = jobs.filter((job) => !slowSet.has(job.name));
     if (shortJobs.length > 0 && shortJobs.every(isPassingJob)) {
@@ -330,7 +341,7 @@ function checkEarly(
         result: "review",
         runId: current.databaseId,
         attempt: current.attempt,
-        ...(run.review?.head ? { since: run.review.head } : {}),
+        ...due,
       };
     }
   }
@@ -627,12 +638,8 @@ export async function ci(
       };
     }
 
-    if (
-      fastRun !== null &&
-      isPassingWorkflowRun(fastRun) &&
-      run.review?.head !== revision &&
-      !run.landing
-    ) {
+    const due = dueReview(run, revision);
+    if (fastRun !== null && isPassingWorkflowRun(fastRun) && due) {
       if (primary) {
         dropRerunFailure(primary);
       }
@@ -641,7 +648,7 @@ export async function ci(
         runId: primary?.databaseId ?? fastRun.databaseId,
         attempt: primary?.attempt ?? fastRun.attempt,
         ...meta,
-        ...(run.review?.head ? { since: run.review.head } : {}),
+        ...due,
       };
     }
 
@@ -678,8 +685,7 @@ export async function ci(
         fastWorkflow.length === 0 &&
         config.ci.earlyReviewOnShortJobs &&
         config.ci.slowJobs.length > 0 &&
-        latest.review?.head !== revision &&
-        !latest.landing;
+        dueReview(latest, revision) !== null;
     }
 
     return {

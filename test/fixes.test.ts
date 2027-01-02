@@ -6,11 +6,12 @@ import { git } from "../src/adapters/git.ts";
 import { loadBaseConfig } from "../src/core/config.ts";
 import { recordApproval } from "../src/core/approvals.ts";
 import { usedSlots } from "../src/core/deliveries.ts";
-import { chooseNext, releaseFix } from "../src/core/next.ts";
-import { park } from "../src/core/park.ts";
+import { chooseNext, releaseFix, type Action } from "../src/core/next.ts";
+import { park, unpark } from "../src/core/park.ts";
+import { prepare } from "../src/core/prepare.ts";
 import { loadQueue, reservedStart, restCard, settleStart } from "../src/core/queue.ts";
-import { withWritableResourcesDb } from "../src/core/resources.ts";
-import { load, runCards, start } from "../src/core/run.ts";
+import { acquireLease, listLeases, withWritableResourcesDb } from "../src/core/resources.ts";
+import { load, runCards, save, start } from "../src/core/run.ts";
 import { registerCurrentWorkspace, stateDirectory } from "../src/core/workspace.ts";
 import {
   BOARD_CONFIG,
@@ -245,6 +246,170 @@ describe("flaky tests", () => {
     expect(next("main", minutesBefore(300))).toMatchObject({ action: "fix", try: 1 });
     expect(next("backup", minutesBefore(205))).toMatchObject({ action: "fix", try: 2 });
     expect(next("main", minutesBefore(100))).toMatchObject({ action: "start" });
+  });
+});
+
+describe("a flaky test that blocks a card", () => {
+  const flaky = (number: number, change: Partial<BoardCard> = {}): BoardCard =>
+    bug(number, { labels: ["bug", "flaky"], ...change });
+  const why = "Flaky test #24 blocks the PR";
+
+  /** A card that is landing, holds the lock and waits for the fix of #24. */
+  function blocked(options: Parameters<typeof setup>[0] = {}) {
+    const repo = setup({ slots: 3, cards: [flaky(24)], config: ON, ...options });
+    const worktree = createDelivery(repo.root, "one", { card: "card-a, #11", item: "1" });
+    acquireLease(worktree, "land");
+    const wait = () => park(worktree, { item: "1", why, flaky: 24, now: minutesBefore(5) });
+    return { ...repo, worktree, wait };
+  }
+
+  test("is fixed at once, past an unfinished fix and a fresh question, and the lock is free", () => {
+    const { root, next, worktree, wait } = blocked({ slots: 4, cards: [flaky(24), flaky(25)] });
+    const change = { fixes: [22] };
+    createDelivery(root, "fix", { card: "fixes, #22", item: "2", change });
+    const asked = createDelivery(root, "two", { card: "card-b, #12", item: "3" });
+    park(asked, { item: "3", why: "a question", now: minutesBefore(5) });
+    expect(next("main", NOW, false)).toEqual({ action: "none" });
+
+    wait();
+    expect(listLeases(root, { all: true }).exclusive).toEqual([]);
+    expect(load(worktree)?.flaky).toBe(24);
+    expect(() => prepare(worktree)).toThrow(/waits for the fix of the flaky test #24/);
+    expect(next()).toMatchObject({
+      action: "fix",
+      card: "fixes, #24",
+      bugs: [{ number: 24 }],
+      branch: "fix/bugs-24",
+    });
+    // It is under way now, and #25 blocks nothing.
+    expect(next()).toEqual({ action: "none" });
+  });
+
+  test("comes before an answered card, and its own card counts as no question", () => {
+    const { root, next, wait } = blocked({ cards: [flaky(24), bug(22), card(13, "card-c")] });
+    const answered = createDelivery(root, "two", { card: "card-b, #12", item: "2" });
+    park(answered, { item: "2", why: "x", now: minutesBefore(60) });
+    markAnswered(answered, minutesBefore(50));
+    wait();
+    expect(next()).toMatchObject({ action: "fix", bugs: [{ number: 24 }] });
+    expect(next()).toMatchObject({ action: "resume", worktree: answered });
+    expect(next()).toMatchObject({ action: "start", card: "card-c, #13" });
+  });
+
+  test("keeps the other limits: a free slot and fewer than three unanswered cards", () => {
+    const { root, next, why: reason, wait } = blocked({ slots: 1 });
+    wait();
+    const other = createDelivery(root, "two", { card: "card-b, #12", item: "2" });
+    expect(next()).toEqual({ action: "none" });
+    expect(reason(11)).toBe("It waits for the fix of the flaky test #24.");
+    save(other, { ...load(other)!, done: true });
+    for (const [index, slug] of ["a", "b", "c"].entries()) {
+      const wt = createDelivery(root, slug, { card: `card-${slug}, #${index + 31}`, item: "2" });
+      park(wt, { item: "2", why: "a question", now: minutesBefore(60) });
+    }
+    expect(next("main", NOW, false)).toEqual({ action: "none" });
+  });
+
+  test("never gets the worktree in which another chat plans its fix", () => {
+    const { root, next, wait } = blocked({ slots: 4 });
+    insertAction(root, { kind: "fix", key: "fix:22,23", card: 22, at: minutesBefore(20) });
+    createWorktree(root, "bugs-22", "fixes, #23");
+    wait();
+    expect(next()).toMatchObject({ card: "fixes, #24", worktree: null });
+  });
+
+  test("the card waits for a fix that is under way, and goes on when the issue is closed", () => {
+    const { root, next, worktree, wait, gh, board } = blocked();
+    const change = { fixes: [24] };
+    const fix = createDelivery(root, "fix", { card: "fixes, #24", item: "2", change });
+    wait();
+    expect(next()).toEqual({ action: "none" });
+    save(fix, { ...load(fix)!, done: true });
+    gh.publish({ ...board, cards: [flaky(24, { closed: true })] });
+    expect(next()).toMatchObject({ action: "resume", why: "flaky-fixed", worktree });
+    expect(unpark(worktree, { now: NOW })).toEqual({ resumed: true });
+  });
+
+  const noFix: [string, (repo: ReturnType<typeof blocked>, action: Action) => void][] = [
+    [
+      "the fix found no cause",
+      ({ root, gh, board }, action) => {
+        gh.publish({
+          ...board,
+          cards: [flaky(24, { labels: ["bug", "flaky", "needs-planning"] })],
+        });
+        releaseFix(root, (action as { id: number }).id);
+      },
+    ],
+    [
+      "its chat gave it up",
+      ({ root }, action) => void releaseFix(root, (action as { id: number }).id),
+    ],
+    [
+      "the owner left the fix alone",
+      ({ root }) => {
+        const change = { fixes: [24] };
+        const fix = createDelivery(root, "fix", { card: "fixes, #24", item: "2", change });
+        settleStart(root, "fixes, #24");
+        withWritableResourcesDb((db) =>
+          db.exec("UPDATE next_actions SET settled_at = reserved_at"),
+        );
+        restCard(fix, "2");
+      },
+    ],
+  ];
+  test.each(noFix)("the card goes on to ask its owner when %s", (_, end) => {
+    const repo = blocked();
+    repo.wait();
+    const action = repo.next();
+    expect(action).toMatchObject({ action: "fix" });
+    end(repo, action);
+    const { next, worktree } = repo;
+    expect(next()).toMatchObject({ action: "resume", why: "flaky-unfixed", worktree });
+  });
+
+  test("two failed tries to start the fix end the wait too", () => {
+    const { next, worktree, wait } = blocked();
+    wait();
+    expect(next("main", minutesBefore(300))).toMatchObject({ action: "fix", try: 1 });
+    expect(next("backup", minutesBefore(205))).toMatchObject({ action: "fix", try: 2 });
+    expect(next("main", minutesBefore(100))).toMatchObject({ why: "flaky-unfixed", worktree });
+  });
+
+  const refused: [string, Parameters<typeof setup>[0], RegExp][] = [
+    ["fixes are off", { config: "" }, /\[fixes\] is off on main\. Ask the owner/],
+    ["it has no flaky label", { cards: [bug(24)] }, /isn't a flaky bug/],
+    ["a stranger wrote the issue", { cards: [flaky(24, { author: "x" })] }, /isn't a flaky bug/],
+    ["it is fixed already", { cards: [flaky(24, { closed: true })] }, /closed already/],
+  ];
+  test.each(refused)("a card doesn't wait when %s", (_, options, refusal) => {
+    const { root, worktree, wait } = blocked(options);
+    expect(wait).toThrow(refusal);
+    expect(load(worktree)?.flaky).toBeUndefined();
+    expect(listLeases(root, { all: true }).exclusive).toHaveLength(1);
+  });
+
+  test("two fixes never wait for each other", () => {
+    const { root } = setup({ slots: 3, cards: [flaky(24), flaky(25)], config: ON });
+    const fixing = (slug: string, number: number): string =>
+      createDelivery(root, slug, {
+        card: `fixes, #${number}`,
+        item: "1",
+        change: { fixes: [number] },
+      });
+    const [one, two] = [fixing("one", 24), fixing("two", 25)];
+    expect(() => park(one, { item: "1", why, flaky: 24 })).toThrow(/own work/);
+    park(one, { item: "1", why, flaky: 25 });
+    expect(() => park(two, { item: "1", why, flaky: 24 })).toThrow(/waits for it/);
+  });
+
+  test("a question replaces the wait, and then only its answer counts", () => {
+    const { next, worktree, wait, orca } = blocked();
+    wait();
+    park(worktree, { item: "1", why: "a question", now: minutesBefore(5) });
+    orca.items["1"] = [];
+    expect(load(worktree)?.flaky).toBeUndefined();
+    expect(next()).toEqual({ action: "none" });
   });
 });
 

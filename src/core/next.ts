@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 
-import { fixableBugs, readyCards, type Bug, type ReadyCard } from "../adapters/board.ts";
+import { closedAt, fixableBugs, readyCards, type Bug, type ReadyCard } from "../adapters/board.ts";
 import { fetchMain, requireCondition } from "../adapters/git.ts";
 import { listOrcaWorkers, readOrcaItem, type OrcaRunner } from "../adapters/orca.ts";
 import { componentCode, componentState, findApproval, repoKey } from "./approvals.ts";
@@ -20,6 +20,7 @@ import {
   isLive,
   loadQueue,
   readQueue,
+  starts as startsRun,
   type Queue,
   type QueuedAction,
 } from "./queue.ts";
@@ -42,6 +43,8 @@ const APPROVAL_KINDS = ["ask", "record"];
 /** The main job runs on `agents.default`, the backup job on `agents.failover`. */
 export type Job = "main" | "backup";
 export const JOBS: readonly Job[] = ["main", "backup"];
+
+type ResumeReason = "answered" | "stalled" | "flaky-fixed" | "flaky-unfixed";
 
 interface Reserved {
   /** `null` in a preview, which reserves nothing. */
@@ -72,7 +75,8 @@ export type Action =
       card: string | null;
       item: string | null;
       worktree: string;
-      why: "answered" | "stalled";
+      /** `flaky-fixed` and `flaky-unfixed` end the wait for the fix of a flaky test. */
+      why: ResumeReason;
     })
   | (Reserved & { action: "ask-approval"; component: number })
   /** The owner answered this item's approval question, and no chat has recorded it. */
@@ -102,6 +106,10 @@ export interface Facts {
   bugs: Bug[];
   /** Whether those bugs are flaky tests, whose fix comes before new cards. */
   flaky: boolean;
+  /** Flaky tests that a card waits for and that no fix has taken. */
+  blocking: Bug[];
+  /** Waiting worktrees whose flaky test is fixed, or won't be fixed without the owner. */
+  flakyEnds: ReadonlyMap<string, "flaky-fixed" | "flaky-unfixed">;
   /** The cards of unfinished runs. */
   running: ReadyCard[];
   liveWorktrees: ReadonlySet<string>;
@@ -158,8 +166,9 @@ function unfinishedFix(runs: readonly Delivery[]): Delivery | undefined {
 
 function freshQuestion(runs: readonly Delivery[], now: Date): Delivery | undefined {
   return runs.find(
-    ({ waiting }) =>
+    ({ waiting, flaky }) =>
       waiting?.item &&
+      flaky === null &&
       !waiting.rests &&
       now.getTime() - Date.parse(waiting.parkedAt) < FRESH_QUESTION_MS,
   );
@@ -177,6 +186,55 @@ function unstartedWorktrees(
     }
   }
   return found;
+}
+
+/** The issues that someone works on, or that had their tries today. */
+function busyIssues(
+  runs: readonly Delivery[],
+  queue: Queue,
+  workspaces: readonly PhaseWorkspace[],
+  now: Date,
+): Set<number> {
+  return new Set([
+    ...runs.flatMap((run) => [cardNumber(run.card) ?? [], run.fixes].flat()),
+    ...unstartedWorktrees(workspaces).keys(),
+    ...spentFixes(queue, now).flatMap((fix) => fix.bugs),
+  ]);
+}
+
+/** Whether a chat has reserved the fix of `issue`, or a run works on it. */
+function isUnderWay(issue: number, runs: readonly Delivery[], queue: Queue, now: Date): boolean {
+  return (
+    queue.actions.some((action) => isLive(action, now) && fixBugs(action).includes(issue)) ||
+    runs.some(
+      (run) => !run.waiting?.rests && (cardNumber(run.card) === issue || run.fixes.includes(issue)),
+    )
+  );
+}
+
+/** What a card that is blocked by the flaky test of `issue` can expect. */
+export function flakyFix(
+  root: string,
+  config: ServoConfig,
+  issue: number,
+  state: { runs: readonly Delivery[]; queue: Queue; now: Date },
+): { fixedAt: string } | { underWay: true } | { bug: Bug } | { why: string } {
+  const { runs, queue, now } = state;
+  const fixedAt = closedAt(root, issue);
+  if (fixedAt !== null) {
+    return { fixedAt };
+  }
+  if (isUnderWay(issue, runs, queue, now)) {
+    return { underWay: true };
+  }
+  if (config.fixes.maxIssues === 0) {
+    return { why: `[fixes] is off on ${config.defaultBranch}` };
+  }
+  const busy = busyIssues(runs, queue, listWorkspaces(root), now);
+  const { bugs, flaky } = fixableBugs(root, config, busy, issue);
+  return bugs[0] && flaky
+    ? { bug: bugs[0] }
+    : { why: `#${issue} isn't a flaky bug that Servo may fix, or its fix was given up today` };
 }
 
 /** The time of an owner's answer to the item's newest question, or `null`. */
@@ -216,8 +274,8 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
   const isOld = (at: number): boolean => now.getTime() - at >= ANSWER_MS;
   const answered = new Map<string, string>();
   const unreadable: Skipped[] = [];
-  for (const { worktree, card, waiting } of runs) {
-    if (!waiting?.item || waiting.answeredAt || waiting.rests) {
+  for (const { worktree, card, waiting, flaky } of runs) {
+    if (!waiting?.item || waiting.answeredAt || waiting.rests || flaky !== null) {
       continue;
     }
     const answer = answeredAt(waiting.item, runner);
@@ -246,13 +304,25 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
     !unfinishedFix(runs) &&
     !freshQuestion(runs, now) &&
     !queue.actions.some((action) => action.kind === "fix" && isLive(action, now));
-  // Someone works on these, or they had their tries today.
-  const busy = new Set([
-    ...runCards,
-    ...runs.flatMap((run) => run.fixes),
-    ...unstarted.keys(),
-    ...spentFixes(queue, now).flatMap((fix) => fix.bugs),
-  ]);
+  const blocking = new Map<number, Bug>();
+  const flakyEnds = new Map<string, "flaky-fixed" | "flaky-unfixed">();
+  for (const { worktree, waiting, flaky } of runs) {
+    if (!waiting || waiting.rests || flaky === null) {
+      continue;
+    }
+    const fix = flakyFix(root, config, flaky, { runs, queue, now });
+    if ("bug" in fix) {
+      blocking.set(flaky, fix.bug);
+    } else if (!("underWay" in fix)) {
+      // No chat was woken, so the card goes on at once, and without a fix it asks its owner.
+      answered.set(worktree, "fixedAt" in fix ? fix.fixedAt : waiting.parkedAt);
+      flakyEnds.set(worktree, "fixedAt" in fix ? "flaky-fixed" : "flaky-unfixed");
+    }
+  }
+  const busy = busyIssues(runs, queue, workspaces, now);
+  for (const issue of blocking.keys()) {
+    busy.add(issue);
+  }
   const { bugs, flaky } = mayFix ? fixableBugs(root, config, busy) : { bugs: [], flaky: false };
 
   const approvals = new Map<number, string>();
@@ -283,6 +353,8 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
     cards: cards.filter((card) => !runCards.has(card.number)),
     bugs,
     flaky,
+    blocking: [...blocking.values()],
+    flakyEnds,
     running: cards.filter((card) => runCards.has(card.number)),
     liveWorktrees: new Set(
       workers.workers.flatMap((worker) => (worker.active ? (worker.workspacePath ?? []) : [])),
@@ -324,7 +396,7 @@ function candidates(
   const slotIsFree = freeSlots > keptSlots(planning);
   const skipped = [...facts.unreadable];
 
-  const resume = (run: Delivery, why: "answered" | "stalled", mark: string): Candidate => ({
+  const resume = (run: Delivery, why: ResumeReason, mark: string): Candidate => ({
     kind: "resume",
     key: `resume:${run.worktree}`,
     mark,
@@ -356,7 +428,7 @@ function candidates(
       return at === null ? [] : [{ run, at }];
     })
     .sort((a, b) => a.at.localeCompare(b.at))
-    .map(({ run, at }) => resume(run, "answered", at));
+    .map(({ run, at }) => resume(run, facts.flakyEnds.get(run.worktree) ?? "answered", at));
   const stalled = runs
     .filter((run) => {
       const last = run.lastEntryAt === null ? 0 : Date.parse(run.lastEntryAt);
@@ -374,7 +446,12 @@ function candidates(
   const isClosed = (run: Delivery): boolean =>
     known.some((card) => card.number === cardNumber(run.card) && !card.open);
   const unanswered = runs.filter(
-    (run) => run.waiting && !run.waiting.rests && answerOf(run) === null && !isClosed(run),
+    (run) =>
+      run.waiting &&
+      !run.waiting.rests &&
+      run.flaky === null &&
+      answerOf(run) === null &&
+      !isClosed(run),
   ).length;
   const reserved = queue.actions.flatMap((action) =>
     action.kind === "start" && action.card !== null && isLive(action, now) ? action.card : [],
@@ -515,9 +592,53 @@ function candidates(
     }
   }
 
-  // One fix at a time, and only when no card could take the slot or a flaky test costs every card time.
+  const fixOf = (bugs: readonly [Bug, ...Bug[]]): Candidate => {
+    // The worktree of any earlier fix that never started will do, unless another chat plans in it.
+    const left = workspaces.find(
+      (workspace) =>
+        isFix(workspace.card) &&
+        load(workspace.root) === null &&
+        !queue.actions.some(
+          (action) =>
+            action.kind === "fix" &&
+            isLive(action, now) &&
+            (action.worktree === workspace.root || startsRun(action, workspace.card)),
+        ),
+    );
+    const prefix = config.branchKinds.includes("fix") ? "fix" : kind;
+    const free = bugs.find((bug) => !byBranch.has(`${prefix}/bugs-${bug.number}`)) ?? bugs[0];
+    return {
+      kind: "fix",
+      key: `${FIX_PREFIX}${bugs.map((bug) => bug.number).join(",")}`,
+      mark: dayOf(now),
+      card: bugs[0].number,
+      worktree: left?.root ?? null,
+      action: (tried) => ({
+        ...tried,
+        action: "fix",
+        card: `${FIX_KEY}, #${bugs[0].number}`,
+        bugs: [...bugs],
+        branch: left?.branch ?? `${prefix}/bugs-${free.number}`,
+        worktree: left?.root ?? null,
+      }),
+    };
+  };
+  const mayStart = slotIsFree && unanswered < MAX_UNANSWERED;
+  // A card stands still until this test is fixed, so another fix or a fresh question doesn't delay it.
+  const unblocking = facts.blocking
+    .filter(({ number }) => mayStart && !isUnderWay(number, runs, queue, now))
+    .map((bug) => fixOf([bug]));
+  for (const run of runs) {
+    if (run.flaky !== null && !run.waiting?.rests) {
+      const why = facts.flakyEnds.has(run.worktree)
+        ? `Its wait for the flaky test #${run.flaky} is over, and it goes on once a slot is free.`
+        : `It waits for the fix of the flaky test #${run.flaky}.`;
+      skipped.push({ card: run.card ?? run.worktree, why });
+    }
+  }
+  // Any other fix comes one at a time, and only when no card could take the slot or a flaky test costs every card time.
   const fixes: Candidate[] = [];
-  const [first] = facts.bugs;
+  const [first, ...others] = facts.bugs;
   const unfinished = unfinishedFix(runs);
   if (unfinished && config.fixes.maxIssues > 0) {
     skipped.push({ card: "small bugs", why: `The fix in ${unfinished.worktree} is unfinished.` });
@@ -542,31 +663,10 @@ function candidates(
     !unfinished &&
     !asked &&
     !reservedFixes &&
-    slotIsFree &&
-    (facts.flaky || starts.length === 0) &&
-    unanswered < MAX_UNANSWERED
+    mayStart &&
+    (facts.flaky || starts.length === 0)
   ) {
-    // The worktree of any earlier fix that never started will do.
-    const left = workspaces.find(
-      (workspace) => isFix(workspace.card) && load(workspace.root) === null,
-    );
-    const prefix = config.branchKinds.includes("fix") ? "fix" : kind;
-    const free = facts.bugs.find((bug) => !byBranch.has(`${prefix}/bugs-${bug.number}`)) ?? first;
-    fixes.push({
-      kind: "fix",
-      key: `${FIX_PREFIX}${facts.bugs.map((bug) => bug.number).join(",")}`,
-      mark: dayOf(now),
-      card: first.number,
-      worktree: left?.root ?? null,
-      action: (tried) => ({
-        ...tried,
-        action: "fix",
-        card: `${FIX_KEY}, #${first.number}`,
-        bugs: facts.bugs,
-        branch: left?.branch ?? `${prefix}/bugs-${free.number}`,
-        worktree: left?.root ?? null,
-      }),
-    });
+    fixes.push(fixOf([first, ...others]));
   }
 
   const stuck = [...answered, ...stalled, ...stuckStarts]
@@ -594,6 +694,7 @@ function candidates(
     });
   return {
     list: [
+      ...unblocking,
       ...answered.filter(({ mark }) => freeSlots > keptSlots(planning, mark)),
       ...stalled,
       ...stuck,

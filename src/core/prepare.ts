@@ -657,6 +657,10 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
   const planning = isPlanning(run, waiting);
   requireCondition(planning || !waiting?.answeredAt || waiting.rests, needsSlot);
   requireCondition(
+    planning || waiting === null || waiting.rests || run.flaky === undefined,
+    `This card waits for the fix of the flaky test #${run.flaky}. End your turn: servo next continues it.`,
+  );
+  requireCondition(
     planning || waiting === null,
     `This card waits for the owner: ${waiting?.why} Run servo unpark after the answer.`,
   );

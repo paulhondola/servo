@@ -17,7 +17,7 @@ import { recordApproval } from "../src/core/approvals.ts";
 import { CORE_REVIEWERS } from "../src/core/config.ts";
 import { prepare } from "../src/core/prepare.ts";
 import { review } from "../src/core/review.ts";
-import { load, save, start, status, task } from "../src/core/run.ts";
+import { load, save, start, status, task, type Landing } from "../src/core/run.ts";
 
 interface FakeGhResponse {
   status?: number;
@@ -280,6 +280,58 @@ describe("ci({ once: true })", () => {
     expect(reviewed.result).toBe("pending");
     expect(reviewed.earlyReview).toBeUndefined();
   });
+
+  for (const [name, config] of [
+    ["quick jobs", '[ci]\nslow_jobs = ["e2e"]\n'],
+    ["a fast workflow", '[ci]\nfast_workflow = "fast.yml"\n'],
+  ] as const) {
+    test(`while landing, only an unread change that holds the PR is a review (${name})`, async () => {
+      const root = createRepoWithOrigin();
+      const { doneHead } = startFastRun(root, config);
+      const earlier = load(root)!.start;
+      const job = (job: string, done: boolean) => ({
+        name: job,
+        status: done ? "completed" : "in_progress",
+        conclusion: done ? "success" : null,
+      });
+      const workflow = (databaseId: number, done: boolean) => ({
+        databaseId,
+        headSha: doneHead,
+        status: done ? "completed" : "in_progress",
+        conclusion: done ? "success" : null,
+        attempt: 1,
+      });
+      const check = (landing: Partial<Landing>) => {
+        installFakeGh({
+          "pr list": [{ stdout: JSON.stringify([makePr({ headRefOid: doneHead })]) }],
+          "pr view": [{ stdout: JSON.stringify(makePr({ headRefOid: doneHead })) }],
+          "run list": [
+            { stdout: JSON.stringify([workflow(601, false)]) },
+            { stdout: JSON.stringify([workflow(600, name === "a fast workflow")]) },
+          ],
+          "run view": [
+            { stdout: JSON.stringify({ jobs: [job("unit", true), job("e2e", false)] }) },
+          ],
+        });
+        save(root, {
+          ...load(root)!,
+          review: { head: earlier, mergeBase: earlier, coverage: [], findings: [] },
+          landing: { reviewed: doneHead, laps: 1, fixed: [], ...landing },
+        });
+        return ci(root, { once: true });
+      };
+
+      const merged = await check({});
+      expect(merged.result).toBe("pending");
+      expect(merged.earlyReview).toBeUndefined();
+      const hold = "conflict resolved by an agent";
+      expect(await check({ hold, reviewed: earlier })).toMatchObject({
+        result: "review",
+        since: earlier,
+      });
+      expect((await check({ hold })).result).toBe("pending");
+    });
+  }
 
   for (const [name, config, options] of [
     ["servo ci --once", '[ci]\nslow_jobs = ["e2e"]\n', { once: true }],

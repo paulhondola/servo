@@ -38,6 +38,7 @@ import { gatherFacts, releaseFix, retryAction, settlePosted } from "../src/core/
 import { park, unpark } from "../src/core/park.ts";
 import { waitingCard } from "../src/core/queue.ts";
 import { land, landAnswer, landAsk, update } from "../src/core/land.ts";
+import { mergeAnswer, mergeAsk } from "../src/core/merge.ts";
 import { parsePlan, parseSpec } from "../src/core/plan.ts";
 import { prepare, prepareRetro, summarizePrepareOutcome } from "../src/core/prepare.ts";
 import {
@@ -1946,14 +1947,20 @@ async function main(): Promise<void> {
     }
 
     case "park": {
-      const usage = "Usage: servo park --item <id> --why <text> [--rest].";
-      const rests = rest.at(-1) === "--rest";
-      const [first, item, second, why, ...more] = rests ? rest.slice(0, -1) : rest;
+      const usage = "Usage: servo park --item <id> --why <text> [--rest | --flaky <issue>].";
+      const [first, item, second, why, mode, issue, ...more] = rest;
       requireCondition(
         first === "--item" && item && second === "--why" && why && more.length === 0,
         usage,
       );
-      printJson(runGuarded(root, token, argv, () => park(root, { item, why, rest: rests })));
+      requireCondition(
+        mode === "--flaky" ? /^[1-9]\d*$/.test(issue ?? "") : issue === undefined,
+        usage,
+      );
+      requireCondition(mode === undefined || mode === "--rest" || mode === "--flaky", usage);
+      const flaky = mode === "--flaky" ? Number(issue) : undefined;
+      const options = { item, why, rest: mode === "--rest", flaky };
+      printJson(runGuarded(root, token, argv, () => park(root, options)));
       return;
     }
 
@@ -2013,6 +2020,19 @@ async function main(): Promise<void> {
       printJson(
         runGuarded(root, token, argv, () => (itemId ? landAnswer(root, itemId) : land(root))),
       );
+      return;
+    }
+
+    case "merge": {
+      const [number, flag, itemId, ...more] = rest;
+      requireCondition(
+        /^[1-9]\d*$/.test(number ?? "") &&
+          more.length === 0 &&
+          (flag === "--ask" ? itemId === undefined : flag === "--item" && itemId !== undefined),
+        "Usage: servo merge <pr> <--ask | --item <id>>.",
+      );
+      const pr = Number(number);
+      printJson(itemId === undefined ? mergeAsk(root, pr) : mergeAnswer(root, pr, itemId));
       return;
     }
 

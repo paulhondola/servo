@@ -1137,15 +1137,28 @@ interface ListedBug extends Bug {
   blockedBy?: { nodes?: { state: string }[] | null } | null;
 }
 
+/** When an issue was closed, or `null` while it is open. */
+export function closedAt(root: string, number: number): string | null {
+  const issue = JSON.parse(
+    gh(root, "issue", "view", String(number), "--json", "state,closedAt"),
+  ) as { state: string; closedAt: string | null };
+  requireCondition(
+    issue.state === "OPEN" || (issue.state === "CLOSED" && issue.closedAt),
+    `GitHub returned no valid state for issue #${number}.`,
+  );
+  return issue.state === "OPEN" ? null : issue.closedAt;
+}
+
 /**
  * Up to `[fixes].max_issues` open bugs of the board's owner, by priority and number, without those in
  * `busy`. Anyone can open an issue in a public repository, so nobody else's counts. If one of them is a
- * flaky test, only flaky tests are returned.
+ * flaky test, only flaky tests are returned. With `only`, no other issue counts.
  */
 export function fixableBugs(
   root: string,
   config: ServoConfig,
   busy: ReadonlySet<number>,
+  only?: number,
 ): { bugs: Bug[]; flaky: boolean } {
   const { bugLabel, laterLabel, board } = config.github;
   const { owner } = requireBoardConfig(config);
@@ -1172,6 +1185,7 @@ export function fixableBugs(
     return (
       author.login.toLowerCase() === owner.toLowerCase() &&
       !busy.has(number) &&
+      (only === undefined || number === only) &&
       !blockedBy?.nodes?.some((node) => node.state.toUpperCase() === "OPEN") &&
       !excluded.some((label) => hasLabel(names, label))
     );

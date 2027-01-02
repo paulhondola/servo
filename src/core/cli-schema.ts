@@ -317,6 +317,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
     notes: [
       "Cannot combine --once and --wait.",
       "Exits 0 on pending when --once is passed; exits 1 on failure or pending without --once.",
+      "While landing, review means that the hold reviewers haven't read a resolved conflict or a later fix yet. Without one it says pending until CI has finished.",
     ],
   },
   {
@@ -405,8 +406,9 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
   },
   {
     name: "park",
-    usage: "servo park --item <id> --why <text> [--rest]",
-    summary: "Set a card aside until its owner answers the question on its Bot item.",
+    usage: "servo park --item <id> --why <text> [--rest | --flaky <issue>]",
+    summary:
+      "Set a card aside until its owner answers the question on its Bot item, or until a flaky test is fixed.",
     requiresClaim: true,
     requiresGitRepo: true,
     mutatesState: true,
@@ -414,6 +416,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       "Releases the worktree's ports, surfaces and landing lock. The claim and the worktree stay.",
       "A waiting card uses no slot, and servo prepare gives it no workers.",
       "--rest is for a card that its owner wants left alone: only servo unpark continues it.",
+      "--flaky <issue> waits for the fix of a known flaky test instead of an answer. servo next starts that fix unless it is under way, and continues the card once the issue is closed or no fix will come. It refuses if [fixes] can't take the issue: then ask the owner.",
     ],
   },
   {
@@ -444,6 +447,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       "--dry-run shows both jobs' next action and why each other card waits. It reserves nothing.",
       "--posted <id> records that an action's question is on its card. An approval question needs --item <n>, so that Servo can read the answer itself. --retry <id> gives a stuck card two new tries.",
       "A reserved fix of small bugs holds for 90 minutes. --release <id> gives it up, so that its slot is free at once.",
+      "A flaky test that a card waits for (servo park --flaky) is fixed first, also beside another fix and after a fresh question. resume then says why: flaky-fixed or flaky-unfixed.",
     ],
   },
   {
@@ -483,6 +487,21 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       "Auto-merge requires a matching approval in approvals.sqlite.",
       "--ask prints a question for a held PR and needs no claim; post it unchanged as a Needs you card.",
       "--item <id> reads the owner's answer from Orca and merges the held PR at the commit it was asked about.",
+    ],
+  },
+  {
+    name: "merge",
+    usage: "servo merge <pr> <--ask | --item <id>>",
+    summary:
+      "Merge a PR that no delivery owns after the owner's verified answer, while no other PR is landing.",
+    requiresClaim: false,
+    requiresGitRepo: true,
+    mutatesState: true,
+    notes: [
+      "It takes the same land:<repoRoot> lock as servo land. While another PR is landing it refuses and names that PR.",
+      "--ask prints the comment, question and options for a Needs you card; post them unchanged.",
+      "--item <id> reads the owner's answer from Orca and merges the PR only at the commit it was asked about.",
+      "It refuses a delivery's own PR, a fork, a draft, a conflict, CI that isn't green, and a PR that changes protected_rules or forbidden_delivery files. The owner merges those files by hand.",
     ],
   },
   {
@@ -673,7 +692,7 @@ export function getAgentContext(): AgentContextPayload {
       },
     },
     trustBoundaries: [
-      "Auto-merge requires an approvals.sqlite entry created in an interactive local TTY, or by an owner's answer that Servo verified for a component's listed cards; --chat always stores autoMerge: false.",
+      "Auto-merge requires an approvals.sqlite entry created in an interactive local TTY, or by an owner's answer that Servo verified for a component's listed cards. servo merge needs such an answer for each PR; --chat always stores autoMerge: false.",
       "Guarded state transitions require a valid SERVO_CLAIM token matching the current worktree claim.",
       "Delivery branches cannot modify servo itself or forbidden_delivery paths; rule-file edits must be declared in **Rule files changed:**.",
       "Never edit run.json, approvals.sqlite, resources.sqlite, telemetry.sqlite, or lessons/watch.jsonl directly; always use servo CLI commands.",
