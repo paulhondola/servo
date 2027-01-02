@@ -487,6 +487,21 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
     ],
   },
   {
+    name: "merge",
+    usage: "servo merge <pr> <--ask | --item <id>>",
+    summary:
+      "Merge a PR that no delivery owns after the owner's verified answer, while no other PR is landing.",
+    requiresClaim: false,
+    requiresGitRepo: true,
+    mutatesState: true,
+    notes: [
+      "It takes the same land:<repoRoot> lock as servo land. While another PR is landing it refuses and names that PR.",
+      "--ask prints the comment, question and options for a Needs you card; post them unchanged.",
+      "--item <id> reads the owner's answer from Orca and merges the PR only at the commit it was asked about.",
+      "It refuses a delivery's own PR, a fork, a draft, a conflict, CI that isn't green, and a PR that changes protected_rules or forbidden_delivery files. The owner merges those files by hand.",
+    ],
+  },
+  {
     name: "lease",
     usage: "servo lease <acquire|release|list|recover> [...]",
     summary:
@@ -674,7 +689,7 @@ export function getAgentContext(): AgentContextPayload {
       },
     },
     trustBoundaries: [
-      "Auto-merge requires an approvals.sqlite entry created in an interactive local TTY, or by an owner's answer that Servo verified for a component's listed cards; --chat always stores autoMerge: false.",
+      "Auto-merge requires an approvals.sqlite entry created in an interactive local TTY, or by an owner's answer that Servo verified for a component's listed cards. servo merge needs such an answer for each PR; --chat always stores autoMerge: false.",
       "Guarded state transitions require a valid SERVO_CLAIM token matching the current worktree claim.",
       "Delivery branches cannot modify servo itself or forbidden_delivery paths; rule-file edits must be declared in **Rule files changed:**.",
       "Never edit run.json, approvals.sqlite, resources.sqlite, telemetry.sqlite, or lessons/watch.jsonl directly; always use servo CLI commands.",

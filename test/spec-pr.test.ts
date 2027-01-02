@@ -19,7 +19,10 @@ import { componentState, findApproval } from "../src/core/approvals.ts";
 import type { Ask } from "../src/core/ask.ts";
 import { componentAsk, specPrAnswer, specPrAsk } from "../src/core/component.ts";
 import { loadBaseConfig } from "../src/core/config.ts";
-import { acquireLease, listLeases } from "../src/core/resources.ts";
+import { mergeAnswer, mergeAsk } from "../src/core/merge.ts";
+import { acquireLease, listLeases, releaseLease } from "../src/core/resources.ts";
+import { save, type Run } from "../src/core/run.ts";
+import { registerCurrentWorkspace } from "../src/core/workspace.ts";
 
 const SPEC = "docs/specs/shared.md";
 const PR = 31;
@@ -136,6 +139,7 @@ echo "$*" >> '${bin}/calls.log'
 case "$1 $2" in
   "repo view") echo '{"owner":{"login":"octocat"},"name":"demo"}' ;;
   "pr view") cat '${bin}/pr.json' ;;
+  "pr list") [ -f '${bin}/delivered' ] && echo "[$(cat '${bin}/pr.json')]" || echo '[]' ;;
   "run list") cat '${bin}/runs.json' ;;
   "pr merge")
     grep -q "\\"headRefOid\\":\\"$6\\"" '${bin}/pr.json' || { echo 'head moved' >&2; exit 1; }
@@ -430,6 +434,144 @@ describe("a spec pull request that one answer merges and approves", () => {
     expect(componentState(root, scope())).toBeNull();
     expect(() => specPrAsk(root, 7, PR)).toThrow(/merged/);
     expect(componentAsk(root, 7).question).toContain("Approve component #7");
+  });
+});
+
+/** A delivery of this repository in a worktree of its own. */
+function createDelivery(root: string, change: Partial<Run>): string {
+  const worktree = join(makeTempDir("servo-spec-pr-wt-"), "other");
+  git(root, "worktree", "add", "-q", "-b", "feat/other", worktree, "origin/main");
+  registerCurrentWorkspace(worktree, { mode: "full", card: "other, #12" });
+  save(worktree, {
+    mode: "full",
+    allowedRuleFiles: [],
+    reviewPlan: false,
+    planReviewed: false,
+    autoMerge: true,
+    branch: "feat/other",
+    base: head(worktree),
+    start: head(worktree),
+    head: head(worktree),
+    rounds: {
+      plan: { heads: [], limit: 3 },
+      ci: { heads: [], limit: 3 },
+      review: { heads: [], limit: 2 },
+    },
+    notes: [],
+    ci: null,
+    review: null,
+    done: false,
+    ...change,
+  });
+  return worktree;
+}
+
+describe("servo merge, for a pull request that no delivery owns", () => {
+  const withCode = (dir: string): void => write(dir, "src/code.ts", "export const code = 2;\n");
+  const PR_44 = { number: 44, url: "https://github.com/octocat/demo/pull/44" };
+
+  test("merges the commit in the question after the owner's answer, and frees the lock", () => {
+    const { root, author, merges } = createSpecPr(withCode);
+    const ask = mergeAsk(root, PR);
+    expect(ask.question).toBe(`Merge PR #31, version ${ask.code}?`);
+    for (const text of ["/pull/31", head(author).slice(0, 8), "`src/code.ts`"]) {
+      expect(ask.comment).toContain(text);
+    }
+    expect(merges()).toEqual([]);
+    const result = { pr: PR, commit: head(author), merged: true };
+    expect(mergeAnswer(root, PR, "3", answers(ask, "Merge"))).toMatchObject(result);
+    expect(merges()).toEqual([`pr merge 31 --merge --match-head-commit ${head(author)}`]);
+    expect(listLeases(root, { all: true }).exclusive).toEqual([]);
+    expect(mergeAnswer(root, PR, "3", answers(ask, "Merge"))).toMatchObject(result);
+    expect(merges()).toHaveLength(1);
+  });
+
+  test("merges nothing without the owner's own answer to this commit", () => {
+    const { root, author, pushPr, expectUntouched } = createSpecPr(withCode);
+    const ask = mergeAsk(root, PR);
+    expect(mergeAnswer(root, PR, "3", answers(ask, "Not now")).merged).toBe(false);
+    expect(() => mergeAnswer(root, PR, "3", answers(ask, "Merge", "bot"))).toThrow(/no answer/);
+    expect(() => mergeAnswer(root, PR, "3", answers(ask, "ok"))).toThrow(/offered answers/);
+    write(author, "src/code.ts", "export const code = 3;\n");
+    pushPr("one more commit");
+    expect(() => mergeAnswer(root, PR, "3", answers(ask, "Merge"))).toThrow(/no question with/);
+    expectUntouched();
+  });
+
+  test("waits while another PR is landing and names it, and the answer still counts later", () => {
+    const { root, merges } = createSpecPr(withCode);
+    const ask = mergeAsk(root, PR);
+    const other = createDelivery(root, { pr: PR_44 });
+    acquireLease(other, "land");
+    const refusal = /PR #44 \(feat\/other\) is landing.*another CI run/;
+    expect(() => mergeAsk(root, PR)).toThrow(refusal);
+    expect(() => mergeAnswer(root, PR, "3", answers(ask, "Merge"))).toThrow(refusal);
+    expect(merges()).toEqual([]);
+    releaseLease(other, "land");
+    expect(mergeAnswer(root, PR, "3", answers(ask, "Merge")).merged).toBe(true);
+  });
+
+  test("a card that is landing doesn't merge another PR past itself", () => {
+    const { root, merges } = createSpecPr(withCode);
+    const ask = mergeAsk(root, PR);
+    const landing = { reviewed: "", laps: 0, fixed: [] };
+    const own = createDelivery(root, { pr: PR_44, landing });
+    acquireLease(own, "land");
+    expect(() => mergeAnswer(own, PR, "3", answers(ask, "Merge"))).toThrow(/PR #44/);
+    expect(merges()).toEqual([]);
+  });
+
+  test("leaves a delivery's own PR to servo land, also before the run knows its PR", () => {
+    const { root, bin, expectUntouched } = createSpecPr(withCode);
+    const ask = mergeAsk(root, PR);
+    const other = createDelivery(root, {});
+    writeFileSync(join(bin, "delivered"), "");
+    expect(() => mergeAsk(root, PR)).toThrow(/delivery of feat\/other, so only servo land/);
+    expect(() => mergeAnswer(other, PR, "3", answers(ask, "Merge"))).toThrow(/only servo land/);
+    expectUntouched();
+  });
+
+  test("leaves rule files and forbidden paths to the owner, and names them", () => {
+    const { root, expectUntouched } = createSpecPr((dir) => {
+      withCode(dir);
+      write(dir, "AGENTS.md", "# No rules\n");
+      write(dir, ".mcp.json", "{}\n");
+    });
+    expect(() => mergeAsk(root, PR)).toThrow(/by hand: \.mcp\.json, AGENTS\.md\.$/);
+    expectUntouched();
+  });
+
+  test("matches protected_rules as a delivery does, with git's patterns", () => {
+    const { root, pushMain, expectUntouched } = createSpecPr(withCode);
+    pushMain(".servo/config.toml", `${CONFIG}\n[paths]\nprotected_rules = ["*/code.ts"]\n`);
+    expect(() => mergeAsk(root, PR)).toThrow(/by hand: src\/code\.ts/);
+    expectUntouched();
+  });
+
+  test("needs green CI and no conflict, for the question and again for the merge", () => {
+    const { root, setCi, pushMain, expectUntouched } = createSpecPr(withCode);
+    const ask = mergeAsk(root, PR);
+    const answer = () => mergeAnswer(root, PR, "3", answers(ask, "Merge"));
+    setCi("completed", "failure");
+    expect(() => mergeAsk(root, PR)).toThrow(/CI hasn't passed/);
+    expect(answer).toThrow(/CI hasn't passed/);
+    setCi("completed", "success");
+    pushMain("src/code.ts", "export const code = 9;\n");
+    expect(() => mergeAsk(root, PR)).toThrow(/conflict with main/);
+    expect(answer).toThrow(/conflict with main/);
+    expectUntouched();
+  });
+
+  test("the command never merges without a question and its item", () => {
+    const { root } = createSpecPr(withCode);
+    const run = (...args: string[]): string =>
+      Bun.spawnSync([process.execPath, BIN, "merge", ...args], {
+        cwd: root,
+        env: process.env,
+      }).stderr.toString();
+    for (const args of [[], ["31"], ["31", "--item"], ["x", "--ask"], ["31", "--ask", "3"]]) {
+      expect(run(...args)).toContain("Usage: servo merge");
+    }
   });
 });
 

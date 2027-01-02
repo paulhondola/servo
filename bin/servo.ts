@@ -38,6 +38,7 @@ import { gatherFacts, releaseFix, retryAction, settlePosted } from "../src/core/
 import { park, unpark } from "../src/core/park.ts";
 import { waitingCard } from "../src/core/queue.ts";
 import { land, landAnswer, landAsk, update } from "../src/core/land.ts";
+import { mergeAnswer, mergeAsk } from "../src/core/merge.ts";
 import { parsePlan, parseSpec } from "../src/core/plan.ts";
 import { prepare, prepareRetro, summarizePrepareOutcome } from "../src/core/prepare.ts";
 import {
@@ -2013,6 +2014,19 @@ async function main(): Promise<void> {
       printJson(
         runGuarded(root, token, argv, () => (itemId ? landAnswer(root, itemId) : land(root))),
       );
+      return;
+    }
+
+    case "merge": {
+      const [number, flag, itemId, ...more] = rest;
+      requireCondition(
+        /^[1-9]\d*$/.test(number ?? "") &&
+          more.length === 0 &&
+          (flag === "--ask" ? itemId === undefined : flag === "--item" && itemId !== undefined),
+        "Usage: servo merge <pr> <--ask | --item <id>>.",
+      );
+      const pr = Number(number);
+      printJson(itemId === undefined ? mergeAsk(root, pr) : mergeAnswer(root, pr, itemId));
       return;
     }
 

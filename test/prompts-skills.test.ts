@@ -466,6 +466,20 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
     expect(content).toContain("+5m");
   });
 
+  test("every text for Servo's chats sends other PRs through servo merge", () => {
+    for (const path of [
+      "bot/SOUL.md",
+      "skills/servo-cli/SKILL.md",
+      "skills/servo-deliver/SKILL.md",
+      "skills/servo-phase/SKILL.md",
+      "skills/servo-retro/SKILL.md",
+    ]) {
+      const text = readFileSync(join(REPO_ROOT, path), "utf8");
+      expect(text, path).toContain("servo merge <pr> --ask");
+      expect(text, path).toContain("servo merge <pr> --item <id>");
+    }
+  });
+
   test("after a run of small fixes the owner gets a report and no question", () => {
     const deliver = readFileSync(join(REPO_ROOT, "skills/servo-deliver/SKILL.md"), "utf8");
     const message = deliver.slice(deliver.indexOf("**One message after the merge:**"));

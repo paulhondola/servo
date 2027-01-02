@@ -116,7 +116,12 @@ servo claim release
 
 ### Multi-Card Component Shortcut
 
-When planning a Component issue with multiple child cards (`subIssues > 1`), commit one shared spec containing numbered card-keyed acceptance lines (``1. `<card-key>`: ...``), open a docs-only PR straight to `<default_branch>`, and after it merges:
+When planning a Component issue with multiple child cards (`subIssues > 1`), commit one shared spec containing numbered card-keyed acceptance lines (``1. `<card-key>`: ...``), open a docs-only PR straight to `<default_branch>`. A merge costs a card that is landing another CI run, so never run `gh pr merge`:
+
+- **In a Bot chat:** merge it with `servo merge <pr> --ask` and, after the answer, `servo merge <pr> --item <id>` (`bot/SOUL.md` §4).
+- **In a Worktree Chat:** ask the human to merge it by hand, and only while `servo lease list` shows no `land` lock.
+
+After it merges:
 
 1. Fetch the merged `<default_branch>` commit, then link the merged shared spec onto the Component issue and unblock eligible child cards:
    ```text

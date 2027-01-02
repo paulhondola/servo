@@ -1,6 +1,6 @@
 import { componentScope, type ComponentScope } from "../adapters/board.ts";
-import { fetchMain, gh, git, ownMerge, requireCondition } from "../adapters/git.ts";
-import { ciRun, viewPr, type PullRequest } from "../adapters/github.ts";
+import { fetchMain, git, requireCondition } from "../adapters/git.ts";
+import type { PullRequest } from "../adapters/github.ts";
 import type { OrcaRunner } from "../adapters/orca.ts";
 import {
   componentCode,
@@ -11,7 +11,14 @@ import {
 } from "./approvals.ts";
 import { askCode, ownerAnswer, type Ask } from "./ask.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
-import { acquireLease, releaseOwnLease } from "./resources.ts";
+import {
+  isInside,
+  mergePr,
+  ownerOnlyFiles,
+  previewMerge,
+  readPr,
+  requireGreenCi,
+} from "./merge.ts";
 
 const MAX_DIFF_LINES = 60;
 
@@ -143,9 +150,8 @@ interface SpecPr {
 
 /** Return the files that differ between two trees, or refuse one that isn't a plain file of the specs folder. */
 function specFiles(root: string, config: ServoConfig, from: string, to: string): string[] {
-  const { specsDir, protectedRules, forbiddenDelivery } = config.paths;
-  const inside = (file: string, dir: string): boolean =>
-    file === dir || file.startsWith(`${dir.replace(/\/+$/, "")}/`);
+  const { specsDir } = config.paths;
+  const refused = ownerOnlyFiles(root, config, from, to);
   const options = ["--raw", "--no-renames", "--ignore-submodules=none", "-z"];
   // Each entry is ":<old mode> <new mode> …", NUL, its path, NUL.
   const entries = git(root, "diff", ...options, from, to).matchAll(
@@ -153,8 +159,7 @@ function specFiles(root: string, config: ServoConfig, from: string, to: string):
   );
   return Array.from(entries, ([, newMode, file = ""]) => {
     requireCondition(
-      inside(file, specsDir) &&
-        ![...protectedRules, ...forbiddenDelivery].some((rule) => inside(file, rule)),
+      isInside(file, specsDir) && !refused.includes(file),
       `Servo merges only a PR that changes nothing outside ${specsDir}, and this one changes ${file}. The owner can merge it by hand.`,
     );
     requireCondition(
@@ -168,35 +173,19 @@ function specFiles(root: string, config: ServoConfig, from: string, to: string):
 function readSpecPr(root: string, component: number, number: number): SpecPr {
   fetchMain(root, loadBaseConfig(root).defaultBranch);
   const config = loadBaseConfig(root);
-  const { defaultBranch } = config;
-  const pr = viewPr(root, number);
+  const pr = readPr(root, config, number);
   const { headRefOid: commit } = pr;
-  requireCondition(!pr.isCrossRepository, `PR #${number} is from a fork.`);
-  requireCondition(
-    pr.baseRefName === defaultBranch,
-    `PR #${number} doesn't target ${defaultBranch}.`,
-  );
-  requireCondition(pr.state !== "CLOSED", `PR #${number} is closed.`);
   if (pr.state === "MERGED") {
     return { pr, scope: componentScope(root, component, config), files: [] };
   }
-  requireCondition(!pr.isDraft, `PR #${number} is a draft.`);
-
-  git(root, "fetch", "origin", `refs/pull/${number}/head`);
-  const main = git(root, "rev-parse", `origin/${defaultBranch}`).trim();
-  const tree = ownMerge(root, main, commit);
-  requireCondition(tree !== null, `PR #${number} has a conflict with ${defaultBranch}.`);
+  const { main, tree } = previewMerge(root, config, pr);
   const files = specFiles(root, config, main, tree);
   const scope = componentScope(root, component, config, { tree, commit });
   requireCondition(
     files.includes(scope.specPath),
     `PR #${number} doesn't change ${scope.specPath}, the spec of component #${component}.`,
   );
-  const ci = ciRun(root, commit, config.ci.workflow);
-  requireCondition(
-    ci?.status === "completed" && ci.conclusion === "success",
-    `CI hasn't passed for commit ${commit.slice(0, 8)} of PR #${number} (${ci ? (ci.conclusion ?? ci.status) : "no run yet"}).`,
-  );
+  requireGreenCi(root, config, pr);
   return { pr, scope, files };
 }
 
@@ -238,19 +227,6 @@ export function specPrAsk(root: string, component: number, number: number): Ask 
   return buildSpecPrAsk(root, change);
 }
 
-function mergeSpecPr(root: string, { number, headRefOid }: PullRequest): void {
-  const lease = acquireLease(root, "land");
-  try {
-    gh(root, "pr", "merge", String(number), "--merge", "--match-head-commit", headRefOid);
-  } finally {
-    if (!lease.reused) {
-      releaseOwnLease(root, "land");
-    }
-  }
-  const { state } = viewPr(root, number);
-  requireCondition(state === "MERGED", `GitHub didn't report PR #${number} as merged.`);
-}
-
 /**
  * Verify the owner's answer about the PR's current commit. On "Approve", merge it and approve the
  * version that is then on the default branch. Running it again finishes what a stop left undone.
@@ -267,7 +243,7 @@ export function specPrAnswer(
   const answer = ownerAnswer(itemId, ask, options);
   const approved = answer.label === ask.options[0]!.label;
   if (approved && change.pr.state === "OPEN") {
-    mergeSpecPr(root, change.pr);
+    mergePr(root, change.pr);
     requireCondition(
       componentCode(root, currentScope(root, component)) === componentCode(root, change.scope),
       `PR #${number} is merged, but component #${component} changed meanwhile, so its new version isn't approved. Ask again: servo greenflag --component ${component} --ask.`,
