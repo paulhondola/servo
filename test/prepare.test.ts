@@ -197,6 +197,52 @@ afterEach(() => {
   tempRoots = [];
 });
 
+const CODEGRAPH_FILES = { ".codegraph/.gitignore": "*\n!.gitignore\n" };
+
+/** A run that waits for its plan. */
+function startPlanning(options?: Parameters<typeof initRepoWithOrigin>[0]): string {
+  const { root } = initRepoWithOrigin(options);
+  createBranchWithArtifact(root, "feat/sample", "docs/specs/sample.md", sampleSpec(), "full");
+  start(root, "docs/specs/sample.md");
+  return root;
+}
+
+const onlyBrief = (manifest: PrepareManifest): string =>
+  readFileSync(manifest.batches[0]![0]!.specFile, "utf8");
+
+describe("the CodeGraph index", () => {
+  test("an opted-in repo gets a fresh index and a lookup rule, or no brief at all", () => {
+    const root = startPlanning({ extraFiles: CODEGRAPH_FILES });
+    expect(() =>
+      prepare(root, { codegraph: () => ({ ok: false, error: "codegraph is not installed" }) }),
+    ).toThrow("codegraph is not installed");
+    expect(existsSync(join(stateDirectory(root), "specs"))).toBe(false);
+
+    const calls: string[][] = [];
+    const manifest = prepare(root, {
+      codegraph: (_root, args) => {
+        calls.push([...args]);
+        return { ok: true };
+      },
+    });
+    expect(calls).toEqual([["init"]]);
+    const brief = onlyBrief(manifest);
+    expect(brief).toContain("### Finding Code");
+    expect(brief).toContain("`mcp__codegraph__codegraph_explore`");
+    expect(brief).toContain('`codegraph explore "<symbols or question>"`');
+    expect(brief.indexOf("### Finding Code")).toBeLessThan(brief.indexOf("## 3. "));
+  });
+
+  test("another repo never calls codegraph and its briefs don't name it", () => {
+    const manifest = prepare(startPlanning(), {
+      codegraph: () => {
+        throw new Error("called");
+      },
+    });
+    expect(onlyBrief(manifest).toLowerCase()).not.toContain("codegraph");
+  });
+});
+
 describe("prepare", () => {
   test("parseAgentSpec parses agent, agent:model, and agent:model:effort and rejects invalid specs", () => {
     expect(parseAgentSpec("antigravity")).toEqual({

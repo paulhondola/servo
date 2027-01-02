@@ -392,6 +392,42 @@ describe("servo setup, CLI entrypoint, and dual-repo E2E", () => {
     }
   });
 
+  test("a new workspace of an opted-in repo gets an index, and a failure only warns", () => {
+    const stateHome = process.env.SERVO_STATE_HOME!;
+    const { root } = createRepoWithOrigin();
+    commitFile(root, ".codegraph/.gitignore", "*\n!.gitignore\n", "opt in");
+    git(root, "push");
+    const wtHome = makeTempDir("servo-e2e-wthome-");
+    const fakeBin = makeTempDir("servo-e2e-codegraph-");
+    const log = join(fakeBin, "calls");
+    const install = (body: string): void =>
+      writeFileSync(join(fakeBin, "codegraph"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    const works = `echo "$PWD $*" >> '${log}'`;
+    const fails = "printf '┌  Initializing CodeGraph\\n■  Failed: disk full\\n'; exit 1";
+    const registered = join(wtHome, "y");
+    git(root, "worktree", "add", "-b", "feat/y", registered, "origin/main");
+
+    for (const [cwd, args] of [
+      [root, ["init", "feat/x", "--home", wtHome]],
+      [registered, ["workspace", "register", "feat/y"]],
+    ] as const) {
+      install(works);
+      const ready = parseJsonStdout<{ root: string; codegraph: string; warning?: string }>(
+        runCli(cwd, [...args], { stateHome, fakeBin }),
+      );
+      expect(ready.codegraph).toBe("ready");
+      expect(ready.warning).toBeUndefined();
+      expect(readFileSync(log, "utf8")).toContain(`${ready.root} init\n`);
+
+      install(fails);
+      const missing = parseJsonStdout<{ phase: string; codegraph: string; warning: string }>(
+        runCli(cwd, [...args], { stateHome, fakeBin }),
+      );
+      expect(missing.codegraph).toBe("missing");
+      expect(missing.warning).toContain("disk full");
+    }
+  });
+
   test("zero-config repo fast-track E2E", () => {
     const stateHome = process.env.SERVO_STATE_HOME!;
     const { root } = createRepoWithOrigin();

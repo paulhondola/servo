@@ -304,6 +304,38 @@ describe("workspace lifecycle and registration", () => {
   });
 });
 
+describe("what Servo put into a worktree itself", () => {
+  test("the index doesn't block the removal of a worktree, other ignored files do", () => {
+    const { main } = createRepoWithOrigin();
+    mkdirSync(join(main, ".codegraph"));
+    writeFileSync(join(main, ".codegraph", ".gitignore"), "*\n!.gitignore\n");
+    writeFileSync(join(main, ".gitignore"), "*.log\n");
+    git(main, "add", ".");
+    git(main, "commit", "-m", "opt in");
+    git(main, "push");
+
+    const ws = ensureWorkspace(main, "feat/indexed", makeTempDir("servo-home-"));
+    writeFileSync(join(ws.root, ".codegraph", "codegraph.db"), "x");
+    writeFileSync(join(ws.root, "run.log"), "x");
+    expect(() => removeWorkspace(main, "indexed")).toThrow(/ignored untracked files \(run\.log\)/);
+    rmSync(join(ws.root, "run.log"));
+    removeWorkspace(main, "indexed");
+    expect(existsSync(ws.root)).toBe(false);
+  });
+
+  test("a .codegraph folder that the repo doesn't track is nobody's index", () => {
+    const { main } = createRepoWithOrigin();
+    writeFileSync(join(main, ".gitignore"), ".codegraph/\n");
+    git(main, "add", ".");
+    git(main, "commit", "-m", "ignore it");
+    git(main, "push");
+    const ws = ensureWorkspace(main, "feat/foreign", makeTempDir("servo-home-"));
+    mkdirSync(join(ws.root, ".codegraph"));
+    writeFileSync(join(ws.root, ".codegraph", "notes.txt"), "x");
+    expect(() => removeWorkspace(main, "foreign")).toThrow(/\.codegraph\/notes\.txt/);
+  });
+});
+
 describe("single-writer claims", () => {
   test("acquireClaim, recover, release, and withClaim enforce single-writer writer.sqlite exclusivity", () => {
     const { main } = createRepoWithOrigin();

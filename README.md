@@ -258,6 +258,8 @@ Any repository works with **zero configuration** using lean universal defaults (
 
 Add `.servo/config.toml` to customize invariants, reviewer presets (`core` or `full` + repo `extra`), CI `slow_jobs` / `fast_workflow`, protected paths, external skill enforcement, opt-in GitHub Projects v2 board sync (`[github.board]` and `[github.board.statuses]`), or fail-closed JSON stdin/stdout repo hooks. User-wide defaults live in `~/.local/state/servo/defaults.toml`.
 
+To let workers look code up in [CodeGraph](https://github.com/colbymchenry/codegraph) instead of reading whole files, install its CLI, run `codegraph init` in your repository and commit `.codegraph/.gitignore`. From then on every new worktree gets an index, and `servo prepare` refuses to brief a worker without a current one.
+
 Reference configs and Layer 4 deterministic example hooks live under `examples/`:
 
 - [examples/groundly.config.toml](examples/groundly.config.toml) — full example config with `[github.board.statuses]` and commented Layer 4 `[hooks].pre_ready` entries.

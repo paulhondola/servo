@@ -10,6 +10,7 @@ import {
 import { isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { refreshIndex, usesCodegraph, type CodegraphRunner } from "../adapters/codegraph.ts";
 import { git, head, isAncestor, isClean, requireCondition } from "../adapters/git.ts";
 import type { OrcaRunner } from "../adapters/orca.ts";
 import { FULL_REVIEWERS, loadBaseConfig, loadConfig, type ServoConfig } from "./config.ts";
@@ -93,6 +94,7 @@ export interface PrepareOptions {
   now?: Date;
   findPr?: (root: string, run: Run) => PullRequestLike | null;
   promptsRoot?: string;
+  codegraph?: CodegraphRunner;
   overrides?: {
     resolveAgent?: (role: string, fallback: AgentSpec) => AgentSpec;
     env?: (role: string) => Record<string, string>;
@@ -160,6 +162,13 @@ const DEFAULT_PROMPTS_ROOT = existsSync(SOURCE_PROMPTS_ROOT)
   : BUNDLED_PROMPTS_ROOT;
 const UNTRUSTED_OPEN = "<<<UNTRUSTED_DATA>>>";
 const UNTRUSTED_CLOSE = "<<<END_UNTRUSTED_DATA>>>";
+const CODE_LOOKUP = `### Finding Code
+
+This checkout has a CodeGraph index. To find or understand code, ask it before you open or search source files:
+
+- Call the MCP tool \`codegraph_explore\` (\`mcp__codegraph__codegraph_explore\`; if it is deferred, load it with ToolSearch first). Without that tool, run \`codegraph explore "<symbols or question>"\` in the shell.
+- One call returns the current source of the symbols you name and who calls them. Name files and symbols from your brief, and ask again with better names before you fall back to \`grep\`.
+- Open a file yourself only for what the answer left out, for files that aren't code, and right before you edit it.`;
 const SAFE_ROLE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const BUILTIN_REVIEWERS = new Set<string>(FULL_REVIEWERS);
 const TRAILER_ROLES = new Set<string>(["implementer", "ci-fixer", "review-fixer", "fixer"]);
@@ -569,6 +578,7 @@ function formatGuardrailsSection(
 function renderSpecFile(
   skillsSection: string,
   contextSection: string,
+  codeLookup: string | null,
   briefSection: string,
   guardrailsSection: string,
 ): string {
@@ -577,6 +587,7 @@ function renderSpecFile(
     "",
     contextSection.trimEnd(),
     "",
+    ...(codeLookup ? [codeLookup, ""] : []),
     "## 3. Canonical Role Brief",
     "",
     briefSection.trimEnd(),
@@ -734,6 +745,12 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     mergeBase = git(root, "merge-base", `origin/${config.defaultBranch}`, dispatchHead).trim();
   } catch {
     mergeBase = git(root, "merge-base", run.base, dispatchHead).trim();
+  }
+
+  // Workers are told to rely on the index, so none starts without a current one.
+  const indexed = usesCodegraph(root);
+  if (indexed) {
+    refreshIndex(root, options?.codegraph);
   }
 
   const promptsRoot = options?.promptsRoot ?? DEFAULT_PROMPTS_ROOT;
@@ -1325,6 +1342,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     const content = renderSpecFile(
       skillsSection,
       draft.contextLines.join("\n"),
+      indexed ? CODE_LOOKUP : null,
       draft.briefText,
       guardrailsSection,
     );
@@ -1649,7 +1667,7 @@ export function prepareRetro(root: string, options?: PrepareRetroOptions): Retro
     noOrca,
   );
   const guardrailsSection = formatRetroGuardrails(config);
-  const content = renderSpecFile(skillsSection, contextSection, briefText, guardrailsSection);
+  const content = renderSpecFile(skillsSection, contextSection, null, briefText, guardrailsSection);
   writeSpecFileAtomic(specFile, content);
 
   const dispatch: PreparedDispatch = {
