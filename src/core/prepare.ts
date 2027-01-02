@@ -10,6 +10,7 @@ import {
 import { isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { refreshIndex, usesCodegraph, type CodegraphRunner } from "../adapters/codegraph.ts";
 import { git, head, isAncestor, isClean, requireCondition } from "../adapters/git.ts";
 import type { OrcaRunner } from "../adapters/orca.ts";
 import { FULL_REVIEWERS, loadBaseConfig, loadConfig, type ServoConfig } from "./config.ts";
@@ -20,10 +21,17 @@ import {
   type FailoverResolution,
 } from "./failover.ts";
 import { isPlanning } from "./deliveries.ts";
+import { removeLeanSettings, writeLeanSettings } from "./lean.ts";
 import { extractTaskSection, parsePlan, parseSpec, type DocumentHeaders } from "./plan.ts";
 import { waitingCard } from "./queue.ts";
 import { getActivePortBlock, type PortBlockRow } from "./resources.ts";
-import { auditRetro, resolveRetro, type RetroAuditResult, type RetroResolution } from "./retro.ts";
+import {
+  auditRetro,
+  CODEGRAPH_STEPS,
+  resolveRetro,
+  type RetroAuditResult,
+  type RetroResolution,
+} from "./retro.ts";
 import { requiredRoles, reviewScopeBase } from "./review.ts";
 import {
   blobAt,
@@ -45,7 +53,7 @@ import {
 } from "./skills.ts";
 import { queryStats, type StatsResult } from "./telemetry.ts";
 import { listWatch, type WatchEntry } from "./watch.ts";
-import { stateDirectory } from "./workspace.ts";
+import { commonGitDir, gitDir, stateDirectory } from "./workspace.ts";
 
 export { parseAgentSpec, type AgentSpec } from "./failover.ts";
 
@@ -83,6 +91,8 @@ export interface PrepareManifest {
   mergeBase: string;
   maxParallel: number;
   batches: PreparedDispatch[][];
+  /** What went wrong without stopping the work. */
+  warnings: string[];
 }
 
 export interface PrepareOptions {
@@ -93,6 +103,7 @@ export interface PrepareOptions {
   now?: Date;
   findPr?: (root: string, run: Run) => PullRequestLike | null;
   promptsRoot?: string;
+  codegraph?: CodegraphRunner;
   overrides?: {
     resolveAgent?: (role: string, fallback: AgentSpec) => AgentSpec;
     env?: (role: string) => Record<string, string>;
@@ -160,6 +171,13 @@ const DEFAULT_PROMPTS_ROOT = existsSync(SOURCE_PROMPTS_ROOT)
   : BUNDLED_PROMPTS_ROOT;
 const UNTRUSTED_OPEN = "<<<UNTRUSTED_DATA>>>";
 const UNTRUSTED_CLOSE = "<<<END_UNTRUSTED_DATA>>>";
+const CODE_LOOKUP = `### Finding Code
+
+This checkout has a CodeGraph index. To find or understand code, ask it before you open or search source files:
+
+- Call the MCP tool \`codegraph_explore\` (\`mcp__codegraph__codegraph_explore\`; if it is deferred, load it with ToolSearch first). Without that tool, run \`codegraph explore "<symbols or question>"\` in the shell.
+- One call returns the current source of the symbols you name and who calls them. Name files and symbols from your brief, and ask again with better names before you fall back to \`grep\`.
+- Open a file yourself only for what the answer left out, for files that aren't code, and right before you edit it.`;
 const SAFE_ROLE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const BUILTIN_REVIEWERS = new Set<string>(FULL_REVIEWERS);
 const TRAILER_ROLES = new Set<string>(["implementer", "ci-fixer", "review-fixer", "fixer"]);
@@ -569,6 +587,7 @@ function formatGuardrailsSection(
 function renderSpecFile(
   skillsSection: string,
   contextSection: string,
+  codeLookup: string | null,
   briefSection: string,
   guardrailsSection: string,
 ): string {
@@ -577,6 +596,7 @@ function renderSpecFile(
     "",
     contextSection.trimEnd(),
     "",
+    ...(codeLookup ? [codeLookup, ""] : []),
     "## 3. Canonical Role Brief",
     "",
     briefSection.trimEnd(),
@@ -735,6 +755,20 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
   } catch {
     mergeBase = git(root, "merge-base", run.base, dispatchHead).trim();
   }
+
+  // Workers are told to rely on the index, so none starts without a current one.
+  const indexed = usesCodegraph(root);
+  if (indexed) {
+    refreshIndex(root, options?.codegraph);
+  }
+  // In the primary checkout these settings would also apply to its owner's own chats. They are
+  // written for every agent, because a failover can change it between prepare and start.
+  const notLean =
+    gitDir(root) === commonGitDir(root)
+      ? null
+      : config.agents.leanWorkers
+        ? writeLeanSettings(root, stateDirectory(root))
+        : removeLeanSettings(root, stateDirectory(root));
 
   const promptsRoot = options?.promptsRoot ?? DEFAULT_PROMPTS_ROOT;
   const activePortBlock = PORT_INJECTION_STEPS.has(step)
@@ -1325,6 +1359,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     const content = renderSpecFile(
       skillsSection,
       draft.contextLines.join("\n"),
+      indexed ? CODE_LOOKUP : null,
       draft.briefText,
       guardrailsSection,
     );
@@ -1340,6 +1375,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     mergeBase,
     maxParallel,
     batches: batchDispatches(allDispatches, maxParallel),
+    warnings: notLean === null ? [] : [notLean],
   };
 }
 
@@ -1461,6 +1497,20 @@ function formatRetroContext(
     lines.push("- **layer3Audit:** skipped (--no-orca)");
   } else {
     lines.push("```json", JSON.stringify(audit.summary, null, 2), "```");
+    if (usesCodegraph(root)) {
+      const { used, unused, unknown } = audit.codegraph;
+      const without = new Set(
+        audit.dispatches
+          .filter(
+            (d) => CODEGRAPH_STEPS.has(d.step) && d.codegraph?.mcp === 0 && !d.codegraph.shell,
+          )
+          .map((d) => d.role),
+      );
+      lines.push(
+        "",
+        `- **codegraph:** used=${used}, unused=${unused}, unknown=${unknown}; not called by: ${[...without].join(", ") || "none"}`,
+      );
+    }
     const nonVerified = audit.dispatches.flatMap((d) =>
       d.skills
         .filter((s) => s.verdict !== "verified")
@@ -1649,7 +1699,7 @@ export function prepareRetro(root: string, options?: PrepareRetroOptions): Retro
     noOrca,
   );
   const guardrailsSection = formatRetroGuardrails(config);
-  const content = renderSpecFile(skillsSection, contextSection, briefText, guardrailsSection);
+  const content = renderSpecFile(skillsSection, contextSection, null, briefText, guardrailsSection);
   writeSpecFileAtomic(specFile, content);
 
   const dispatch: PreparedDispatch = {

@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 
 import { boardCheck, boardLinkSpec, boardSync, parseCardNumber } from "../src/adapters/board.ts";
+import { refreshIndex, usesCodegraph } from "../src/adapters/codegraph.ts";
 import { branch, git, head, isClean, requireCondition } from "../src/adapters/git.ts";
 import {
   ci,
@@ -90,6 +91,7 @@ import {
   stateDirectory,
   workspaceRoots,
   type DeliveryMode,
+  type PhaseWorkspace,
 } from "../src/core/workspace.ts";
 
 const ACTIVITIES = new Set<Activity>(["phase", "deliver", "retro", "cleanup"]);
@@ -1155,6 +1157,22 @@ function runGuarded<T>(root: string, token: string, argv: string[], operation: (
   }
 }
 
+/** Build the index of a new workspace. Planning goes on without one, so a failure only warns. */
+function withIndex(
+  workspace: PhaseWorkspace,
+): PhaseWorkspace & { codegraph?: "ready" | "missing"; warning?: string } {
+  if (!usesCodegraph(workspace.root)) {
+    return workspace;
+  }
+  try {
+    refreshIndex(workspace.root);
+    return { ...workspace, codegraph: "ready" };
+  } catch (error) {
+    const warning = error instanceof Error ? error.message : String(error);
+    return { ...workspace, codegraph: "missing", warning };
+  }
+}
+
 /** Archive a run whose merge is already recorded. The merge counts, whatever goes wrong here. */
 function archiveLanded(root: string, token: string): { path: string } | { warning: string } {
   try {
@@ -1577,7 +1595,7 @@ async function main(): Promise<void> {
   switch (command) {
     case "init": {
       const { target, home, fast } = parseInitArgs(rest);
-      printJson(ensureWorkspace(root, target, home, fast ? "fast" : undefined));
+      printJson(withIndex(ensureWorkspace(root, target, home, fast ? "fast" : undefined)));
       return;
     }
 
@@ -1585,7 +1603,7 @@ async function main(): Promise<void> {
       const [sub, ...args] = rest;
       if (sub === "register") {
         const parsed = parseWorkspaceRegisterArgs(args);
-        printJson(registerCurrentWorkspace(root, parsed));
+        printJson(withIndex(registerCurrentWorkspace(root, parsed)));
         return;
       }
       if (sub === "current" && args.length === 0) {

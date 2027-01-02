@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { git, head } from "../src/adapters/git.ts";
 import { recordApproval } from "../src/core/approvals.ts";
 import { update } from "../src/core/land.ts";
+import { LEAN_SETTINGS_PATH, writeLeanSettings } from "../src/core/lean.ts";
 import { park } from "../src/core/park.ts";
 import {
   parseAgentSpec,
@@ -195,6 +196,104 @@ afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
   }
   tempRoots = [];
+});
+
+const CODEGRAPH_FILES = { ".codegraph/.gitignore": "*\n!.gitignore\n" };
+
+/** A run that waits for its plan. */
+function startPlanning(options?: Parameters<typeof initRepoWithOrigin>[0]): string {
+  const { root } = initRepoWithOrigin(options);
+  createBranchWithArtifact(root, "feat/sample", "docs/specs/sample.md", sampleSpec(), "full");
+  start(root, "docs/specs/sample.md");
+  return root;
+}
+
+const onlyBrief = (manifest: PrepareManifest): string =>
+  readFileSync(manifest.batches[0]![0]!.specFile, "utf8");
+
+describe("the CodeGraph index", () => {
+  test("an opted-in repo gets a fresh index and a lookup rule, or no brief at all", () => {
+    const root = startPlanning({ extraFiles: CODEGRAPH_FILES });
+    expect(() =>
+      prepare(root, { codegraph: () => ({ ok: false, error: "codegraph is not installed" }) }),
+    ).toThrow("codegraph is not installed");
+    expect(existsSync(join(stateDirectory(root), "specs"))).toBe(false);
+
+    const calls: string[][] = [];
+    const manifest = prepare(root, {
+      codegraph: (_root, args) => {
+        calls.push([...args]);
+        return { ok: true };
+      },
+    });
+    expect(calls).toEqual([["init"]]);
+    const brief = onlyBrief(manifest);
+    expect(brief).toContain("### Finding Code");
+    expect(brief).toContain("`mcp__codegraph__codegraph_explore`");
+    expect(brief).toContain('`codegraph explore "<symbols or question>"`');
+    expect(brief.indexOf("### Finding Code")).toBeLessThan(brief.indexOf("## 3. "));
+  });
+
+  test("another repo never calls codegraph and its briefs don't name it", () => {
+    const manifest = prepare(startPlanning(), {
+      codegraph: () => {
+        throw new Error("called");
+      },
+    });
+    expect(onlyBrief(manifest).toLowerCase()).not.toContain("codegraph");
+  });
+});
+
+describe("lean settings", () => {
+  /** The run of `startPlanning`, in a linked worktree like every delivery. */
+  function startInWorktree(configToml = ""): string {
+    const { root } = initRepoWithOrigin({
+      configToml,
+      extraFiles: { ".gitignore": `${LEAN_SETTINGS_PATH}\n` },
+    });
+    createBranchWithArtifact(root, "feat/sample", "docs/specs/sample.md", sampleSpec(), "full");
+    git(root, "checkout", "main");
+    const worktree = join(makeTempDir("servo-prepare-wt-"), "sample");
+    git(root, "worktree", "add", worktree, "feat/sample");
+    start(worktree, "docs/specs/sample.md");
+    return worktree;
+  }
+
+  test("prepare writes them, and warns when it leaves a file alone", () => {
+    const worktree = startInWorktree();
+    expect(prepare(worktree).warnings).toEqual([]);
+    expect(existsSync(join(worktree, LEAN_SETTINGS_PATH))).toBe(true);
+    writeFileSync(join(worktree, LEAN_SETTINGS_PATH), "{}");
+    const again = prepare(worktree);
+    expect(again.warnings).toEqual([expect.stringContaining("isn't Servo's")]);
+    expect(again.batches.flat()).toHaveLength(1);
+    expect(readFileSync(join(worktree, LEAN_SETTINGS_PATH), "utf8")).toBe("{}");
+  });
+
+  test("lean_workers = false takes back the file that Servo wrote, but not a changed one", () => {
+    const worktree = startInWorktree("[agents]\nlean_workers = false\n");
+    const file = join(worktree, LEAN_SETTINGS_PATH);
+    expect(writeLeanSettings(worktree, stateDirectory(worktree))).toBeNull();
+    expect(prepare(worktree).warnings).toEqual([]);
+    expect(existsSync(file)).toBe(false);
+
+    expect(writeLeanSettings(worktree, stateDirectory(worktree))).toBeNull();
+    writeFileSync(file, "{}");
+    expect(prepare(worktree).warnings).toEqual([]);
+    expect(readFileSync(file, "utf8")).toBe("{}");
+  });
+
+  test("lean_workers = false writes nothing", () => {
+    const worktree = startInWorktree("[agents]\nlean_workers = false\n");
+    expect(prepare(worktree).warnings).toEqual([]);
+    expect(existsSync(join(worktree, LEAN_SETTINGS_PATH))).toBe(false);
+  });
+
+  test("the primary checkout keeps the settings of its owner's chats", () => {
+    const root = startPlanning({ extraFiles: { ".gitignore": `${LEAN_SETTINGS_PATH}\n` } });
+    expect(prepare(root).warnings).toEqual([]);
+    expect(existsSync(join(root, LEAN_SETTINGS_PATH))).toBe(false);
+  });
 });
 
 describe("prepare", () => {

@@ -11,8 +11,10 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
+import { usesCodegraph } from "../adapters/codegraph.ts";
 import { branch, fetchMain, git, head, isClean, requireCondition } from "../adapters/git.ts";
 import { loadConfig, stateHome } from "./config.ts";
+import { isLeanSettings, LEAN_SETTINGS_PATH } from "./lean.ts";
 import { listLeases } from "./resources.ts";
 
 export type DeliveryMode = "full" | "fast";
@@ -766,12 +768,20 @@ export function validateWorkspaceRemoval(fromRoot: string, phase: string): Clean
     `Phase "${phase}" has uncommitted changes and cannot be removed.`,
   );
 
-  // 4. Zero ignored untracked files, apart from what comes back by itself. They are listed one by
-  // one, because git names a folder of nothing but caches by its parent.
+  // 4. Zero ignored untracked files, apart from what Servo put there and what comes back by itself.
+  // They are listed one by one, because git names a folder of nothing but caches by its parent.
+  const indexed = usesCodegraph(resolvedTarget);
+  const lean = isLeanSettings(resolvedTarget, stateDirectory(resolvedTarget));
   const ignored = git(resolvedTarget, "ls-files", "--others", "--ignored", "--exclude-standard")
     .split("\n")
     .map((entry) => entry.trim())
-    .filter((entry) => entry && !entry.split("/").some((part) => REMADE.has(part)));
+    .filter(
+      (entry) =>
+        entry &&
+        !(indexed && entry.startsWith(".codegraph/")) &&
+        !(entry === LEAN_SETTINGS_PATH && lean) &&
+        !entry.split("/").some((part) => REMADE.has(part)),
+    );
   requireCondition(
     ignored.length === 0,
     `Phase "${phase}" has ignored untracked files (${ignored.slice(0, 5).join(", ")}) and cannot be removed.`,

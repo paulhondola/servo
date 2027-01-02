@@ -3,3 +3,6 @@
 
 [fmt]
 printWidth = 100
+
+[test]
+preload = ["./test/preload.ts"]

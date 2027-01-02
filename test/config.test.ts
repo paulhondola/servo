@@ -566,6 +566,15 @@ describe("git adapter", () => {
     expect(() => requireCondition(false, "Nope.")).toThrow("Nope.");
   });
 
+  test("workers start lean unless the repo turns it off", () => {
+    const repo = makeTempDir("servo-lean-config-");
+    expect(loadConfig(repo).agents.leanWorkers).toBe(true);
+    writeRepoConfig(repo, "[agents]\nlean_workers = false\n");
+    expect(loadConfig(repo).agents.leanWorkers).toBe(false);
+    writeRepoConfig(repo, '[agents]\nlean_workers = "no"\n');
+    expect(() => loadConfig(repo)).toThrow(/agents\.lean_workers/);
+  });
+
   test("ghWithInput pipes UTF-8 stdin to gh subprocess and returns stdout", () => {
     const binDir = makeTempDir("servo-fake-gh-");
     const repo = makeTempDir("servo-gh-repo-");
