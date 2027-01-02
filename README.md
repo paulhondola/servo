@@ -214,12 +214,20 @@ Create the `servo` Bot in Orca's UI (or propose one from an existing bot chat wi
 ln -sf <botSoulPath> ~/.orca/bots/servo/SOUL.md
 ```
 
-After running a local interactive TTY `servo greenflag <spec>` (or `servo greenflag <plan> --fast`), hand the worktree off to the `servo` Bot. It binds a Bot Item (`servo item bind <id>`), dispatches live watchable workers with `--item <id>`, waits at zero tokens with `servo ci --once` + `watch-pr` / `github.workflow_finished`, and batches `Human-Only` checks and escalations into `Needs you` quick-reply cards.
-
-To let the Bot start and resume approved cards by itself, create two scheduled jobs. `<default>` and `<failover>` are the agents of `[agents]` in the repository's config, and `<repo>` is its path:
+The Bot coordinates and leaves plans, code and reviews to its workers, so it runs on Sonnet, on the agent that `[agents].default` names:
 
 ```sh
-orca automations create --bot servo --name "Servo: next" --trigger "*/10 * * * *" --runs-in new --agent <default> --missed-run-grace-minutes 10 --precheck "cd <repo> && servo next --check" --precheck-timeout 120 --prompt "Scheduled run for <repo>: run servo next there and follow 'Scheduled Runs' in your playbook." --disabled
+orca bot set --bot servo --model sonnet
+# If more bugs get past the reviews, go back with:
+orca bot set --bot servo --model opus
+```
+
+After running a local interactive TTY `servo greenflag <spec>` (or `servo greenflag <plan> --fast`), hand the worktree off to the `servo` Bot. It binds a Bot Item (`servo item bind <id>`), dispatches live watchable workers with `--item <id>`, waits at zero tokens with `servo ci --once` + `watch-pr` / `github.workflow_finished`, and batches `Human-Only` checks and escalations into `Needs you` quick-reply cards.
+
+To let the Bot start and resume approved cards by itself, create two scheduled jobs. The first has no agent of its own, so it follows the Bot's agent and model. `<failover>` is the agent of `[agents].failover` in the repository's config, and `<repo>` is its path:
+
+```sh
+orca automations create --bot servo --name "Servo: next" --trigger "*/10 * * * *" --runs-in new --missed-run-grace-minutes 10 --precheck "cd <repo> && servo next --check" --precheck-timeout 120 --prompt "Scheduled run for <repo>: run servo next there and follow 'Scheduled Runs' in your playbook." --disabled
 orca automations create --bot servo --name "Servo: next (backup)" --trigger "5-59/10 * * * *" --runs-in new --agent <failover> --missed-run-grace-minutes 10 --precheck "cd <repo> && servo next --check --backup" --precheck-timeout 120 --prompt "Scheduled run for <repo>: run servo next --backup there and follow 'Scheduled Runs' in your playbook." --disabled
 ```
 
@@ -256,7 +264,7 @@ It takes open issues with the `bug` label that the board's owner wrote. Create t
 
 Any repository works with **zero configuration** using lean universal defaults (`core` 4 reviewers: `correctness`, `requirements`, `security`, `testing`; universal invariants: `main path`, `data integrity`, `privacy`, `security`).
 
-Add `.servo/config.toml` to customize invariants, reviewer presets (`core` or `full` + repo `extra`), CI `slow_jobs` / `fast_workflow`, protected paths, external skill enforcement, opt-in GitHub Projects v2 board sync (`[github.board]` and `[github.board.statuses]`), or fail-closed JSON stdin/stdout repo hooks. User-wide defaults live in `~/.local/state/servo/defaults.toml`.
+Add `.servo/config.toml` to customize invariants, reviewer presets (`core` or `full` + repo `extra`), reviewers that share a worker (`groups`), CI `slow_jobs` / `fast_workflow`, protected paths, external skill enforcement, opt-in GitHub Projects v2 board sync (`[github.board]` and `[github.board.statuses]`), or fail-closed JSON stdin/stdout repo hooks. User-wide defaults live in `~/.local/state/servo/defaults.toml`.
 
 To let workers look code up in [CodeGraph](https://github.com/colbymchenry/codegraph) instead of reading whole files, install its CLI, run `codegraph init` in your repository and commit `.codegraph/.gitignore`. From then on every new worktree gets an index, and `servo prepare` refuses to brief a worker without a current one.
 

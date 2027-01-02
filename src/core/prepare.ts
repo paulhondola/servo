@@ -32,7 +32,7 @@ import {
   type RetroAuditResult,
   type RetroResolution,
 } from "./retro.ts";
-import { requiredRoles, reviewScopeBase } from "./review.ts";
+import { requiredRoles, reviewScopeBase, rolesOf } from "./review.ts";
 import {
   blobAt,
   loadActive,
@@ -140,7 +140,7 @@ interface PendingDispatchDraft {
   skillsRole: string;
   contextLines: string[];
   briefText: string;
-  validatedSkills: ReturnType<typeof resolveSkillsForRole>;
+  validatedSkills: WorkerSkills;
 }
 
 const DISPATCH_STEPS: readonly DispatchStep[] = [
@@ -407,13 +407,64 @@ function formatHeadersSummary(headers: DocumentHeaders): string[] {
   return lines;
 }
 
+/** Every skill of a worker once. One that any of its roles requires is not listed as recommended. */
+interface WorkerSkills {
+  required: ResolvedSkill[];
+  recommended: ResolvedSkill[];
+  missingRecommended: MissingSkill[];
+  /** Skill name -> the roles it is for. Only a worker with several roles has it. */
+  forRoles?: ReadonlyMap<string, readonly string[]>;
+}
+
+function resolveWorkerSkills(
+  root: string,
+  config: ServoConfig,
+  skillsRole: string,
+  options: Parameters<typeof resolveSkillsForRole>[3],
+): WorkerSkills {
+  const reviewer = "reviewer:";
+  const roles = skillsRole.startsWith(reviewer) ? rolesOf(skillsRole.slice(reviewer.length)) : [];
+  if (roles.length < 2) {
+    return resolveSkillsForRole(root, config, skillsRole, options);
+  }
+  const forRoles = new Map<string, string[]>();
+  const perRole = roles.map((role) => ({
+    role,
+    skills: resolveSkillsForRole(root, config, `${reviewer}${role}`, options),
+  }));
+  const collect = (kind: "required" | "recommended"): ResolvedSkill[] => {
+    const merged = new Map<string, ResolvedSkill>();
+    for (const { role, skills } of perRole) {
+      for (const skill of skills[kind]) {
+        if (kind === "recommended" && required.some(({ name }) => name === skill.name)) {
+          continue;
+        }
+        // The tag asks for a longer explanation, so it stays if one role's gate needs it.
+        const uiTriggered = skill.uiTriggered || merged.get(skill.name)?.uiTriggered === true;
+        merged.set(skill.name, { ...skill, uiTriggered });
+        forRoles.set(skill.name, [...(forRoles.get(skill.name) ?? []), role]);
+      }
+    }
+    return [...merged.values()];
+  };
+  const required: ResolvedSkill[] = collect("required");
+  const recommended = collect("recommended");
+  const missing = perRole.flatMap(({ skills }) => skills.missingRecommended);
+  return {
+    required,
+    recommended,
+    missingRecommended: [...new Map(missing.map((skill) => [skill.name, skill])).values()],
+    forRoles,
+  };
+}
+
 function formatSkillsSection(
   role: string,
-  required: readonly ResolvedSkill[],
-  recommended: readonly ResolvedSkill[],
-  missingRecommended: readonly MissingSkill[],
+  { required, recommended, missingRecommended, forRoles }: WorkerSkills,
   isReviewer: boolean,
 ): string {
+  const forTag = (name: string): string =>
+    forRoles ? ` — for ${formatList(forRoles.get(name) ?? [])}` : "";
   const lines: string[] = [
     "## 1. Mandatory Step 1 — External & Repo Skills",
     "",
@@ -430,7 +481,7 @@ function formatSkillsSection(
       const uiTag = skill.uiTriggered ? " [ui-triggered]" : "";
       const repoTag =
         skill.source === "repo" && skill.repoPath ? ` (repo: \`${skill.repoPath}\`)` : "";
-      lines.push(`- \`${skill.name}\`${uiTag}${repoTag} — \`${skill.path}\``);
+      lines.push(`- \`${skill.name}\`${uiTag}${repoTag} — \`${skill.path}\`${forTag(skill.name)}`);
     }
   }
 
@@ -440,7 +491,7 @@ function formatSkillsSection(
   } else {
     for (const skill of recommended) {
       const uiTag = skill.uiTriggered ? " [ui-triggered]" : "";
-      lines.push(`- \`${skill.name}\`${uiTag} — \`${skill.path}\``);
+      lines.push(`- \`${skill.name}\`${uiTag} — \`${skill.path}\`${forTag(skill.name)}`);
     }
   }
 
@@ -460,6 +511,7 @@ function formatSkillsSection(
     lines.push(
       "- Record **every** active required skill in your structured reply's `skills_applied` array:",
       '  `{ "name": "<skill>", "status": "applied" | "not_applicable", "evidence": "<concrete evidence>" }`',
+      ...(forRoles ? ["- Record a skill in the reply of every role named after it."] : []),
       "- Evidence must contain at least 12 non-whitespace characters (no bare placeholders such as `done`, `ok`, `yes`, `applied`, `checked`, `n/a`, `none`, `not applicable`, or `followed`).",
       "- Marking a `[ui-triggered]` required skill `not_applicable` requires at least 20 non-whitespace characters explaining why the matched files had no applicable UI surface.",
     );
@@ -569,7 +621,11 @@ function formatGuardrailsSection(
 
   if (step === "review") {
     lines.push(
-      "- Return a structured JSON-compatible report containing: `role`, `head`, `status`, `evidence`, `skills_applied`, and `findings`.",
+      `- Return ${
+        rolesOf(dispatch.role).length > 1
+          ? "a JSON array with one structured report per role, each"
+          : "a structured JSON-compatible report"
+      } containing: \`role\`, \`head\`, \`status\`, \`evidence\`, \`skills_applied\`, and \`findings\`.`,
     );
   } else if (step === "check-plan") {
     lines.push(
@@ -639,16 +695,18 @@ function batchDispatches(
 }
 
 /**
- * Return the last plan head a round was opened on, so a recheck covers only what changed since.
- * `null` asks for a full check: nothing was checked before this head, or the approved spec changed.
+ * Return the plan heads that were checked before this one, oldest first. Each opened a round, and a
+ * check against another version of the spec doesn't count.
  */
-function planCheckedSince(root: string, run: Run, dispatchHead: string): string | null {
-  const checked = run.rounds.plan.heads.findLast((entry) => entry !== dispatchHead);
-  if (checked === undefined || !run.spec || !isAncestor(root, checked, dispatchHead)) {
-    return null;
-  }
-  const spec = git(root, "ls-tree", "--object-only", checked, "--", run.spec).trim();
-  return spec === run.specBlob ? checked : null;
+function earlierPlanChecks(root: string, run: Run, dispatchHead: string): string[] {
+  const { spec } = run;
+  return run.rounds.plan.heads.filter(
+    (entry) =>
+      entry !== dispatchHead &&
+      Boolean(spec) &&
+      isAncestor(root, entry, dispatchHead) &&
+      git(root, "ls-tree", "--object-only", entry, "--", spec!).trim() === run.specBlob,
+  );
 }
 
 /**
@@ -801,7 +859,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     contextLines: string[];
     briefText: string;
   }): void => {
-    const validatedSkills = resolveSkillsForRole(root, config, input.skillsRole, {
+    const validatedSkills = resolveWorkerSkills(root, config, input.skillsRole, {
       isUi: input.isUi,
       strictRequired: true,
       repo: validateRepoOpts,
@@ -863,9 +921,11 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
     const parsedDraft = parsePlan(draftedPlanText);
 
     const briefText = readCanonicalPrompt(promptsRoot, "plan-checker.md");
-    const count = config.agents.planCheckers.length > 0 ? config.agents.planCheckers.length : 2;
-
-    const since = planCheckedSince(root, run, dispatchHead);
+    // A recheck covers only what changed since the last check, and late ones hardly find anything
+    // that one checker alone would miss.
+    const checks = earlierPlanChecks(root, run, dispatchHead);
+    const since = checks.at(-1) ?? null;
+    const count = checks.length >= 2 ? 1 : config.agents.planCheckers.length || 2;
     const scope = since === null ? "plan" : "since";
 
     for (let i = 0; i < count; i += 1) {
@@ -978,11 +1038,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
 
     const protocolBrief = readCanonicalPrompt(promptsRoot, "review-protocol.md");
 
-    roles.forEach((role, i) => {
-      const scopeInfo = reviewScopeBase(root, run, config, role);
-      const changed = diffNames(root, scopeInfo.base, run.head);
-      const isUi = matchesUiGlobs(changed, config.skills.uiGlobs);
-
+    const due = roles.map((role) => {
       let roleBrief: string;
       if (BUILTIN_REVIEWERS.has(role)) {
         roleBrief = readCanonicalPrompt(promptsRoot, `reviewers/${role}.md`);
@@ -1010,6 +1066,44 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
           fenceUntrusted(`Repo Reviewer Brief (${briefPath})`, extra.content.trimEnd()),
         ].join("\n");
       }
+      return {
+        role,
+        roleBrief: roleBrief.trimEnd(),
+        group: config.reviewers.groups.find((group) => group.includes(role)),
+        scopeInfo: reviewScopeBase(root, run, config, role),
+        agent: resolveRoleAgent(config, role, {
+          cliOverride: cliAgentOverride,
+          groupFallback: "reviewer",
+          resolveOverride: options?.overrides?.resolveAgent,
+          now: options?.now,
+        }),
+      };
+    });
+    type DueRole = (typeof due)[number];
+    const fits = (a: DueRole, b: DueRole): boolean =>
+      a.group !== undefined &&
+      a.group === b.group &&
+      a.scopeInfo.scope === b.scopeInfo.scope &&
+      a.scopeInfo.base === b.scopeInfo.base &&
+      a.agent.spec.agent === b.agent.spec.agent &&
+      a.agent.spec.model === b.agent.spec.model &&
+      a.agent.spec.effort === b.agent.spec.effort;
+    const workers: DueRole[][] = [];
+    for (const role of due) {
+      const shared = workers.find((worker) => fits(worker[0]!, role));
+      if (shared) {
+        shared.push(role);
+      } else {
+        workers.push([role]);
+      }
+    }
+
+    workers.forEach((worker, i) => {
+      const { group, scopeInfo, agent } = worker[0]!;
+      worker.sort((a, b) => (group?.indexOf(a.role) ?? 0) - (group?.indexOf(b.role) ?? 0));
+      const workerRoles = worker.map(({ role }) => role);
+      const changed = diffNames(root, scopeInfo.base, run.head);
+      const isUi = matchesUiGlobs(changed, config.skills.uiGlobs);
 
       const contextLines = formatCommonContext(
         root,
@@ -1022,7 +1116,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
         scopeInfo.scope,
       );
       contextLines.push(
-        `- **reviewerRole:** \`${role}\``,
+        `- **reviewerRoles:** ${formatList(workerRoles)}`,
         `- **diffBase:** \`${scopeInfo.base}\``,
         `- **uiDetected:** ${isUi}`,
       );
@@ -1055,17 +1149,19 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
           ),
         );
       }
-      const roleBlockers = previous
-        ? openBlockers(previous).filter((finding) => finding.role === role)
-        : [];
-      if (roleBlockers.length > 0) {
-        contextLines.push(
-          "",
-          fenceUntrusted(
-            "Prior Open Blockers for This Role",
-            JSON.stringify(roleBlockers, null, 2),
-          ),
-        );
+      for (const role of workerRoles) {
+        const roleBlockers = previous
+          ? openBlockers(previous).filter((finding) => finding.role === role)
+          : [];
+        if (roleBlockers.length > 0) {
+          contextLines.push(
+            "",
+            fenceUntrusted(
+              `Prior Open Blockers for \`${role}\``,
+              JSON.stringify(roleBlockers, null, 2),
+            ),
+          );
+        }
       }
       if (run.notes.length > 0) {
         contextLines.push(
@@ -1074,12 +1170,13 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
         );
       }
 
-      const agent = resolveRoleAgent(config, role, {
-        cliOverride: cliAgentOverride,
-        groupFallback: "reviewer",
-        resolveOverride: options?.overrides?.resolveAgent,
-        now: options?.now,
-      });
+      const manyRoles =
+        worker.length > 1
+          ? [
+              `You review as several roles: ${formatList(workerRoles)}. Read the change once. Then go through it once per role, in this order, with only that role's brief in mind, and finish one role before you start the next. A finding belongs to the role whose brief it falls under. Return one structured reply per role, as a JSON array in the same order. A role without findings still needs its own evidence.`,
+            ]
+          : [];
+      const role = workerRoles.join(":");
       pushDispatch({
         index: i + 1,
         role,
@@ -1091,7 +1188,11 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
         isUi,
         skillsRole: `reviewer:${role}`,
         contextLines,
-        briefText: `${protocolBrief.trimEnd()}\n\n---\n\n${roleBrief.trimEnd()}`,
+        briefText: [
+          protocolBrief.trimEnd(),
+          ...manyRoles,
+          ...worker.map(({ roleBrief }) => roleBrief),
+        ].join("\n\n---\n\n"),
       });
     });
   } else if (step === "fix-ci") {
@@ -1315,7 +1416,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
       draft.validatedSkills.required.some((skill) => skill.source === "repo") ||
       draft.validatedSkills.recommended.some((skill) => skill.source === "repo");
     const resolvedSkills = hasRepoSkill
-      ? resolveSkillsForRole(root, config, draft.skillsRole, {
+      ? resolveWorkerSkills(root, config, draft.skillsRole, {
           isUi: draft.isUi,
           strictRequired: true,
           repo: materializeRepoOpts,
@@ -1348,13 +1449,7 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
       env,
     };
 
-    const skillsSection = formatSkillsSection(
-      draft.role,
-      resolvedSkills.required,
-      resolvedSkills.recommended,
-      resolvedSkills.missingRecommended,
-      draft.isReviewer,
-    );
+    const skillsSection = formatSkillsSection(draft.role, resolvedSkills, draft.isReviewer);
     const guardrailsSection = formatGuardrailsSection(dispatch, step, config);
     const content = renderSpecFile(
       skillsSection,
@@ -1682,13 +1777,7 @@ export function prepareRetro(root: string, options?: PrepareRetroOptions): Retro
   const shortId = sanitizeFileToken(rawShortId || "pr");
   const specFile = join(specsDir, `retro-${resolved.pr.number}-${shortId}.md`);
 
-  const skillsSection = formatSkillsSection(
-    "retro",
-    resolvedSkills.required,
-    resolvedSkills.recommended,
-    resolvedSkills.missingRecommended,
-    false,
-  );
+  const skillsSection = formatSkillsSection("retro", resolvedSkills, false);
   const contextSection = formatRetroContext(
     root,
     config,

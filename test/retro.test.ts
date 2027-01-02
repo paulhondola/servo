@@ -2071,6 +2071,14 @@ describe("archiveRetro", () => {
     expect(() => checkCleanup(main, "archive-guards")).not.toThrow(/symlink/i);
     rmSync(archDir, { force: true });
 
+    // A score for a worker with several roles would split each role's statistics.
+    const joinedScores = join(stateDirectory(wt), "joined-scores.json");
+    const joined = { role: "requirements:testing", confirmed: 1, falseAlarm: 0, missed: 0 };
+    writeFileSync(joinedScores, JSON.stringify({ reviewers: [joined] }), "utf8");
+    expect(() => archiveRetro(wt, validReport, undefined, { scoresPath: joinedScores })).toThrow(
+      '--scores.reviewers[0].role "requirements:testing" names several roles. Score each on its own.',
+    );
+
     // Valid --scores / --audit inside stateDirectory(wt) succeed once archive dir is restored.
     const okFromState = archiveRetro(wt, validReport, undefined, {
       scoresPath: stateScores,
@@ -3376,6 +3384,17 @@ describe("auditRetro claim matching", () => {
       ],
     },
   });
+  const reviewedBoth = (at: string, requirements: Status, testing: Status): Event => {
+    const coverage = ([role, status]: [string, Status]) =>
+      (reviewed(role, at, status).review as { coverage: object[] }).coverage;
+    return {
+      ...reviewed("requirements", at),
+      review: {
+        head: at,
+        coverage: [...coverage(["requirements", requirements]), ...coverage(["testing", testing])],
+      },
+    };
+  };
   const rows = (result: ReturnType<typeof auditRetro>) =>
     result.dispatches.map((d) => [d.dispatchId, d.skills[0]!.claimedStatus, d.skills[0]!.verdict]);
 
@@ -3471,6 +3490,58 @@ describe("auditRetro claim matching", () => {
     ]);
     expect(result.codegraph).toEqual({ used: 1, unused: 0, unknown: 1 });
   });
+
+  test("a combined worker answers for the claims of all its roles", () => {
+    const audit = (requirements: Status, testing: Status, readers: string[]) => {
+      const result = auditHistory(
+        ({ run }) => [
+          prepared("review", "requirements:testing", run.head),
+          recorded("d-both", "review", "requirements:testing", run.head),
+          reviewedBoth(run.head, requirements, testing),
+        ],
+        readers,
+      );
+      expect(result.warnings).toEqual([]);
+      return rows(result);
+    };
+    expect(audit("applied", "applied", ["d-both"])).toEqual([["d-both", "applied", "verified"]]);
+    expect(audit("applied", "not_applicable", [])).toEqual([
+      ["d-both", "applied", "unverified_claim"],
+    ]);
+    expect(audit("not_applicable", "applied", [])).toEqual([
+      ["d-both", "applied", "unverified_claim"],
+    ]);
+    expect(audit("not_applicable", "not_applicable", [])).toEqual([
+      ["d-both", "not_applicable", "not_applicable_claimed"],
+    ]);
+  }, 20_000);
+
+  test("a later single role keeps its claim apart from the combined worker's", () => {
+    const result = auditHistory(({ run }) => [
+      prepared("review", "requirements:testing", run.head),
+      recorded("d-both", "review", "requirements:testing", run.head),
+      reviewedBoth(run.head, "applied", "applied"),
+      prepared("review", "testing", "next"),
+      recorded("d-testing", "review", "testing", "next"),
+      reviewed("testing", "next", "not_applicable"),
+    ]);
+    expect(rows(result)).toEqual([
+      ["d-both", "applied", "unverified_claim"],
+      ["d-testing", "not_applicable", "not_applicable_claimed"],
+    ]);
+    expect(result.warnings).toEqual([]);
+  }, 20_000);
+
+  test("a corrected report of a combined worker replaces the claims of its first one", () => {
+    const result = auditHistory(({ run }) => [
+      prepared("review", "requirements:testing", run.head),
+      recorded("d-both", "review", "requirements:testing", run.head),
+      reviewedBoth(run.head, "applied", "applied"),
+      reviewedBoth(run.head, "not_applicable", "not_applicable"),
+    ]);
+    expect(rows(result)).toEqual([["d-both", "not_applicable", "not_applicable_claimed"]]);
+    expect(result.warnings).toEqual([]);
+  }, 20_000);
 
   for (const ownSessionExists of [true, false]) {
     test(`a truncated transcript is never read from a newer session that mentions the dispatch (own session ${ownSessionExists ? "found" : "missing"})`, () => {
