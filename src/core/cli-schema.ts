@@ -446,7 +446,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       "--check is for a scheduled job's precheck: it exits 0 if a chat should start and 1 if not, prints JSON either way, and reserves nothing. After three failed checks in a row it exits 0, and servo next returns the reason as an error action.",
       "--dry-run shows both jobs' next action and why each other card waits. It reserves nothing.",
       "--posted <id> records that an action's question is on its card. An approval question needs --item <n>, so that Servo can read the answer itself. --retry <id> gives a stuck card two new tries.",
-      "A reserved fix of small bugs holds for 90 minutes. --release <id> gives it up, so that its slot is free at once.",
+      "A reserved fix of small bugs holds for 90 minutes. --release <id> gives it up, so that its slot is free at once. Its bugs are offered again once the default branch changes, or the next day.",
       "A flaky test that a card waits for (servo park --flaky) is fixed first, also beside another fix and after a fresh question. resume then says why: flaky-fixed or flaky-unfixed.",
     ],
   },
