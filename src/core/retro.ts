@@ -2038,6 +2038,8 @@ function writeArchive(
     ...(source.mergedBeforeReady ? { mergedBeforeReady: true } : {}),
   };
 
+  // Before the file, because the cleanup check takes an archive as proof that nothing is missing.
+  writeTelemetryForArchive(root, archive, mergedHistory.entries, telemetry);
   const tempPath = `${path}.${process.pid}.${crypto.randomUUID()}.tmp`;
   try {
     writeFileSync(tempPath, `${JSON.stringify(archive, null, 2)}\n`, {
@@ -2050,8 +2052,6 @@ function writeArchive(
     rmSync(tempPath, { force: true });
     throw err;
   }
-
-  writeTelemetryForArchive(root, archive, mergedHistory.entries, telemetry);
   return { path, archive };
 }
 

@@ -2012,6 +2012,20 @@ describe("archiveRun", () => {
     expect(readFileSync(outside, "utf8")).toBe("{}");
   });
 
+  test("a run whose telemetry can't be stored isn't archived, so its worktree stays", () => {
+    const { main, wt, pr } = setupMergedWorktreeRun({ phase: "no-stats", prNumber: 515 });
+    installFakeGh({ "515": pr });
+    const database = join(process.env.SERVO_STATE_HOME!, "telemetry.sqlite");
+    symlinkSync(join(makeTempDir("servo-elsewhere-"), "db"), database);
+    expect(() => archiveRun(wt)).toThrow(/symlinked telemetry/);
+    expect(() => checkCleanup(main, "no-stats")).toThrow(/unarchived/);
+
+    rmSync(database);
+    archiveRun(wt);
+    expect(queryStats().runs.total).toBe(1);
+    expect(checkCleanup(main, "no-stats").ok).toBe(true);
+  });
+
   test("an archive with a malformed report is skipped", () => {
     const { main, wt, pr } = setupMergedWorktreeRun({ phase: "malformed", prNumber: 514 });
     installFakeGh({ "514": pr });
@@ -2209,6 +2223,26 @@ describe("checkCleanup & hardened removeWorkspace (7-point teardown gate)", () =
     rmSync(join(wt, "bench/results"), { recursive: true });
     writeRel(wt, ".env", "SECRET=1\n");
     expect(() => checkCleanup(main, "caches")).toThrow("(.env)");
+  });
+
+  test("the archive of a finished run doesn't cover other work in its worktree", () => {
+    const { main, wt, pr, run } = setupMergedWorktreeRun({ phase: "first", prNumber: 522 });
+    installFakeGh({ "522": pr });
+    archiveRun(wt);
+    expect(checkCleanup(main, "first").ok).toBe(true);
+
+    // The next phase is being planned here, and has no run yet.
+    git(wt, "checkout", "-b", "feat/second");
+    commitFile(wt, "docs/specs/second.md", specMarkdown(), "add spec");
+    expect(() => checkCleanup(main, "first")).toThrow(/"feat\/second".*not in its archive/);
+
+    // The report's own branch is part of the finished run.
+    git(wt, "checkout", "-b", "docs/retro-first", run.branch);
+    const reportPath = "docs/retros/2027-01-02-first.md";
+    commitFile(wt, reportPath, "# Retro\n", "docs: retro");
+    expect(() => checkCleanup(main, "first")).toThrow(/not in its archive/);
+    archiveRetro(wt, reportPath);
+    expect(checkCleanup(main, "first").ok).toBe(true);
   });
 
   test("a finished run without an archive is still refused", () => {

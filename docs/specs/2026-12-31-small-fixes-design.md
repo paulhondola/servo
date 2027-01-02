@@ -41,11 +41,13 @@ A fix run may change no rule file at all, declared or not.
 
 ## 4. How it runs
 
-1. **`servo next`** has a new last action, `fix`, after "start a card". It names the issues and a branch whose name no local branch and no archived run has: `bugs-<number>` of one of its bugs, or else with a number from `-2` on. It reserves them for 90 minutes, for one start. The same bugs get two tries a day, then other bugs come next, and a fix that didn't start never asks Paul anything. The chat gives a reservation up with `servo next --release <id>`.
+1. **`servo next`** has a new last action, `fix`, after "start a card". It names the issues and the branch, and reserves them for 90 minutes, for one start. The same bugs get two tries a day, then other bugs come next, and a fix that didn't start never asks Paul anything. The chat gives a reservation up with `servo next --release <id>`.
 2. **The chat** opens the worktree and reads each issue. A bug that isn't small, can't be reproduced on this Mac or leaves a decision open is dropped: the chat adds the label `needs-planning` and a comment that says why. The Head reports those.
 3. **The plan** is a `/servo-fast` plan with one task per bug. Each task starts with a test that fails because of the bug.
 4. **`servo start`** accepts the plan without a stored approval when the branch is reserved for a fix, `[fixes]` is on, every bug of the plan is in the reservation and has a task, the branch changes nothing but the plan, and it declares no rule file and no approved runs. It refuses when a file that the plan names is changed in another open worktree.
 5. **Delivery** is the normal loop: a worker per task, CI, review by the four core reviewers, landing. The PR closes its bugs.
+
+A fix gets a branch name that no local branch and no archived run has: `bugs-<number>` of one of its bugs, or else with a number from `-2` on. Every finished run is archived, and an archived name can't be registered again.
 
 ## 5. When the PR waits for Paul
 

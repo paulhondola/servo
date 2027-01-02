@@ -847,6 +847,20 @@ export function validateWorkspaceRemoval(fromRoot: string, phase: string): Clean
     hasSurvivingRef(resolvedTarget, currentHead, config.defaultBranch),
     `Phase "${phase}" HEAD commit "${currentHead}" has no surviving branch or tag.`,
   );
+  // The archive covers the run and its report. Another branch here can be the next phase's.
+  requireCondition(
+    matchedArchive === null ||
+      currentBranch === matchedArchive.runBranch ||
+      currentHead === matchedArchive.reportCommit ||
+      git(
+        resolvedTarget,
+        "for-each-ref",
+        "--contains",
+        currentHead,
+        `refs/remotes/origin/${config.defaultBranch}`,
+      ).length > 0,
+    `Phase "${phase}" has branch "${currentBranch}" checked out, whose commits are not in its archive and not on origin/${config.defaultBranch}.`,
+  );
   if (matchedArchive?.reportCommit !== undefined) {
     requireCondition(
       hasSurvivingRef(resolvedTarget, matchedArchive.reportCommit, config.defaultBranch),

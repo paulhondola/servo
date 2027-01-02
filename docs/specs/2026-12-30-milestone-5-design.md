@@ -275,6 +275,7 @@ Guarded command (requires `SERVO_CLAIM`, verified via `withClaim`). Without argu
    - Target path: `<commonGitDir>/servo-delivery/archive/<encodeURIComponent(repository)>-<prNumber>.json` (`0o700` dir, `0o600` file via temp-file rename).
    - **Idempotency:** If an archive file already exists, its `run.start` must be the run's (`A different run already uses this archive key.`). One without a report is replaced, with the history read again from the worktree. One with a report never changes: for the same path and commit, or for a call without a report, telemetry is upserted and `saved` returned. Any other report fails closed (`A different retrospective already uses this archive key.`).
 4. **Automatic telemetry write:**
+   - Comes before the archive file, because the cleanup check takes the file as proof that nothing is missing.
    - Calls `recordRunTelemetry(...)` in `telemetry.sqlite` (deriving mechanical metrics from `archive.run`, merged `history`, `pr`, and optional `--scores` / `--audit`). A run without a report stores `''` in `report_path` and `report_commit`, and never overwrites a stored report.
 
 ### 4.4 `servo retro check-cleanup <phase>` & Hardened `servo workspace remove <phase>`
@@ -289,7 +290,7 @@ Shared read-only validator `validateWorkspaceRemoval(fromRoot, phase)` checks **
    - No active writer claim in `writer.sqlite` (`currentClaim(workspace.root) === undefined`).
    - No active `port_blocks` or `resource_leases` rows in `resources.sqlite` referencing `realpath(workspace.root)`.
 6. **Matching archive when `run.json` exists:** If `run.json` exists in `workspace.root`, an archive entry must exist in `<commonGitDir>/servo-delivery/archive/` matching `run.start` AND `run.branch` (preventing false positives from an older archived run with a reused slug).
-7. **Surviving refs:** Both `archive.report.commit` (when archived) AND `head(workspace.root)` must be contained by at least one local branch or tag, or by `origin/<defaultBranch>` (`git for-each-ref --contains <sha> refs/heads refs/tags refs/remotes/origin/<defaultBranch>`). Other remote-tracking branches do not count, since the remote may already have deleted them.
+7. **Surviving refs:** Both `archive.report.commit` (when archived) AND `head(workspace.root)` must be contained by at least one local branch or tag, or by `origin/<defaultBranch>` (`git for-each-ref --contains <sha> refs/heads refs/tags refs/remotes/origin/<defaultBranch>`). Other remote-tracking branches do not count, since the remote may already have deleted them. With an archive, the worktree must also be on the run's branch, at the report's commit, or at a commit on `origin/<defaultBranch>`. Anything else can be another phase that is planned there and has no run yet.
 
 - **`servo retro check-cleanup <phase>`:** Runs `validateWorkspaceRemoval()` read-only and returns `{ ok: true, phase, worktreePath, branch, archivePath, nextAction: "orca worktree rm --worktree path:<worktreePath>" }`.
 - **`servo workspace remove <phase>`:** Acquires the phase lock, runs `validateWorkspaceRemoval()`, and removes the worktree via `git worktree remove` (preserving safe fallback outside Orca).
