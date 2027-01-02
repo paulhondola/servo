@@ -28,6 +28,7 @@ import {
 } from "../adapters/orca.ts";
 import { loadConfig, stateHome, type ServoConfig } from "./config.ts";
 import { parsePlan } from "./plan.ts";
+import { rolesOf } from "./review.ts";
 import {
   collectRunHistoryPaths,
   load,
@@ -962,7 +963,11 @@ function tieClaims(
   recorded: readonly RecordedDispatch[],
   warnings: string[],
 ): Map<AuditRow, RowClaims> {
-  const claims = new Map<AuditRow, RowClaims>();
+  // A worker with several roles makes one set of claims per role, and a role's later report replaces
+  // only its own.
+  const perRole = new Map<AuditRow, Map<string, RowClaims>>();
+  const holds = (role: string, roles: readonly string[]): boolean =>
+    rolesOf(role).some((name) => roles.includes(name));
 
   const tie = (input: {
     label: string;
@@ -977,9 +982,7 @@ function tieClaims(
     const { label, roles, statuses } = input;
     const inWindow = rows.filter(
       ({ prepared }) =>
-        roles.includes(prepared.role) &&
-        prepared.index > input.after &&
-        prepared.index < input.index,
+        holds(prepared.role, roles) && prepared.index > input.after && prepared.index < input.index,
     );
     const own = inWindow.filter(({ prepared }) => prepared.head === input.head);
     const matchedElsewhere = new Set(
@@ -994,7 +997,7 @@ function tieClaims(
     const extra = recorded.filter((item) => {
       const time = Date.parse(item.recordedAt);
       return (
-        roles.includes(item.role) &&
+        holds(item.role, roles) &&
         time > from &&
         time <= to &&
         !matchedElsewhere.has(item.dispatchId) &&
@@ -1017,8 +1020,15 @@ function tieClaims(
     if (untied !== undefined && statuses?.size !== 0) {
       warnings.push(untied);
     }
-    for (const row of own.length > 0 ? own : inWindow.filter((item) => !claims.has(item))) {
-      claims.set(row, { statuses, ...(untied !== undefined ? { untied } : {}) });
+    const key = roles.join(":");
+    for (const row of own.length > 0
+      ? own
+      : inWindow.filter((item) => !perRole.get(item)?.has(key))) {
+      const rowClaims = perRole.get(row) ?? new Map<string, RowClaims>();
+      perRole.set(
+        row,
+        rowClaims.set(key, { statuses, ...(untied !== undefined ? { untied } : {}) }),
+      );
     }
   };
 
@@ -1079,11 +1089,11 @@ function tieClaims(
         last?.head === reviewedHead &&
         !rows.some(
           ({ prepared }) =>
-            prepared.role === role && prepared.index > last.index && prepared.index < index,
+            holds(prepared.role, [role]) && prepared.index > last.index && prepared.index < index,
         ) &&
         !recorded.some(
           (item) =>
-            item.role === role &&
+            holds(item.role, [role]) &&
             Date.parse(item.recordedAt) > Date.parse(entries[last.index]!.at) &&
             Date.parse(item.recordedAt) <= Date.parse(entry.at),
         );
@@ -1099,7 +1109,23 @@ function tieClaims(
       lastReports.set(role, { head: reviewedHead, after, index });
     }
   }
-  return claims;
+  return new Map([...perRole].map(([row, claims]) => [row, mergeClaims([...claims.values()])]));
+}
+
+/** One worker read a skill for all its roles, so it applied the skill if one of them did. */
+function mergeClaims(claims: readonly RowClaims[]): RowClaims {
+  const readable = claims.flatMap(({ statuses }) => (statuses ? [statuses] : []));
+  const statuses = new Map<string, string>();
+  for (const [name, status] of readable.flatMap((entries) => [...entries])) {
+    if (statuses.get(name) !== "applied") {
+      statuses.set(name, status);
+    }
+  }
+  const untied = claims.find((claim) => claim.untied !== undefined)?.untied;
+  return {
+    statuses: readable.length > 0 ? statuses : null,
+    ...(untied !== undefined ? { untied } : {}),
+  };
 }
 
 const NON_EVIDENCE_ROLES = new Set(["user", "human", "system", "developer"]);

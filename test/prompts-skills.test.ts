@@ -143,6 +143,9 @@ describe("prompts/ canonical provider-neutral library", () => {
     expect(deliver).toMatch(/`--role`[^\n]*`dispatch\.role` unchanged[^\n]*several roles/);
     expect(deliver).toContain("one coverage entry per role");
     expect(deliver).toMatch(/incomplete role[^\n]*only that role's reply/);
+    expect(readPrompt("prompts/retro.md")).toMatch(
+      /joined by `:`[^\n]*Score each role on its own, and never use the joined name in `<scores\.json>`/,
+    );
   });
 
   test("prompts scope work to the pinned card only when the spec's items carry card keys", () => {
