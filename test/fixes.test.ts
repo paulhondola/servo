@@ -37,6 +37,18 @@ afterEach(resetState);
 
 const ON = "[fixes]\nmax_issues = 3\n";
 
+/** Push a commit to the default branch as if it was merged at `at`. */
+function mergeToMain(root: string, at: Date): void {
+  commitFile(root, "merged.txt", at.toISOString());
+  const tree = git(root, "rev-parse", "HEAD^{tree}").trim();
+  const made = Bun.spawnSync(["git", "commit-tree", tree, "-p", "HEAD", "-m", "merge"], {
+    cwd: root,
+    env: { ...process.env, GIT_COMMITTER_DATE: at.toISOString() },
+  });
+  git(root, "reset", "-q", "--hard", made.stdout.toString().trim());
+  git(root, "push", "-q", "origin", "main");
+}
+
 function bug(number: number, change: Partial<BoardCard> = {}): BoardCard {
   return { number, title: `Bug ${number}`, status: "Backlog", labels: ["bug"], ...change };
 }
@@ -537,13 +549,31 @@ describe("tries", () => {
   });
 
   test("a released fix frees its slot, and its bugs come back another day", () => {
-    const { root, next } = setup({ slots: 1, cards: [bug(22)], config: ON });
+    const { root, next, why } = setup({ slots: 1, cards: [bug(22)], config: ON });
     const { id } = next() as { id: number };
     releaseFix(root, id);
     expect(usedSlots([], loadQueue(root), { now: NOW })).toBe(0);
     expect(next()).toEqual({ action: "none" });
+    expect(why(22)).toContain("once main changes");
     expect(next("main", minutesBefore(-24 * 60))).toMatchObject({ action: "fix" });
     expect(() => releaseFix(root, id)).toThrow("isn't a reserved fix");
+  });
+
+  test("the bugs of a released fix come back the same day once main changed", () => {
+    const { root, next } = setup({ cards: [bug(22)], config: ON });
+    releaseFix(root, (next() as { id: number }).id);
+    mergeToMain(root, new Date(Date.now() - 60_000));
+    expect(next()).toEqual({ action: "none" });
+    mergeToMain(root, new Date(Date.now() + 60_000));
+    expect(next()).toMatchObject({ action: "fix", card: "fixes, #22" });
+  });
+
+  test("two failed tries still last all day when main changes", () => {
+    const { root, next } = setup({ cards: [bug(22)], config: ON });
+    next("main", minutesBefore(300));
+    next("backup", minutesBefore(205));
+    mergeToMain(root, new Date(Date.now() + 60_000));
+    expect(next("main", minutesBefore(100))).toEqual({ action: "none" });
   });
 
   test("the worktree of an earlier fix is used again, whichever bug it was for", () => {
