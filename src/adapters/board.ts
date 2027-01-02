@@ -1031,12 +1031,14 @@ function judgeCard(config: ServoConfig, issue: IssueNode, snapshot: ProjectSnaps
 
 /**
  * Every card in Ready, and those in `also`, by priority and number. Only a refusal becomes a `skip`:
- * a failure to read GitHub is thrown, so a caller never takes it for "nothing to do".
+ * a failure to read GitHub is thrown, so a caller never takes it for "nothing to do". One of `fixes`
+ * that no longer exists is left out, because its run alone is affected.
  */
 export function readyCards(
   root: string,
   config: ServoConfig,
   also: readonly number[] = [],
+  fixes: readonly number[] = [],
 ): ReadyCard[] {
   requireCondition(
     config.github.board.enabled,
@@ -1073,7 +1075,15 @@ export function readyCards(
 
   const cards: ReadyCard[] = [];
   for (const number of numbers) {
-    const issue = fetchIssue(root, slug, number);
+    let issue: IssueNode;
+    try {
+      issue = fetchIssue(root, slug, number);
+    } catch (err: unknown) {
+      if (fixes.includes(number) && isGone(err)) {
+        continue;
+      }
+      throw err;
+    }
     const labels = extractLabelNames(issue.labels);
     if (hasLabel(labels, componentLabel)) {
       continue;
@@ -1137,11 +1147,26 @@ interface ListedBug extends Bug {
   blockedBy?: { nodes?: { state: string }[] | null } | null;
 }
 
-/** When an issue was closed, or `null` while it is open. */
-export function closedAt(root: string, number: number): string | null {
-  const issue = JSON.parse(
-    gh(root, "issue", "view", String(number), "--json", "state,closedAt"),
-  ) as { state: string; closedAt: string | null };
+/**
+ * Whether GitHub answered that the issue doesn't exist. A repository that can't be resolved, or a host,
+ * is a failure to read and says nothing about the issue.
+ */
+function isGone(err: unknown): boolean {
+  return err instanceof Error && /could not resolve to an issue\b/i.test(err.message);
+}
+
+/** When an issue was closed, `null` while it is open, or `undefined` if it no longer exists. */
+export function closedAt(root: string, number: number): string | null | undefined {
+  let raw: string;
+  try {
+    raw = gh(root, "issue", "view", String(number), "--json", "state,closedAt");
+  } catch (err: unknown) {
+    if (isGone(err)) {
+      return undefined;
+    }
+    throw err;
+  }
+  const issue = JSON.parse(raw) as { state: string; closedAt: string | null };
   requireCondition(
     issue.state === "OPEN" || (issue.state === "CLOSED" && issue.closedAt),
     `GitHub returned no valid state for issue #${number}.`,

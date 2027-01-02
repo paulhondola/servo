@@ -331,6 +331,40 @@ describe("a flaky test that blocks a card", () => {
     expect(unpark(worktree, { now: NOW })).toEqual({ resumed: true });
   });
 
+  test("an issue that is gone ends only the waits for it, also while its fix runs", () => {
+    const { root, next, worktree, wait, gh, board } = blocked({
+      slots: 4,
+      cards: [flaky(24), card(13, "card-c")],
+    });
+    wait();
+    createDelivery(root, "fix", { card: "fixes, #24", item: "2", change: { fixes: [24] } });
+    gh.publish({ ...board, gone: [24] });
+    expect(next()).toMatchObject({ action: "resume", why: "flaky-unfixed", worktree });
+    expect(next()).toMatchObject({ action: "start", card: "card-c, #13" });
+  });
+
+  test.each([
+    "HTTP 502: Bad Gateway",
+    "GraphQL: Could not resolve to a Repository with the name 'octocat/demo'. (repository)",
+    "could not resolve host: api.github.com",
+  ])("any other failure to read the issue is an error: %s", (error) => {
+    const { root, next, worktree, wait, gh, board } = blocked();
+    gh.publish({ ...board, fail: "view", error });
+    expect(wait).toThrow(error);
+    expect(load(worktree)?.flaky).toBeUndefined();
+    gh.publish(board);
+    wait();
+    gh.publish({ ...board, fail: "view", error });
+    expect(() => next()).toThrow(error);
+    expect(loadQueue(root).actions).toEqual([]);
+  });
+
+  test("the missing issue of any other running card is still an error", () => {
+    const { next, gh, board } = blocked();
+    gh.publish({ ...board, gone: [11] });
+    expect(() => next()).toThrow(/Could not resolve to an Issue with the number of 11/);
+  });
+
   const noFix: [string, (repo: ReturnType<typeof blocked>, action: Action) => void][] = [
     [
       "the fix found no cause",
@@ -381,6 +415,7 @@ describe("a flaky test that blocks a card", () => {
     ["fixes are off", { config: "" }, /\[fixes\] is off on main\. Ask the owner/],
     ["it has no flaky label", { cards: [bug(24)] }, /isn't a flaky bug/],
     ["a stranger wrote the issue", { cards: [flaky(24, { author: "x" })] }, /isn't a flaky bug/],
+    ["the issue is gone", { cards: [] }, /#24 doesn't exist\. Ask the owner/],
     ["it is fixed already", { cards: [flaky(24, { closed: true })] }, /closed already/],
   ];
   test.each(refused)("a card doesn't wait when %s", (_, options, refusal) => {

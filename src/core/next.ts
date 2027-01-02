@@ -245,6 +245,9 @@ export function flakyFix(
 ): { fixedAt: string } | { underWay: true } | { bug: Bug } | { why: string } {
   const { runs, queue, now } = state;
   const fixedAt = closedAt(root, issue);
+  if (fixedAt === undefined) {
+    return { why: `#${issue} doesn't exist` };
+  }
   if (fixedAt !== null) {
     return { fixedAt };
   }
@@ -324,7 +327,9 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
       action.settledAt === null &&
       (unstarted.has(action.card) || now.getTime() - Date.parse(action.reservedAt) < DAY_MS),
   );
-  const cards = readyCards(root, config, [...runCards, ...begun.map((action) => action.card!)]);
+  const also = [...runCards, ...begun.map((action) => action.card!)];
+  const fixes = runs.flatMap((run) => (isFix(run.card) ? (cardNumber(run.card) ?? []) : []));
+  const cards = readyCards(root, config, also, fixes);
 
   const mayFix =
     config.fixes.maxIssues > 0 &&
