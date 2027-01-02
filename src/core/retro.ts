@@ -1727,6 +1727,10 @@ function parseScoresFile(
         `--scores.reviewers[${i}].role must be a non-empty string.`,
       );
       const role = entry.role.trim();
+      requireCondition(
+        rolesOf(role).length === 1,
+        `--scores.reviewers[${i}].role "${role}" names several roles. Score each on its own.`,
+      );
       const confirmed = requireNonNegativeIntField(
         entry.confirmed,
         `--scores.reviewers[${i}].confirmed`,

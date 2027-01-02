@@ -2071,6 +2071,14 @@ describe("archiveRetro", () => {
     expect(() => checkCleanup(main, "archive-guards")).not.toThrow(/symlink/i);
     rmSync(archDir, { force: true });
 
+    // A score for a worker with several roles would split each role's statistics.
+    const joinedScores = join(stateDirectory(wt), "joined-scores.json");
+    const joined = { role: "requirements:testing", confirmed: 1, falseAlarm: 0, missed: 0 };
+    writeFileSync(joinedScores, JSON.stringify({ reviewers: [joined] }), "utf8");
+    expect(() => archiveRetro(wt, validReport, undefined, { scoresPath: joinedScores })).toThrow(
+      '--scores.reviewers[0].role "requirements:testing" names several roles. Score each on its own.',
+    );
+
     // Valid --scores / --audit inside stateDirectory(wt) succeed once archive dir is restored.
     const okFromState = archiveRetro(wt, validReport, undefined, {
       scoresPath: stateScores,
