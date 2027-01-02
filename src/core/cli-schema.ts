@@ -448,7 +448,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       "--check is for a scheduled job's precheck: it exits 0 if a chat should start and 1 if not, prints JSON either way, and reserves nothing. After three failed checks in a row it exits 0, and servo next returns the reason as an error action.",
       "--dry-run shows both jobs' next action and why each other card waits. It reserves nothing.",
       "--posted <id> records that an action's question is on its card. An approval question needs --item <n>, so that Servo can read the answer itself. --retry <id> gives a stuck card two new tries.",
-      "A reserved fix of small bugs holds for 90 minutes. --release <id> gives it up, so that its slot is free at once.",
+      "A reserved fix of small bugs holds for 90 minutes. --release <id> gives it up, so that its slot is free at once. Its bugs are offered again once the default branch changes, or the next day.",
       "A flaky test that a card waits for (servo park --flaky) is fixed first, also beside another fix and after a fresh question. resume then says why: flaky-fixed or flaky-unfixed.",
     ],
   },
@@ -487,6 +487,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
     notes: [
       "Automatically releases land:<repoRoot> on done, held, or ask.",
       "Auto-merge requires a matching approval in approvals.sqlite.",
+      "A finished run is archived. If the output has archived.warning, run servo retro archive once its cause is gone.",
       "--ask prints a question for a held PR and needs no claim; post it unchanged as a Needs you card.",
       "--item <id> reads the owner's answer from Orca and merges the held PR at the commit it was asked about.",
     ],
@@ -613,15 +614,17 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       },
       {
         name: "archive",
-        usage: "servo retro archive <report-path> [<selector>] [--scores <file>] [--audit <file>]",
+        usage:
+          "servo retro archive [<report-path> [<selector>] [--scores <file>] [--audit <file>]]",
         summary:
-          "Archive a committed retro report and record run telemetry (requires SERVO_CLAIM).",
+          "Archive this worktree's finished run and its telemetry, with a committed retro report if one is given (requires SERVO_CLAIM).",
         flags: ["--scores <file>", "--audit <file>"],
       },
       {
         name: "check-cleanup",
         usage: "servo retro check-cleanup <phase>",
-        summary: "Verify all 7 teardown invariants before removing a phase worktree.",
+        summary:
+          "Verify all 7 teardown invariants before removing a phase worktree. Ignored files that an install, a build or a test run makes again don't count.",
         flags: [],
       },
     ],

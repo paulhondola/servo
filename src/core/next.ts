@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 
 import { closedAt, fixableBugs, readyCards, type Bug, type ReadyCard } from "../adapters/board.ts";
-import { fetchMain, requireCondition } from "../adapters/git.ts";
+import { fetchMain, git, requireCondition } from "../adapters/git.ts";
 import { listOrcaWorkers, readOrcaItem, type OrcaRunner } from "../adapters/orca.ts";
 import { componentCode, componentState, findApproval, repoKey } from "./approvals.ts";
 import { currentClaim } from "./claim.ts";
@@ -33,7 +33,12 @@ import {
 } from "./queue.ts";
 import { withReadableResourcesDb, withWritableResourcesDb } from "./resources.ts";
 import { load } from "./run.ts";
-import { listWorkspaces, worktreesByBranch, type PhaseWorkspace } from "./workspace.ts";
+import {
+  isBranchTaken,
+  listWorkspaces,
+  worktreesByBranch,
+  type PhaseWorkspace,
+} from "./workspace.ts";
 
 /** Orca wakes the chat that asked. Only an answer older than this woke nobody. */
 const ANSWER_MS = 10 * 60_000;
@@ -113,6 +118,8 @@ export interface Facts {
   bugs: Bug[];
   /** Whether those bugs are flaky tests, whose fix comes before new cards. */
   flaky: boolean;
+  /** When the default branch last changed, which brings back the bugs of a fix that was given up. */
+  changedAt: number;
   /** Flaky tests that a card waits for and that no fix has taken. */
   blocking: Bug[];
   /** Waiting worktrees whose flaky test is fixed, or won't be fixed without the owner. */
@@ -151,8 +158,22 @@ interface Candidate {
 /** Tries of a fix start from zero every day, so a fix that fails never asks the owner anything. */
 const dayOf = (now: Date): string => now.toISOString().slice(0, 10);
 
-/** Today's fixes that had both their tries, or that a chat started or gave up. */
-function spentFixes(queue: Queue, now: Date): { bugs: number[]; failed: boolean }[] {
+/** When the fetched default branch last changed. */
+function lastChange(root: string, config: ServoConfig): number {
+  return Date.parse(
+    git(root, "log", "-1", "--format=%cI", `origin/${config.defaultBranch}`).trim(),
+  );
+}
+
+/**
+ * Today's fixes that had both their tries, or that a chat started or gave up since the default branch
+ * last changed. A chat gives a fix up mostly because an open PR changes the same files, and a merge ends that.
+ */
+function spentFixes(
+  queue: Queue,
+  now: Date,
+  changedAt: number,
+): { bugs: number[]; failed: boolean }[] {
   const today = queue.actions.filter(
     (action) => action.kind === "fix" && action.mark === dayOf(now),
   );
@@ -160,9 +181,8 @@ function spentFixes(queue: Queue, now: Date): { bugs: number[]; failed: boolean 
     .filter((action) => today.find(({ key }) => key === action.key) === action)
     .flatMap((action) => {
       const { live, settledAt, failed } = triesOf(queue, action.key, action.mark, now);
-      return settledAt !== null || (failed >= 2 && !live)
-        ? { bugs: fixBugs(action), failed: settledAt === null }
-        : [];
+      const settled = settledAt !== null && Date.parse(settledAt) >= changedAt;
+      return settled || (failed >= 2 && !live) ? { bugs: fixBugs(action), failed: !settled } : [];
     });
 }
 
@@ -195,17 +215,18 @@ function unstartedWorktrees(
   return found;
 }
 
-/** The issues that someone works on, or that had their tries today. */
+/** The issues that someone works on, or whose fix isn't offered now. */
 function busyIssues(
   runs: readonly Delivery[],
   queue: Queue,
   workspaces: readonly PhaseWorkspace[],
   now: Date,
+  changedAt: number,
 ): Set<number> {
   return new Set([
     ...runs.flatMap((run) => [cardNumber(run.card) ?? [], run.fixes].flat()),
     ...unstartedWorktrees(workspaces).keys(),
-    ...spentFixes(queue, now).flatMap((fix) => fix.bugs),
+    ...spentFixes(queue, now, changedAt).flatMap((fix) => fix.bugs),
   ]);
 }
 
@@ -261,7 +282,7 @@ export function flakyFix(
   if (config.fixes.maxIssues === 0) {
     return { why: `[fixes] is off on ${config.defaultBranch}` };
   }
-  const busy = busyIssues(runs, queue, listWorkspaces(root), now);
+  const busy = busyIssues(runs, queue, listWorkspaces(root), now, lastChange(root, config));
   const { bugs, flaky } = fixableBugs(root, config, busy, issue);
   return bugs[0] && flaky
     ? { bug: bugs[0] }
@@ -352,7 +373,8 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
       flakyEnds.set(worktree, "fixedAt" in fix ? "flaky-fixed" : "flaky-unfixed");
     }
   }
-  const busy = busyIssues(runs, queue, workspaces, now);
+  const changedAt = lastChange(root, config);
+  const busy = busyIssues(runs, queue, workspaces, now, changedAt);
   for (const issue of blocking.keys()) {
     busy.add(issue);
   }
@@ -386,6 +408,7 @@ export function gatherFacts(root: string, options?: { now?: Date; runner?: OrcaR
     cards: cards.filter((card) => !runCards.has(card.number)),
     bugs,
     flaky,
+    changedAt,
     blocking: [...blocking.values()],
     flakyEnds,
     running: cards.filter((card) => runCards.has(card.number)),
@@ -639,7 +662,16 @@ function candidates(
         ),
     );
     const prefix = config.branchKinds.includes("fix") ? "fix" : kind;
-    const free = bugs.find((bug) => !byBranch.has(`${prefix}/bugs-${bug.number}`)) ?? bugs[0];
+    const freeBranch = (): string => {
+      const isFree = (name: string): boolean => !isBranchTaken(root, name, config.branchKinds);
+      const names = bugs.map((bug) => `${prefix}/bugs-${bug.number}`);
+      let name = names.find(isFree);
+      for (let suffix = 2; name === undefined; suffix += 1) {
+        const numbered = `${names[0]}-${suffix}`;
+        name = isFree(numbered) ? numbered : undefined;
+      }
+      return name;
+    };
     return {
       kind: "fix",
       key: `${FIX_PREFIX}${bugs.map((bug) => bug.number).join(",")}`,
@@ -651,7 +683,7 @@ function candidates(
         action: "fix",
         card: `${FIX_KEY}, #${bugs[0].number}`,
         bugs: [...bugs],
-        branch: left?.branch ?? `${prefix}/bugs-${free.number}`,
+        branch: left?.branch ?? freeBranch(),
         worktree: left?.root ?? null,
       }),
     };
@@ -682,10 +714,15 @@ function candidates(
     const why = `${name} asked its owner something, so its slot stays free for 30 minutes.`;
     skipped.push({ card: "small bugs", why });
   }
-  for (const { bugs, failed } of spentFixes(queue, now)) {
-    if (failed) {
-      const names = bugs.map((number) => `#${number}`).join(", ");
-      skipped.push({ card: names, why: "Two tries to start their fix failed today." });
+  for (const { bugs, failed } of spentFixes(queue, now, facts.changedAt)) {
+    const left = bugs.filter((number) => !runs.some((run) => run.fixes.includes(number)));
+    if (left.length > 0 && config.fixes.maxIssues > 0) {
+      skipped.push({
+        card: left.map((number) => `#${number}`).join(", "),
+        why: failed
+          ? "Two tries to start their fix failed today."
+          : `Their fix was given up. It is offered again once ${config.defaultBranch} changes, or tomorrow.`,
+      });
     }
   }
   const reservedFixes = queue.actions.some(

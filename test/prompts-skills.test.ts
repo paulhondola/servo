@@ -372,6 +372,11 @@ describe("skills/ global Orca skills", () => {
     expect(retroSkill).toContain("servo retro audit");
     expect(retroSkill).toContain("servo retro archive");
     expect(retroSkill).toContain("servo retro check-cleanup");
+    // An archive that servo land wrote has no report, and doesn't mean that the retro is done.
+    expect(retroSkill).toContain("`report: null`");
+    expect(readFileSync(join(REPO_ROOT, "skills/servo-deliver/SKILL.md"), "utf8")).toContain(
+      "archived.warning",
+    );
     expect(retroSkill).toContain("servo watch");
     expect(retroSkill).toContain("servo stats");
     expect(retroSkill).toContain("servo prepare retro");
@@ -508,6 +513,19 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
     expect(content).toContain("orca worktree rm");
     expect(content).toContain("wakeAt");
     expect(content).toContain("+5m");
+  });
+
+  test("every text that removes a worktree names it the way Orca accepts", () => {
+    for (const path of [
+      "bot/SOUL.md",
+      "skills/servo-retro/SKILL.md",
+      "skills/servo-phase/SKILL.md",
+      "docs/specs/2026-12-30-milestone-5-design.md",
+    ]) {
+      const text = readFileSync(join(REPO_ROOT, path), "utf8");
+      expect(text, path).toContain("orca worktree rm --worktree ");
+      expect(text, path).not.toMatch(/orca worktree rm <|with `orca worktree rm`/);
+    }
   });
 
   test("every text for Servo's chats sends other PRs through servo merge", () => {
