@@ -507,6 +507,8 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
       "servo next --retry",
       "servo park --item",
       "servo start --now",
+      "`--flaky <issue>`",
+      "`why: flaky-fixed`",
       "`flaky`",
       "`planning: true`",
       "servo unpark",

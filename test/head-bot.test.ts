@@ -103,6 +103,7 @@ describe("the Head's playbook", () => {
       "`failover.active`",
       // servo next names one component, and none once its question is posted.
       "waits for the owner's approval of component",
+      "it waits for that test's fix",
       "`answeredAt`",
       "`rests`",
       '`"ok": true`',

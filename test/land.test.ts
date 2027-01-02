@@ -1083,6 +1083,18 @@ console.log(JSON.stringify({ ok: true }));`,
     }
   }, 15_000);
 
+  test("a PR that CI failed twice while landing takes a fix from main and goes back to CI", () => {
+    const { root, origin } = createRepoWithOrigin();
+    const { doneHead, pr } = setupFastLanding(root);
+    const failed = { head: doneHead, result: "failed", runId: 900, attempt: 2 } as const;
+    save(root, { ...load(root)!, ci: failed });
+    installFakeGh(pr);
+    advanceOriginMain(origin, "test/flaky.ts", "export const fixed = true;\n", "fix the test");
+    expect(land(root).next.step).toBe("publish");
+    expect(load(root)).toMatchObject({ landing: { laps: 1 }, ci: failed });
+    expect(load(root)!.head).not.toBe(doneHead);
+  });
+
   test("ready accepts a conflict that its review has read, and land holds one nobody has", async () => {
     {
       const { root } = createRepoWithOrigin();

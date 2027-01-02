@@ -1947,14 +1947,20 @@ async function main(): Promise<void> {
     }
 
     case "park": {
-      const usage = "Usage: servo park --item <id> --why <text> [--rest].";
-      const rests = rest.at(-1) === "--rest";
-      const [first, item, second, why, ...more] = rests ? rest.slice(0, -1) : rest;
+      const usage = "Usage: servo park --item <id> --why <text> [--rest | --flaky <issue>].";
+      const [first, item, second, why, mode, issue, ...more] = rest;
       requireCondition(
         first === "--item" && item && second === "--why" && why && more.length === 0,
         usage,
       );
-      printJson(runGuarded(root, token, argv, () => park(root, { item, why, rest: rests })));
+      requireCondition(
+        mode === "--flaky" ? /^[1-9]\d*$/.test(issue ?? "") : issue === undefined,
+        usage,
+      );
+      requireCondition(mode === undefined || mode === "--rest" || mode === "--flaky", usage);
+      const flaky = mode === "--flaky" ? Number(issue) : undefined;
+      const options = { item, why, rest: mode === "--rest", flaky };
+      printJson(runGuarded(root, token, argv, () => park(root, options)));
       return;
     }
 

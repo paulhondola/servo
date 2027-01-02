@@ -168,6 +168,8 @@ export interface Run {
   resolved?: string[];
   /** The small bugs that this run fixes with the permission of `[fixes]` instead of an approval. */
   fixes?: number[];
+  /** The flaky test whose fix this run waits for. Counts only while the card waits: `park` sets or clears it. */
+  flaky?: number;
   /** Why only the owner can clear a conflict of this run, whether or not it is resolved yet. */
   ownerConflict?: string;
   dispatches?: RecordedDispatch[];

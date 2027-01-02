@@ -212,6 +212,11 @@ if (args[0] === "repo") {
   process.exit(0);
 }
 const board = JSON.parse(readFileSync(join(dir, "board.json"), "utf8"));
+if (args[0] === "issue" && args[1] === "view") {
+  const { closed } = board.cards.find((card) => card.number === Number(args[2]));
+  console.log(JSON.stringify({ state: closed ? "CLOSED" : "OPEN", closedAt: closed ? "2026-12-31T11:59:00Z" : null }));
+  process.exit(0);
+}
 if (args[0] === "issue") {
   appendFileSync(join(dir, "calls.log"), "bugs\\n");
   if (board.fail === "bugs") {

@@ -406,8 +406,9 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
   },
   {
     name: "park",
-    usage: "servo park --item <id> --why <text> [--rest]",
-    summary: "Set a card aside until its owner answers the question on its Bot item.",
+    usage: "servo park --item <id> --why <text> [--rest | --flaky <issue>]",
+    summary:
+      "Set a card aside until its owner answers the question on its Bot item, or until a flaky test is fixed.",
     requiresClaim: true,
     requiresGitRepo: true,
     mutatesState: true,
@@ -415,6 +416,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       "Releases the worktree's ports, surfaces and landing lock. The claim and the worktree stay.",
       "A waiting card uses no slot, and servo prepare gives it no workers.",
       "--rest is for a card that its owner wants left alone: only servo unpark continues it.",
+      "--flaky <issue> waits for the fix of a known flaky test instead of an answer. servo next starts that fix unless it is under way, and continues the card once the issue is closed or no fix will come. It refuses if [fixes] can't take the issue: then ask the owner.",
     ],
   },
   {
@@ -445,6 +447,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       "--dry-run shows both jobs' next action and why each other card waits. It reserves nothing.",
       "--posted <id> records that an action's question is on its card. An approval question needs --item <n>, so that Servo can read the answer itself. --retry <id> gives a stuck card two new tries.",
       "A reserved fix of small bugs holds for 90 minutes. --release <id> gives it up, so that its slot is free at once.",
+      "A flaky test that a card waits for (servo park --flaky) is fixed first, also beside another fix and after a fresh question. resume then says why: flaky-fixed or flaky-unfixed.",
     ],
   },
   {
