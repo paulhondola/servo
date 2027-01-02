@@ -98,6 +98,7 @@ Write the spec under `paths.specsDir` (default `docs/specs/YYYY-MM-DD-<slug>-des
   - **Must:** mandatory criteria that break configured invariants (`main path`, `data integrity`, `privacy`, `security`, or repo-specific invariants) if missing.
   - **Later:** deferred items with a brief note describing current behavior until built.
   - **Human-Only:** strictly limited to checks requiring **Judgment**, **Access**, or **Consequences** — list the exact category beside each item, and when it is due. **Consequences** checks are always due before the merge. The others are due after it, unless the work must not merge without them: a check before the merge holds the PR until the human answers.
+- Compare each acceptance item with what CI and the repository's rules do today. Word the item to match, or say in it that it changes them.
 
 If the spec changes an architecture decision, update the parent spec and matching rules in the same commit (listing modified rule files on `**Rule files changed:**`).
 

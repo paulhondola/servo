@@ -239,6 +239,12 @@ describe("prompts/ canonical provider-neutral library", () => {
     }
   });
 
+  test("the spec session compares each acceptance item with CI and the repository's rules", () => {
+    expect(readPrompt("skills/servo-phase/SKILL.md")).toMatch(
+      /Compare each acceptance item with what CI and the repository's rules do today\./,
+    );
+  });
+
   test("the merge resolver leaves the wider tests to CI when only generated files conflict", () => {
     expect(readPrompt("prompts/merge-resolver.md")).toMatch(
       /every conflicted file is generated[^\n]*second build[^\n]*lint, format and type checks instead of the targeted tests[^\n]*leave the wider tests to CI/,
