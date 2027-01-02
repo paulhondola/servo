@@ -317,6 +317,8 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
     notes: [
       "Cannot combine --once and --wait.",
       "Exits 0 on pending when --once is passed; exits 1 on failure or pending without --once.",
+      "failing means that a job has failed while others still run. The next step is fix-ci then, unless a review is due first.",
+      "--wait goes on waiting for the whole run when a job has failed. It says pending if the run takes too long.",
       "While landing, review means that the hold reviewers haven't read a resolved conflict or a later fix yet. Without one it says pending until CI has finished.",
     ],
   },

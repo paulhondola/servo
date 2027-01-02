@@ -17,7 +17,17 @@ import { recordApproval } from "../src/core/approvals.ts";
 import { CORE_REVIEWERS } from "../src/core/config.ts";
 import { prepare } from "../src/core/prepare.ts";
 import { review } from "../src/core/review.ts";
-import { load, save, start, status, task, type Landing } from "../src/core/run.ts";
+import {
+  fix,
+  load,
+  round,
+  save,
+  start,
+  status,
+  task,
+  type Finding,
+  type Landing,
+} from "../src/core/run.ts";
 
 interface FakeGhResponse {
   status?: number;
@@ -415,6 +425,131 @@ describe("ci({ once: true })", () => {
       expect(step()).toBe("fix-ci");
     });
   }
+
+  for (const [name, config, options] of [
+    ["servo ci --once", "", { once: true }],
+    ["servo ci", "", { wait: async () => {} }],
+    ["a fast workflow", '[ci]\nfast_workflow = "fast.yml"\n', { once: true }],
+  ] as const) {
+    describe(`a job failed while others still run (${name})`, () => {
+      const fast = name === "a fast workflow";
+      const failing = (attempt = 1) => {
+        const root = createRepoWithOrigin();
+        const { doneHead } = startFastRun(root, config);
+        const pr = makePr({ headRefOid: doneHead });
+        const workflow = (databaseId: number, conclusion: string | null) => ({
+          stdout: JSON.stringify([
+            {
+              databaseId,
+              headSha: doneHead,
+              status: conclusion ? "completed" : "in_progress",
+              conclusion,
+              attempt,
+            },
+          ]),
+        });
+        const jobs = [
+          { name: "unit", status: "completed", conclusion: "failure" },
+          { name: "macos", status: "in_progress", conclusion: null },
+        ];
+        const check = async () => {
+          installFakeGh({
+            "pr list": [{ stdout: JSON.stringify([pr]) }],
+            "pr view": [{ stdout: JSON.stringify(pr) }],
+            "run list": [workflow(800, null), ...(fast ? [workflow(801, "failure")] : [])],
+            "run view": [{ stdout: JSON.stringify({ jobs }) }],
+          });
+          return (await ci(root, options)).result;
+        };
+        return { root, doneHead, pr, check, step: () => status(root, () => pr)?.next };
+      };
+      const blocker: Finding = {
+        severity: "blocker",
+        role: "testing",
+        where: "src/feature.ts:1",
+        problem: "Broken assertion",
+        breaks: ["main path"],
+      };
+      const reviewed = (head: string) => ({
+        head,
+        mergeBase: head,
+        coverage: [],
+        findings: [blocker],
+      });
+      const runId = fast ? 801 : 800;
+
+      test("the fix can start once the review is recorded, and not before", async () => {
+        const { root, doneHead, pr, check, step } = failing(2);
+        expect(await check()).toBe("failing");
+        expect(step()).toEqual({ step: "ci" });
+        expect(() => prepare(root, { step: "fix-ci", findPr: () => pr })).toThrow(/at step "ci"/);
+
+        save(root, { ...load(root)!, review: reviewed(doneHead) });
+        expect(await check()).toBe("failing");
+        expect(step()).toEqual({ step: "fix-ci", runId, attempt: 2, blockers: [blocker] });
+        expect(prepare(root, { step: "fix-ci", findPr: () => pr }).step).toBe("fix-ci");
+
+        // The pushed fix starts over with its own CI run, and has used one round.
+        round(root, "ci");
+        const fixed = commitFile(root, "src/feature.ts", "export const value = 2;\n", "fix");
+        fix(root);
+        expect(load(root)!.rounds.ci.heads).toEqual([doneHead]);
+        expect(status(root, () => ({ ...pr, headRefOid: fixed }))?.next).toEqual({ step: "ci" });
+      });
+
+      test("it takes back no recorded pass", async () => {
+        const { root, doneHead, check } = failing();
+        const passed = { head: doneHead, result: "passed", runId: 799, attempt: 1 } as const;
+        save(root, { ...load(root)!, review: reviewed(doneHead), ci: passed });
+        await check();
+        expect(load(root)!.ci).toEqual(passed);
+      });
+
+      test("while landing, the fix counts as the one for CI", async () => {
+        const { root, doneHead, check, step } = failing();
+        const landing = { reviewed: doneHead, laps: 1, fixed: [] };
+        save(root, { ...load(root)!, landing });
+        await check();
+        expect(step()).toEqual({ step: "fix-ci", runId, attempt: 1 });
+        commitFile(root, "src/feature.ts", "export const value = 2;\n", "fix");
+        expect(fix(root).landing?.fixed).toEqual(["ci"]);
+      });
+    });
+  }
+
+  test("servo ci --wait waits for the whole run when a job has failed, because only a finished run can be rerun", async () => {
+    const root = createRepoWithOrigin();
+    const { doneHead } = startFastRun(root);
+    const entry = (conclusion: string | null) => ({
+      stdout: JSON.stringify([
+        {
+          databaseId: 810,
+          headSha: doneHead,
+          status: conclusion ? "completed" : "in_progress",
+          conclusion,
+          attempt: 1,
+        },
+      ]),
+    });
+    installFakeGh({
+      "pr list": [{ stdout: JSON.stringify([makePr({ headRefOid: doneHead })]) }],
+      "run list": [entry(null), entry(null), entry("failure")],
+      "run view": [
+        {
+          stdout: JSON.stringify({
+            jobs: [
+              { name: "unit", status: "completed", conclusion: "failure" },
+              { name: "macos", status: "in_progress", conclusion: null },
+            ],
+          }),
+        },
+      ],
+    });
+    let waits = 0;
+    const outcome = await ci(root, { whole: true, wait: async () => void waits++ });
+    expect(outcome).toEqual({ result: "failed", runId: 810, attempt: 1 });
+    expect(waits).toBe(2);
+  });
 
   test("ci({ once: true }) records passed or failed when primary workflow completed", async () => {
     const passRoot = createRepoWithOrigin();
