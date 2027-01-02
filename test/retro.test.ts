@@ -2172,6 +2172,50 @@ describe("a retro report merged before it is archived", () => {
 });
 
 describe("checkCleanup & hardened removeWorkspace (7-point teardown gate)", () => {
+  afterEach(() => {
+    restoreFakeGh();
+  });
+
+  test("the cleanup check ignores what an install or a test run makes again, and nothing else", () => {
+    const { main, wt, pr } = setupMergedWorktreeRun({ phase: "caches", prNumber: 520 });
+    installFakeGh({ "520": pr });
+    const caches = [
+      ".venv/bin/python",
+      "apps/ui/node_modules/a/index.js",
+      "bench/__pycache__/a.pyc",
+      ".pytest_cache/x",
+      ".ruff_cache/x",
+      ".import_linter_cache/a.json",
+      "apps/ui/.svelte-kit/x",
+      "docs/.DS_Store",
+    ];
+    commitFile(
+      wt,
+      ".gitignore",
+      ".venv/\nnode_modules/\n__pycache__/\n.pytest_cache/\n.ruff_cache/\n.import_linter_cache/\n.svelte-kit/\n.DS_Store\nbench/results/\n.env\n",
+      "ignore",
+    );
+    archiveRun(wt);
+    for (const path of caches) {
+      writeRel(wt, path, "x\n");
+    }
+    expect(checkCleanup(main, "caches")).toMatchObject({
+      ok: true,
+      nextAction: `orca worktree rm --worktree path:${realpathSync(wt)}`,
+    });
+
+    writeRel(wt, "bench/results/run.json", "{}\n");
+    expect(() => checkCleanup(main, "caches")).toThrow("(bench/results/run.json)");
+    rmSync(join(wt, "bench/results"), { recursive: true });
+    writeRel(wt, ".env", "SECRET=1\n");
+    expect(() => checkCleanup(main, "caches")).toThrow("(.env)");
+  });
+
+  test("a finished run without an archive is still refused", () => {
+    const { main } = setupMergedWorktreeRun({ phase: "unsaved", prNumber: 521 });
+    expect(() => checkCleanup(main, "unsaved")).toThrow(/unarchived/);
+  });
+
   test("enforces all 7 teardown invariants and passes when every gate holds", () => {
     const { root: main } = createRepoWithOrigin();
     const wsHome = makeTempDir("servo-cleanup-ws-");

@@ -621,7 +621,8 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       {
         name: "check-cleanup",
         usage: "servo retro check-cleanup <phase>",
-        summary: "Verify all 7 teardown invariants before removing a phase worktree.",
+        summary:
+          "Verify all 7 teardown invariants before removing a phase worktree. Ignored files that an install, a build or a test run makes again don't count.",
         flags: [],
       },
     ],

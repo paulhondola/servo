@@ -32,6 +32,17 @@ export interface PhaseWorkspace {
 const STATE_DIR_NAME = "servo-delivery";
 const PHASE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_PHASE_LENGTH = 64;
+/** Only names that an install, a build or a test run makes again, because their contents may be lost. */
+const REMADE = new Set([
+  ".venv",
+  "node_modules",
+  "__pycache__",
+  ".pytest_cache",
+  ".ruff_cache",
+  ".import_linter_cache",
+  ".svelte-kit",
+  ".DS_Store",
+]);
 
 function validatePhaseSlug(phase: string): void {
   requireCondition(
@@ -215,6 +226,14 @@ function findArchiveEntry(
 ): { detail: string } | null {
   const match = readArchiveMatches(root, phase, branchKinds)[0];
   return match ? { detail: match.detail } : null;
+}
+
+/** Whether a local branch is called `name`, or its phase is archived and so can't be registered. */
+export function isBranchTaken(root: string, name: string, branchKinds: readonly string[]): boolean {
+  return (
+    git(root, "for-each-ref", `refs/heads/${name}`).length > 0 ||
+    findArchiveEntry(root, parsePhaseName(name, branchKinds).phase, branchKinds) !== null
+  );
 }
 
 /**
@@ -747,18 +766,12 @@ export function validateWorkspaceRemoval(fromRoot: string, phase: string): Clean
     `Phase "${phase}" has uncommitted changes and cannot be removed.`,
   );
 
-  // 4. Zero ignored untracked files.
-  const ignored = git(
-    resolvedTarget,
-    "ls-files",
-    "--others",
-    "--ignored",
-    "--exclude-standard",
-    "--directory",
-  )
+  // 4. Zero ignored untracked files, apart from what comes back by itself. They are listed one by
+  // one, because git names a folder of nothing but caches by its parent.
+  const ignored = git(resolvedTarget, "ls-files", "--others", "--ignored", "--exclude-standard")
     .split("\n")
     .map((entry) => entry.trim())
-    .filter(Boolean);
+    .filter((entry) => entry && !entry.split("/").some((part) => REMADE.has(part)));
   requireCondition(
     ignored.length === 0,
     `Phase "${phase}" has ignored untracked files (${ignored.slice(0, 5).join(", ")}) and cannot be removed.`,
@@ -847,7 +860,7 @@ export function validateWorkspaceRemoval(fromRoot: string, phase: string): Clean
     worktreePath: resolvedTarget,
     branch: workspace.branch,
     archivePath: matchedArchive?.path ?? null,
-    nextAction: `orca worktree rm ${phase}`,
+    nextAction: `orca worktree rm --worktree path:${resolvedTarget}`,
   };
 }
 

@@ -26,7 +26,12 @@ import {
 } from "./queue.ts";
 import { withReadableResourcesDb, withWritableResourcesDb } from "./resources.ts";
 import { load } from "./run.ts";
-import { listWorkspaces, worktreesByBranch, type PhaseWorkspace } from "./workspace.ts";
+import {
+  isBranchTaken,
+  listWorkspaces,
+  worktreesByBranch,
+  type PhaseWorkspace,
+} from "./workspace.ts";
 
 /** Orca wakes the chat that asked. Only an answer older than this woke nobody. */
 const ANSWER_MS = 10 * 60_000;
@@ -606,7 +611,16 @@ function candidates(
         ),
     );
     const prefix = config.branchKinds.includes("fix") ? "fix" : kind;
-    const free = bugs.find((bug) => !byBranch.has(`${prefix}/bugs-${bug.number}`)) ?? bugs[0];
+    const freeBranch = (): string => {
+      const isFree = (name: string): boolean => !isBranchTaken(root, name, config.branchKinds);
+      const names = bugs.map((bug) => `${prefix}/bugs-${bug.number}`);
+      let name = names.find(isFree);
+      for (let suffix = 2; name === undefined; suffix += 1) {
+        const numbered = `${names[0]}-${suffix}`;
+        name = isFree(numbered) ? numbered : undefined;
+      }
+      return name;
+    };
     return {
       kind: "fix",
       key: `${FIX_PREFIX}${bugs.map((bug) => bug.number).join(",")}`,
@@ -618,7 +632,7 @@ function candidates(
         action: "fix",
         card: `${FIX_KEY}, #${bugs[0].number}`,
         bugs: [...bugs],
-        branch: left?.branch ?? `${prefix}/bugs-${free.number}`,
+        branch: left?.branch ?? freeBranch(),
         worktree: left?.root ?? null,
       }),
     };

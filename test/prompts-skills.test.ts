@@ -471,6 +471,19 @@ describe("bot/SOUL.md and setup botSoulPath", () => {
     expect(content).toContain("+5m");
   });
 
+  test("every text that removes a worktree names it the way Orca accepts", () => {
+    for (const path of [
+      "bot/SOUL.md",
+      "skills/servo-retro/SKILL.md",
+      "skills/servo-phase/SKILL.md",
+      "docs/specs/2026-12-30-milestone-5-design.md",
+    ]) {
+      const text = readFileSync(join(REPO_ROOT, path), "utf8");
+      expect(text, path).toContain("orca worktree rm --worktree ");
+      expect(text, path).not.toMatch(/orca worktree rm <|with `orca worktree rm`/);
+    }
+  });
+
   test("every text for Servo's chats sends other PRs through servo merge", () => {
     for (const path of [
       "bot/SOUL.md",

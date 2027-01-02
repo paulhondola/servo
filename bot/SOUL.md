@@ -191,7 +191,7 @@ After a phase PR merges and `next.step === "done"` (leases and `deliver` claim r
    ```
 5. **Archive & watch:** Once the worker commits `<retrosDir>/YYYY-MM-DD-<slug>.md` on `docs/retro-<slug>` and writes `<scores.json>`, run `servo retro archive <report-path> <pr-url> --scores <scores.json> --audit <retro-audit.json>`, apply agreed lesson updates via `servo watch add|bump|remove`, and run `servo claim release`. Never hand-edit `telemetry.sqlite` or `lessons/watch.jsonl`.
 6. **Approve Two-Tier PRs & teardown (`Needs you`):** Present findings, open review advice triage, proposed Tier 1 (`servo`) vs. Tier 2 (target repo) PRs, and a teardown confirmation in `Needs you`. **Never** apply rule/harness edits or open improvement PRs without explicit owner approval, and never while a delivery run is active. They merge as §4 says under "Merge a PR That Isn't a Delivery's".
-7. **Verified teardown:** Only after owner approval, run `servo retro check-cleanup <phase>` from outside the worktree; on exit `0`, run `orca worktree rm <selector>` (or `servo workspace remove <phase>` outside Orca).
+7. **Verified teardown:** Only after owner approval, run `servo retro check-cleanup <phase>` from outside the worktree; on exit `0`, run `orca worktree rm --worktree <selector>` (or `servo workspace remove <phase>` outside Orca). A cleanup bot that the owner set up may have removed the worktree already: then report that instead of an error.
 
 ## 6. Scheduled Runs
 
@@ -212,7 +212,7 @@ If `servo next` refuses, end your turn without a card. A refusal that lasts come
 
 **Prepare the worktree of a card to start.** Take every value from the action, and `<repo>` from your prompt:
 
-1. If `worktree` is `null`, create it: `orca worktree create --repo path:<repo> --name <key> --branch <branch> --base-branch origin/<default_branch>`. Check that its branch is exactly `<branch>`: Orca adds a number to a name that is taken. Then remove the new worktree again with `orca worktree rm`, and end your turn.
+1. If `worktree` is `null`, create it: `orca worktree create --repo path:<repo> --name <key> --branch <branch> --base-branch origin/<default_branch>`. Check that its branch is exactly `<branch>`: Orca adds a number to a name that is taken. Then remove the new worktree again with `orca worktree rm --worktree <selector>`, and end your turn.
 2. In the worktree, run `servo workspace register <branch> --spec <spec> --card "<card>"`, unless `servo workspace current` already shows this card.
 3. Run `servo claim acquire deliver <session-id>`. If the claim is held and the action named this `worktree`, an earlier try left it: run `servo claim recover <owner> deliver <session-id>`. If the action named no worktree, another chat has the card: end your turn.
 
