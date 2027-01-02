@@ -113,7 +113,7 @@ All roles, their briefs, required skills, coverage rules, blockers and scores st
 
 ## 6. The coordinator on Sonnet
 
-No code. After both PRs are merged, and with Paul's yes: `orca bot set --bot Servo --model sonnet`. `docs/spec.md` and the README name Sonnet as the coordinator's model.
+No code. After both PRs are merged, and with Paul's yes: `orca bot set --bot Servo --model sonnet`, and the scheduled job "Servo: next" goes back to the bot's own agent (`--agent bot`), because it starts the delivery chats with an agent setting of its own. `docs/spec.md` and the README name Sonnet as the coordinator's model.
 
 ## 7. Did it work?
 

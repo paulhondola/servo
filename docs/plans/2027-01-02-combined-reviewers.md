@@ -84,7 +84,7 @@ test("reviewer groups", () => {
 
 ```ts
 test("a combined brief holds the protocol once, and each role's brief, skills and blockers", () => {
-  // [skills.required] reviewer_testing = ["ponytail-review"]; initial review
+  // [skills.required] reviewer_testing and [skills.recommended] reviewer_requirements = ["ponytail-review"]; initial review
   const both = dispatchFor("requirements:testing");
   const brief = readFileSync(both.specFile, "utf8");
   expect(brief.split("# Review Protocol")).toHaveLength(2);
@@ -109,7 +109,7 @@ test("roles of a group with different agents run apart", () => {
 });
 
 test("open blockers of a combined worker stand under their own role", () => {
-  // same head reviewed before, so both roles are due again at scope "full", with one open blocker of `testing`
+  // same head reviewed before, so both roles are due again at scope "full"; one open blocker of `testing`; `ci: null`, or the next step is fix-review
   expect(readFileSync(dispatchFor("requirements:testing").specFile, "utf8")).toContain(
     "Prior Open Blockers for `testing`",
   );
@@ -160,15 +160,15 @@ test("open blockers of a combined worker stand under their own role", () => {
 **Files:**
 
 - Modify: `src/core/retro.ts` (`tieClaims`)
-- Documents: `docs/spec.md` (Layer 3 audit)
-- Test: `test/retro.test.ts` (`describe("auditRetro claim matching")`)
+- Prompt and documents: `prompts/retro.md`, `docs/spec.md` (Layer 3 audit)
+- Test: `test/prompts-skills.test.ts`, `test/retro.test.ts` (`describe("auditRetro claim matching")`)
 
 **Interfaces:**
 
 - Consumes: `rolesOf(role: string): string[]` from `src/core/review.ts`.
 - Produces: no new names. A combined worker has one audit row, whose `role` is the joined name.
 
-- [ ] **Step 1: Write the failing tests** with the helpers of that block. `reviewedBoth(at, a, b)` is a `review` event whose coverage has `requirements` with status `a` and `testing` with status `b`.
+- [ ] **Step 1: Write the failing tests** with the helpers of that block. `reviewedBoth(at, a, b)` is a `review` event whose coverage has `requirements` with status `a` and `testing` with status `b`. Each `auditHistory` call takes about a second, so give both tests a timeout of `20_000`.
 
 ```ts
 test("a combined worker answers for the claims of all its roles", () => {
@@ -210,9 +210,11 @@ Write the second test out with the same helpers.
 
 - [ ] **Step 4: Run** `bun test test/retro.test.ts`. Expected: PASS, including every older test of that block.
 
-- [ ] **Step 5: Run** the full checks of Task 1, Step 10. Expected: all pass.
+- [ ] **Step 5: Keep the scores per role.** Nothing refuses a score for a joined name, and it would split the statistics. `prompts/retro.md` gets: "A worker whose role is several names joined by `:` held all of these roles. Score each role on its own, and never use the joined name in `<scores.json>`." `test/prompts-skills.test.ts` checks that line.
 
-- [ ] **Step 6: Commit** as `feat: the retro audit follows workers with several roles`.
+- [ ] **Step 6: Run** the full checks of Task 1, Step 10. Expected: all pass.
+
+- [ ] **Step 7: Commit** as `feat: the retro audit follows workers with several roles`.
 
 ---
 
@@ -271,12 +273,12 @@ test("from the second recheck on, only the first checker checks", () => {
 
 The first step belongs to the PR. The others run after its merge, in this order, and each needs Paul's yes.
 
-- [ ] **Step 1: Documents.** `docs/spec.md` (default routing in §1) and `README.md` (bot setup) name Sonnet as the coordinator's model, with both commands: `orca bot set --bot Servo --model sonnet`, and `--model opus` to go back. Run the full checks, commit as `docs: the coordinator runs on Sonnet`, and open the PR.
+- [ ] **Step 1: Documents.** `docs/spec.md` (default routing in §1) and `README.md` (bot setup) name Sonnet as the coordinator's model, with both commands: `orca bot set --bot Servo --model sonnet`, and `--model opus` to go back. In the README, the create command of the job "Servo: next" loses its `--agent <default>`, which would override the bot's model, and the text says that the bot itself runs on `[agents].default`. Run the full checks, commit as `docs: the coordinator runs on Sonnet`, and open the PR.
 
 - [ ] **Step 2: Update the running factory:** `git -C ~/Developer/servo pull --ff-only` after the merge. Runs in progress get combined reviewers with their next review, because the default groups are part of Servo.
 
 - [ ] **Step 3: Groundly's config.** Open a PR in Groundly with the `groups` and `max_parallel = 5` of Task 1, Step 9. Paul merges it by hand, because `.servo/config.toml` is a protected file. It counts for runs that start after it.
 
-- [ ] **Step 4: The model.** Run `orca bot set --bot Servo --model sonnet` and check it with `orca bot show`.
+- [ ] **Step 4: The model.** Run `orca bot set --bot Servo --model sonnet`. The job "Servo: next" starts the delivery chats and has an agent of its own, so also run `orca automations edit <its id> --agent bot`. From then on one `orca bot set` switches both ways. The backup job keeps its agent. After the next run that started a chat, `orca automations runs --id <its id> --json` must name a Sonnet model in `usage.model`.
 
-- [ ] **Step 5: Remember the check.** Save a memory with the date, the numbers in §7 of the design, and where the cost scripts are. After five full cards, run them and report the table of §7 to Paul.
+- [ ] **Step 5: Remember the check.** Copy the cost scripts from the scratch folder of the chat that wrote the report to `~/.local/share/servo-token-usage/` and replace their `/tmp/tok` paths. Save a memory with the date, the numbers in §7 of the design and that folder. Each of the next five full cards needs a retrospective before its worktree is removed, because missed findings and later bugs are recorded only there. Then report the table of §7 to Paul.

@@ -15,7 +15,7 @@
 - No runtime dependencies. No mutating Orca command in `src/`. JSON on stdout, one refusal line on stderr with exit `1`.
 - Only `src/adapters/` starts external processes. Tests run offline with real git repositories, never call the real `codegraph`, and never read or write `~/.local/state/servo` or `~/.claude`.
 - Each task changes its documents in the same commit as its code. Comments say what must hold, never what changed.
-- Start from `origin/main` after PR #32 (`feat/history-and-cleanup`) is merged: it rewrites the cleanup check that Tasks 1 and 2 extend.
+- Start from `origin/main` at `200cb9a` or later. It has the cleanup check of PR #32, which Tasks 1 and 2 extend.
 - Work in a worktree of its own. The running factory uses the checkout `~/Developer/servo`, so don't edit or switch branches there.
 
 ## Decisions beyond the spec
@@ -83,7 +83,7 @@ test("a missing index is built, an existing one is refreshed", () => {
   refreshIndex(root, fake(calls));
   writeFileSync(join(root, ".codegraph", "codegraph.db"), "x");
   refreshIndex(root, fake(calls));
-  expect(calls).toEqual([["init"], ["sync", "--quiet"]]);
+  expect(calls).toEqual([["init"], ["sync"]]);
 });
 
 test("a failure names its cause", () => {
@@ -96,7 +96,7 @@ test("a failure names its cause", () => {
 
 - [ ] **Step 2: Run** `bun test test/codegraph.test.ts`. Expected: FAIL, the module doesn't exist.
 
-- [ ] **Step 3: Implement the adapter.** The default runner uses `Bun.spawnSync(["codegraph", ...args], { cwd: root, stdin: "ignore", timeout })` with 120 s for `init` and 60 s for `sync`. A program that isn't found gives `codegraph is not installed`, a timeout `codegraph <command> took longer than <n> s`, and an exit code other than 0 `codegraph <command> failed: <first line of stderr or stdout>`. Trailing periods and terminal colors are removed from that line.
+- [ ] **Step 3: Implement the adapter.** The default runner uses `Bun.spawnSync(["codegraph", ...args], { cwd: root, stdin: "ignore", timeout })` with 120 s for `init` and 60 s for `sync`. A program that isn't found gives `codegraph is not installed`, a timeout `codegraph <command> took longer than <n> s`, and an exit code other than 0 `codegraph <command> failed: <cause>`. The cause is the first line of stderr and then stdout that contains `Failed`, else the first line that isn't empty, without colors, leading symbols and trailing periods: `init` prints a banner before its error. Never pass `--quiet`, because then a failing `sync` prints nothing.
 
 - [ ] **Step 4: Run** the same command. Expected: PASS.
 
@@ -160,7 +160,7 @@ test("the index doesn't block the removal of a worktree, other ignored files do"
   - In `validateWorkspaceRemoval`, gate 4 also skips entries that start with `.codegraph/` if `usesCodegraph(resolvedTarget)`.
   - `servo init` and `servo workspace register` print the workspace as today. In an opted-in repo they add `codegraph: "ready"`, or `codegraph: "missing"` with `warning: "<cause>"`. The index is built after the phase lock is released, and a failure never changes the exit code.
 
-- [ ] **Step 8: Check the CLI from outside.** Add one test to `test/cli-e2e.test.ts`: `servo init feat/x` in an opted-in repo, with a fake `codegraph` script first in `PATH` that appends its arguments to a file. Expect exit `0`, `codegraph: "ready"` and the line `init`. A second run with a script that exits `1` and prints `disk full` gives exit `0`, `codegraph: "missing"` and a `warning` that contains `disk full`.
+- [ ] **Step 8: Check the CLI from outside.** Add one test to `test/cli-e2e.test.ts`: `servo init feat/x` in an opted-in repo, with a fake `codegraph` script first in `PATH` that appends its arguments to a file. Expect exit `0`, `codegraph: "ready"` and the line `init`. A second run with a script that exits `1` after printing `┌  Initializing CodeGraph` and `■  Failed: disk full` gives exit `0`, `codegraph: "missing"` and a `warning` that contains `disk full`. Repeat both cases with `servo workspace register feat/y` in a worktree made with `git worktree add`, because that is how Orca's worktrees arrive.
 
 - [ ] **Step 9: Update the documents.** `docs/spec.md`: a repo opts in by tracking `.codegraph/`, what `init`, `register` and `prepare` do, the exception in the cleanup check, `codegraph.ts` in the tree. `AGENTS.md`: add `codegraph` to the process boundaries of `src/adapters/`. `README.md`: one paragraph on opting in (`codegraph init`, then commit `.codegraph/.gitignore`).
 
@@ -174,8 +174,8 @@ test("the index doesn't block the removal of a worktree, other ignored files do"
 
 **Files:**
 
-- Create: `src/core/lean.ts`, `test/lean.test.ts`
-- Modify: `src/core/config.ts` (`ServoAgentsConfig`, defaults, parsing), `src/core/prepare.ts` (`PrepareManifest`, `prepare`), `src/core/workspace.ts` (gate 4)
+- Create: `src/core/lean.ts`, `test/lean.test.ts`, `test/preload.ts`
+- Modify: `src/core/config.ts` (`ServoAgentsConfig`, defaults, parsing), `src/core/prepare.ts` (`PrepareManifest`, `prepare`), `src/core/workspace.ts` (gate 4), `bunfig.toml`
 - Documents: `docs/spec.md` (§3 defaults, `prepare`, cleanup, file tree), `AGENTS.md`, `README.md`, `skills/servo-deliver/SKILL.md`, `examples/groundly.config.toml`
 - Test: also `test/config.test.ts`, `test/prepare.test.ts`, `test/workspace-claim.test.ts`
 
@@ -259,10 +259,10 @@ The three cases of `test.each`: a repo without the ignore line and with `git con
 
 - [ ] **Step 4: Run** the same command. Expected: PASS.
 
-- [ ] **Step 5: Write the failing tests for its callers.**
+- [ ] **Step 5: Write the failing tests for its callers.** Every fixture here commits a `.gitignore` with `.claude/settings.local.json` (in `workspace-claim.test.ts` on `main`, and pushed), because CI has no global ignore file. The `prepare` tests run in a linked worktree.
 
 ```ts
-// test/prepare.test.ts, with CLAUDE_CONFIG_DIR set to a temporary folder in beforeEach for the whole file
+// test/prepare.test.ts
 test("prepare writes lean settings, and warns when it leaves a file alone", () => {
   expect(prepare(root).warnings).toEqual([]);
   expect(existsSync(join(root, ".claude/settings.local.json"))).toBe(true);
@@ -283,11 +283,15 @@ test("Servo's own settings file doesn't block a removal, a changed one does", ()
 });
 ```
 
+One more `prepare` test: in the primary checkout nothing is written and `warnings` is `[]`.
+
+No test may read the real `~/.claude`, and `prepare` runs in several files. So `bunfig.toml` gets `[test] preload = ["./test/preload.ts"]`, which sets `CLAUDE_CONFIG_DIR` to an empty temporary folder. `lean.test.ts` overrides it.
+
 `test/config.test.ts`: the default is `true`, `lean_workers = false` is read, and a string is refused with `agents.lean_workers`.
 
 - [ ] **Step 6: Run** `bun test test/prepare.test.ts test/workspace-claim.test.ts test/config.test.ts`. Expected: the new tests FAIL.
 
-- [ ] **Step 7: Implement.** `prepare` calls `writeLeanSettings(root, stateDirectory(root))` right after the index, if `config.agents.leanWorkers`, for every agent, because failover can change the agent later. Gate 4 skips `LEAN_SETTINGS_PATH` if `isLeanSettings` holds.
+- [ ] **Step 7: Implement.** `prepare` calls `writeLeanSettings(root, stateDirectory(root))` right after the index, if `config.agents.leanWorkers` and `root` is a linked worktree (`gitDir(root) !== commonGitDir(root)`), so that Paul's chats in the primary checkout keep their plugins. It does so for every agent, because failover can change the agent later. Gate 4 skips `LEAN_SETTINGS_PATH` if `isLeanSettings` holds.
 
 - [ ] **Step 8: Update the documents.** `docs/spec.md` gets the list of settings and the four rules (own file only, ignored only, no symlinks, never blocks). `skills/servo-deliver/SKILL.md`: tell the owner about `warnings` once and go on; in Worktree Chat mode, `AskUserQuestion`, `Agent` and the plugins are gone after the first `servo prepare`, so ask in plain text. `README.md` and `examples/groundly.config.toml`: `lean_workers`. `AGENTS.md`: Servo's only file in a worktree besides the index is this one, and it never replaces a file that it didn't write.
 
@@ -307,7 +311,7 @@ test("Servo's own settings file doesn't block a removal, a changed one does", ()
 
 **Interfaces:**
 
-- Produces: in `RetroAuditResult`, each dispatch gets `codegraph: { mcp: number; shell: number } | null` (`null`: the transcript couldn't be read in full), and the result gets `codegraph: { used: number; unused: number; unknown: number }`, counted in workers.
+- Produces: in `RetroAuditResult`, each dispatch gets `codegraph: { mcp: number; shell: number } | null` (`null`: the transcript couldn't be read in full), and the result gets `codegraph: { used: number; unused: number; unknown: number }`, counted in workers of the steps `task`, `check-plan` and `review`, for which the design sets its limit of one half.
 
 - [ ] **Step 1: Write the failing tests** in the `describe("auditRetro claim matching")` block of `test/retro.test.ts`. Extend `auditHistory` with an optional `transcripts: Record<dispatchId, object[]>` that replaces a worker's rows, and `prepared` with an optional list of required skills.
 
@@ -336,6 +340,7 @@ test("counts CodeGraph calls per worker, also for workers without skills", () =>
         ],
       },
       call("Bash", { command: "codegraph sync" }),
+      call("ToolSearch", { query: "codegraph explore" }),
     ],
   });
   expect(result.dispatches.map((d) => [d.dispatchId, d.codegraph])).toEqual([
@@ -348,11 +353,11 @@ test("counts CodeGraph calls per worker, also for workers without skills", () =>
 });
 ```
 
-Two more tests: a worker without a recorded dispatch has `codegraph: null` and counts as `unknown`; and the existing test of a truncated transcript whose full text comes from the local session (`resolves full local transcript via orca search`) also gets one local line `{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"mcp__codegraph__codegraph_explore","input":{"query":"x"}}]}}` and expects `mcp: 1`. When no local session exists there, it expects `null`.
+More tests: an Antigravity worker with the local line `{"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"\"codegraph\"","ToolName":"\"codegraph_explore\"","Arguments":"{}"}}]}` has `mcp: 1`; a `ci-fixer` has its own count but isn't in the totals; a worker without a recorded dispatch has `codegraph: null` and counts as `unknown`; and the existing test of a truncated transcript whose full text comes from the local session (`resolves full local transcript via orca search`) also gets one local line `{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"mcp__codegraph__codegraph_explore","input":{"query":"x"}}]}}` and expects `mcp: 1`. When no local session exists there, it expects `null`.
 
 - [ ] **Step 2: Run** `bun test test/retro.test.ts`. Expected: the new assertions FAIL.
 
-- [ ] **Step 3: Implement.** A helper `countCodegraphCalls(entries: readonly OrcaTranscriptEntry[]): { mcp: number; shell: number }` parses each `raw` as JSON and walks it for tool calls: objects with a string `name` and an object `input`, `args` or `arguments`. It doesn't parse strings inside, so quoted calls in tool results don't count. A name that ends in `codegraph_explore` is `mcp`. Any other call whose serialized input matches `/\bcodegraph explore\b/` is `shell`. Entries with a role in `NON_EVIDENCE_ROLES` are skipped. In `auditRetro`, rows without skills no longer end the loop early. They are read and reported with `skills: []`, but stay out of `dispatchesAudited`.
+- [ ] **Step 3: Implement.** A helper `countCodegraphCalls(entries: readonly OrcaTranscriptEntry[]): { mcp: number; shell: number }` parses each `raw` as JSON and walks it for tool calls: objects with a string `name` and an object `input`, `args` or `arguments`. It doesn't parse strings inside, so quoted calls in tool results don't count. `mcp` is a name that ends in `codegraph_explore`, or `call_mcp_tool` whose `ToolName` contains it. `shell` is a call whose `command` or `CommandLine` matches `/\bcodegraph explore\b/`. An entry whose `raw` isn't JSON has no calls. Entries with a role in `NON_EVIDENCE_ROLES` are skipped. In `auditRetro`, rows without skills no longer end the loop early. They are read and reported with `skills: []`, but stay out of `dispatchesAudited`.
 
 - [ ] **Step 4: Show it to the retro worker.** `formatRetroContext` prints `codegraph` under the audit summary. `prompts/retro.md` gets one line: report how many workers called CodeGraph, and name the roles that didn't. Extend the existing test `embeds auditRetro() Layer 3 summary counts` by the printed counts.
 
@@ -374,11 +379,11 @@ This needs Orca and costs one short Claude session. It changes nothing in Servo 
 
 - [ ] **Step 4: Read its session file** under `~/.claude/projects/` and compare:
 
-  | Expected                                                                                       | Otherwise                                         |
-  | ---------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-  | first request: `input + cache_read + cache_creation` at most 25,000 tokens plus the spec's own | find what is still loaded, and fix Task 2         |
-  | no `advisor` among its tools, and no `advisor_message` in `usage.iterations`                   | fix the setting                                   |
-  | it read the skill's file, and called `mcp__codegraph__codegraph_explore`                       | fix the rule's text or the setting that blocks it |
+  | Expected                                                                     | Otherwise                                         |
+  | ---------------------------------------------------------------------------- | ------------------------------------------------- |
+  | first request: `input + cache_read + cache_creation` at most 25,000 tokens   | find what is still loaded, and fix Task 2         |
+  | no `advisor` among its tools, and no `advisor_message` in `usage.iterations` | fix the setting                                   |
+  | it read the skill's file, and called `mcp__codegraph__codegraph_explore`     | fix the rule's text or the setting that blocks it |
 
 - [ ] **Step 5: Clean up.** `git status --short` and `git log origin/main..` in the throwaway worktree must be empty. Then `orca worktree rm --worktree path:<path>` and delete its branch.
 
