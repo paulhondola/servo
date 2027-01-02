@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 import { git, head } from "../src/adapters/git.ts";
 import { recordApproval } from "../src/core/approvals.ts";
 import { update } from "../src/core/land.ts";
-import { LEAN_SETTINGS_PATH } from "../src/core/lean.ts";
+import { LEAN_SETTINGS_PATH, writeLeanSettings } from "../src/core/lean.ts";
 import { park } from "../src/core/park.ts";
 import {
   parseAgentSpec,
@@ -268,6 +268,19 @@ describe("lean settings", () => {
     expect(again.warnings).toEqual([expect.stringContaining("isn't Servo's")]);
     expect(again.batches.flat()).toHaveLength(1);
     expect(readFileSync(join(worktree, LEAN_SETTINGS_PATH), "utf8")).toBe("{}");
+  });
+
+  test("lean_workers = false takes back the file that Servo wrote, but not a changed one", () => {
+    const worktree = startInWorktree("[agents]\nlean_workers = false\n");
+    const file = join(worktree, LEAN_SETTINGS_PATH);
+    expect(writeLeanSettings(worktree, stateDirectory(worktree))).toBeNull();
+    expect(prepare(worktree).warnings).toEqual([]);
+    expect(existsSync(file)).toBe(false);
+
+    expect(writeLeanSettings(worktree, stateDirectory(worktree))).toBeNull();
+    writeFileSync(file, "{}");
+    expect(prepare(worktree).warnings).toEqual([]);
+    expect(readFileSync(file, "utf8")).toBe("{}");
   });
 
   test("lean_workers = false writes nothing", () => {

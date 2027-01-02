@@ -340,7 +340,7 @@ To enforce external engineering and UI skills (such as `superpowers`, `mattpococ
    - `servo task <n>` requires matching structured skill evidence in the task note/commit message for `required` implementer skills (e.g., failing-then-passing test proof for TDD, desktop/mobile viewport evidence for `implementer_ui`), refusing acceptance when missing.
 3. **Layer 3 — Transcript Attestation Audit (`/retro`):**
    - Rather than slowing active workers with real-time transcript parsing, `/retro` compares the resolved `SKILL.md` paths injected by `servo prepare` (logged in `<slug>.jsonl`) against each worker's Orca transcript (`orca orchestration worker-read --source transcript`) to flag fake attestations (skills claimed in reports but never read or invoked) and track whether required skills actually reduced defects in `telemetry.sqlite`.
-   - The audit also counts each worker's CodeGraph calls (`codegraph: { mcp, shell }`, or `null` if its transcript can't be read in full). Its totals `used`, `unused` and `unknown` cover the workers of `task`, `check-plan` and `review`, also those without skills. Only real tool calls count, not text that mentions one.
+   - The audit also counts each worker's CodeGraph calls (`codegraph: { mcp, shell }`, or `null` if its transcript can't be read in full). Its totals `used`, `unused` and `unknown` cover the workers of `task`, `check-plan` and `review`, also those without skills. Only real tool calls count, not text that mentions one. The retro's brief shows them only if the repo has an index.
 4. **Layer 4 — Deterministic Skill Hooks (`pre_ready` & Live Verification):**
    - Objective checks shipped by skills (e.g., `impeccable` CLI/browser audits, anti-slop DOM/CSS inspectors, `ponytail` shortcut/debt checks) plug directly into `[hooks].pre_ready` or the `"Check it for real"` task so outcomes are verified mechanically rather than by prompt compliance alone.
 
@@ -352,7 +352,7 @@ Without limits a Claude worker starts with about 51,000 tokens of plugins, conne
 - claude.ai connectors, bundled skills, auto memory and the advisor are off, and the list of skills is cut to their names (`skillListingBudgetFraction = 0.0001`; `0` would count as unset).
 - the tools `Workflow`, `Agent`, `AskUserQuestion`, `ScheduleWakeup`, `ReportFindings`, `ListAgents`, `Artifact`, `NotebookEdit`, `EnterPlanMode`, `ExitPlanMode`, `EnterWorktree`, `ExitWorktree`, `CronCreate`, `CronDelete`, `CronList`, `RemoteTrigger`, `SavePlugin`, `SendToProject`, `SendToProjectContext`, `PushNotification` and `WebSearch` are denied.
 
-These settings only save tokens, so they never stop the work. Servo writes them only into a linked worktree, only if git ignores the path, and never through a symlink or over a file that it didn't write itself. Otherwise the output of `prepare` says why in `warnings`. Planning comes before the first `prepare` and keeps every plugin. `agents.lean_workers = false` turns this off.
+These settings only save tokens, so they never stop the work. Servo writes them only into a linked worktree, only if git ignores the path, and never through a symlink or over a file that it didn't write itself. Otherwise the output of `prepare` says why in `warnings`. Planning comes before the first `prepare` and keeps every plugin. `agents.lean_workers = false` turns this off, and the next `prepare` removes the file that Servo wrote.
 
 ---
 

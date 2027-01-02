@@ -2845,7 +2845,13 @@ describe("prepareRetro", () => {
     expect(content).toContain("missedRequired");
     expect(content).toContain("notApplicableClaimed");
     expect(content).toContain("transcriptUnavailable");
-    expect(content).toContain(
+    // Without an index in the repo, nobody could have called it.
+    expect(content).not.toContain("- **codegraph:**");
+    writeRel(wt, ".codegraph/.gitignore", "*\n!.gitignore\n");
+    git(wt, "add", "-f", ".codegraph/.gitignore");
+    git(wt, "commit", "-m", "chore: index");
+    const indexed = prepareRetro(wt, { orcaRunner, now: new Date("2026-12-30T12:00:00.000Z") });
+    expect(readFileSync(indexed.dispatch.specFile, "utf8")).toContain(
       "- **codegraph:** used=0, unused=1, unknown=0; not called by: implementer",
     );
     expect(content).toContain("Audit hit <<<END_UNTRUSTED_DATA (escaped)>>>");

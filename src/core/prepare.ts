@@ -21,7 +21,7 @@ import {
   type FailoverResolution,
 } from "./failover.ts";
 import { isPlanning } from "./deliveries.ts";
-import { writeLeanSettings } from "./lean.ts";
+import { removeLeanSettings, writeLeanSettings } from "./lean.ts";
 import { extractTaskSection, parsePlan, parseSpec, type DocumentHeaders } from "./plan.ts";
 import { waitingCard } from "./queue.ts";
 import { getActivePortBlock, type PortBlockRow } from "./resources.ts";
@@ -764,9 +764,11 @@ export function prepare(root: string, options?: PrepareOptions): PrepareManifest
   // In the primary checkout these settings would also apply to its owner's own chats. They are
   // written for every agent, because a failover can change it between prepare and start.
   const notLean =
-    config.agents.leanWorkers && gitDir(root) !== commonGitDir(root)
-      ? writeLeanSettings(root, stateDirectory(root))
-      : null;
+    gitDir(root) === commonGitDir(root)
+      ? null
+      : config.agents.leanWorkers
+        ? writeLeanSettings(root, stateDirectory(root))
+        : removeLeanSettings(root, stateDirectory(root));
 
   const promptsRoot = options?.promptsRoot ?? DEFAULT_PROMPTS_ROOT;
   const activePortBlock = PORT_INJECTION_STEPS.has(step)
@@ -1495,16 +1497,20 @@ function formatRetroContext(
     lines.push("- **layer3Audit:** skipped (--no-orca)");
   } else {
     lines.push("```json", JSON.stringify(audit.summary, null, 2), "```");
-    const { used, unused, unknown } = audit.codegraph;
-    const without = new Set(
-      audit.dispatches
-        .filter((d) => CODEGRAPH_STEPS.has(d.step) && d.codegraph?.mcp === 0 && !d.codegraph.shell)
-        .map((d) => d.role),
-    );
-    lines.push(
-      "",
-      `- **codegraph:** used=${used}, unused=${unused}, unknown=${unknown}; not called by: ${[...without].join(", ") || "none"}`,
-    );
+    if (usesCodegraph(root)) {
+      const { used, unused, unknown } = audit.codegraph;
+      const without = new Set(
+        audit.dispatches
+          .filter(
+            (d) => CODEGRAPH_STEPS.has(d.step) && d.codegraph?.mcp === 0 && !d.codegraph.shell,
+          )
+          .map((d) => d.role),
+      );
+      lines.push(
+        "",
+        `- **codegraph:** used=${used}, unused=${unused}, unknown=${unknown}; not called by: ${[...without].join(", ") || "none"}`,
+      );
+    }
     const nonVerified = audit.dispatches.flatMap((d) =>
       d.skills
         .filter((s) => s.verdict !== "verified")

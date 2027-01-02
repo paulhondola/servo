@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, type Stats } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  type Stats,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -147,6 +155,19 @@ export function writeLeanSettings(root: string, stateDir: string): string | null
     writeFileSync(file, text);
   } catch (error) {
     return skipped((error as Error).message);
+  }
+  return null;
+}
+
+/** Take back the file that Servo wrote, and no other. Returns why that failed, or `null`. */
+export function removeLeanSettings(root: string, stateDir: string): string | null {
+  if (!isLeanSettings(root, stateDir)) {
+    return null;
+  }
+  try {
+    rmSync(join(root, LEAN_SETTINGS_PATH));
+  } catch (error) {
+    return `Workers still start with lean settings: ${(error as Error).message}.`;
   }
   return null;
 }
