@@ -288,7 +288,7 @@ Replaces Groundly's single-session `phase-lead` multiplexer (and rigid batch wav
 - Cross-phase safety is enforced deterministically via `resources.sqlite`, not prompt memory:
   - Disjoint localhost port blocks per worktree (`ports_per_worktree = 10`, reconciled against live `orca ports --all --json` via read-only `src/adapters/orca.ts` + localhost TCP probe).
   - Exclusive leases for shared local surfaces (`ios-simulator`, `android-emulator`, allowlisted `gui:<bundleId>`, `benchmark`, `heavy-test`).
-  - Per-repo serialized landing lock (`land:<repoRoot>`) acquired automatically by `servo land` after verifying `**Lands after:**` dependencies are merged, and auto-released on `done` or `held`. `servo merge` and a spec PR's merge take it too, so nothing that Servo merges passes a PR that is landing.
+  - Per-repo serialized landing lock (`land:<repoRoot>`) acquired automatically by `servo land` after verifying `**Lands after:**` dependencies are merged, and auto-released on `done` or `held`. `servo merge` and a spec PR's merge take it too, so they don't pass a PR that is landing. The lock expires two hours after the last `servo land`: if no worker lives in the worktree then, for example because CI takes longer, another merge can take it, which costs the landing PR another CI run.
   - Shared provider quota cooldown (`provider_cooldowns` in `resources.sqlite`) so a Claude rate limit fails over all concurrent phases to `antigravity` without consuming retry rounds.
 - Operators inspect any worker live under its worktree tab, scan active Bot Items, or ask the Head _"what's running / what's next?"_ (backed by `servo fleet`) from desktop or mobile.
 
