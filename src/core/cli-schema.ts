@@ -501,7 +501,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       "It takes the same land:<repoRoot> lock as servo land. While another PR is landing it refuses and names that PR.",
       "--ask prints the comment, question and options for a Needs you card; post them unchanged.",
       "--item <id> reads the owner's answer from Orca and merges the PR only at the commit it was asked about.",
-      "It refuses a delivery's own PR, a fork, a draft, a conflict, CI that isn't green, and a PR that changes protected_rules or forbidden_delivery files. The owner merges those files by hand.",
+      "It refuses a delivery's own PR, a fork, a draft, a conflict, CI that isn't green, and a PR that changes forbidden_delivery files or has a file name with a backtick or an invisible character, which the owner merges by hand. If it changes protected_rules files, the question lists every one as a rule file.",
     ],
   },
   {

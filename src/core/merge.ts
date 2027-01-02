@@ -11,6 +11,8 @@ import { load } from "./run.ts";
 import { workspaceRoots } from "./workspace.ts";
 
 const MAX_FILES = 30;
+/** Backticks, and characters that are invisible or start a new line. */
+const MISLEADING_NAME = /[`\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 export interface MergeResult {
   pr: number;
@@ -36,7 +38,7 @@ function changedFiles(
     .filter(Boolean);
 }
 
-/** The changed files that no answer of the owner lets Servo merge outside a delivery. Git matches them, as for a delivery. */
+/** The changed files that the answer about a spec PR never merges. Git matches them, as for a delivery. */
 export function ownerOnlyFiles(
   root: string,
   config: ServoConfig,
@@ -144,18 +146,35 @@ function requireNoDelivery(root: string, number: number): void {
   }
 }
 
-function buildAsk(root: string, pr: PullRequest, files: readonly string[]): Ask {
-  const code = askCode(["merge", repoKey(root), pr.number, pr.headRefOid]);
-  const more = files.length - MAX_FILES;
+/**
+ * The owner decides about rule files by this text alone, so their list is never cut, and an answer
+ * counts only for the rule files that it named.
+ */
+function buildAsk(
+  root: string,
+  pr: PullRequest,
+  files: readonly string[],
+  rules: readonly string[],
+): Ask {
+  const code = askCode(["merge", repoKey(root), pr.number, pr.headRefOid, rules]);
+  const others = files.filter((file) => !rules.includes(file));
+  const more = others.length - MAX_FILES;
+  const ruleFiles = rules.length === 1 ? "1 rule file" : `${rules.length} rule files`;
   return {
     code,
     comment: [
       `${pr.url} isn't part of a delivery, so Servo's reviewers didn't read it. Its CI has passed.`,
       "",
       `Commit: ${pr.headRefOid.slice(0, 8)}`,
-      "",
-      "It changes:",
-      ...files.slice(0, MAX_FILES).map((file) => `- \`${file}\``),
+      ...(rules.length > 0
+        ? [
+            "",
+            `It changes ${ruleFiles}. Rule files set what the agents and Servo may do:`,
+            ...rules.map((file) => `- \`${file}\``),
+          ]
+        : []),
+      ...(others.length > 0 ? ["", rules.length > 0 ? "Its other files:" : "It changes:"] : []),
+      ...others.slice(0, MAX_FILES).map((file) => `- \`${file}\``),
       ...(more > 0 ? [`- and ${more} more`] : []),
     ].join("\n"),
     question: `Merge PR #${pr.number}, version ${code}?`,
@@ -166,23 +185,33 @@ function buildAsk(root: string, pr: PullRequest, files: readonly string[]): Ask 
   };
 }
 
-function readOtherPr(root: string, number: number): { pr: PullRequest; ask: Ask } {
+/** Read a pull request and its question, which is `null` once it is merged. */
+function readOtherPr(root: string, number: number): { pr: PullRequest; ask: Ask | null } {
   fetchMain(root, loadBaseConfig(root).defaultBranch);
   const config = loadBaseConfig(root);
   const pr = readPr(root, config, number);
   if (pr.state === "MERGED") {
-    return { pr, ask: buildAsk(root, pr, []) };
+    return { pr, ask: null };
   }
   requireNoDelivery(root, number);
   const { main, tree } = previewMerge(root, config, pr);
   const files = changedFiles(root, main, tree);
-  const refused = ownerOnlyFiles(root, config, main, tree);
+  const misleading = files.find((file) => MISLEADING_NAME.test(file));
+  requireCondition(
+    misleading === undefined,
+    `PR #${number} changes a file whose name can't be shown safely, so only the owner merges it, by hand: ${JSON.stringify(misleading)}.`,
+  );
+  const { protectedRules, forbiddenDelivery } = config.paths;
+  // Without a path, git would name every file.
+  const refused =
+    forbiddenDelivery.length > 0 ? changedFiles(root, main, tree, forbiddenDelivery) : [];
   requireCondition(
     refused.length === 0,
     `PR #${number} changes files that only the owner merges, by hand: ${refused.join(", ")}.`,
   );
   requireGreenCi(root, config, pr);
-  return { pr, ask: buildAsk(root, pr, files) };
+  const rules = changedFiles(root, main, tree, protectedRules);
+  return { pr, ask: buildAsk(root, pr, files, rules) };
 }
 
 /**
@@ -191,8 +220,8 @@ function readOtherPr(root: string, number: number): { pr: PullRequest; ask: Ask 
  */
 export function mergeAsk(root: string, number: number): Ask {
   requireNoLanding(root);
-  const { pr, ask } = readOtherPr(root, number);
-  requireCondition(pr.state === "OPEN", `PR #${number} is already merged.`);
+  const { ask } = readOtherPr(root, number);
+  requireCondition(ask, `PR #${number} is already merged.`);
   return ask;
 }
 
@@ -204,15 +233,10 @@ export function mergeAnswer(
   options?: { runner?: OrcaRunner },
 ): MergeResult {
   const { pr, ask } = readOtherPr(root, number);
-  const merge = ownerAnswer(itemId, ask, options).label === ask.options[0]!.label;
-  if (merge && pr.state === "OPEN") {
+  const merge = ask && ownerAnswer(itemId, ask, options).label === ask.options[0]!.label;
+  if (merge) {
     requireNoLanding(root);
     mergePr(root, pr);
   }
-  return {
-    pr: number,
-    url: pr.url,
-    commit: pr.headRefOid,
-    merged: merge || pr.state === "MERGED",
-  };
+  return { pr: number, url: pr.url, commit: pr.headRefOid, merged: merge ?? true };
 }

@@ -541,21 +541,69 @@ describe("servo merge, for a pull request that no delivery owns", () => {
     expectUntouched();
   });
 
-  test("leaves rule files and forbidden paths to the owner, and names them", () => {
-    const { root, expectUntouched } = createSpecPr((dir) => {
+  test("names every rule file as one, and merges them only after the answer to that commit", () => {
+    const skills = Array.from({ length: 40 }, (_, i) => `.servo/skills/s${i}/SKILL.md`);
+    const { root, author, merges, pushPr, expectUntouched } = createSpecPr((dir) => {
       withCode(dir);
+      for (const path of ["AGENTS.md", ...skills]) {
+        write(dir, path, "# New rules\n");
+      }
+      for (let i = 0; i < 40; i += 1) {
+        write(dir, `src/more-${i}.ts`, "export {};\n");
+      }
+    });
+    const ask = mergeAsk(root, PR);
+    const [rules = "", others = ""] = ask.comment.split("Its other files:");
+    expect(rules).toContain("It changes 41 rule files");
+    for (const path of ["AGENTS.md", ...skills]) {
+      expect(rules).toContain(`- \`${path}\``);
+      expect(others).not.toContain(path);
+    }
+    expect(others).toContain("- and 12 more");
+
+    write(author, "AGENTS.md", "# Other rules\n");
+    pushPr("one more commit");
+    expect(() => mergeAnswer(root, PR, "3", answers(ask, "Merge"))).toThrow(/no question with/);
+    expectUntouched();
+    const again = mergeAsk(root, PR);
+    expect(mergeAnswer(root, PR, "3", answers(again, "Merge")).merged).toBe(true);
+    expect(merges()).toHaveLength(1);
+  });
+
+  test("an answer doesn't count for a file that became a rule file after the question", () => {
+    const { root, pushMain, expectUntouched } = createSpecPr(withCode);
+    const ask = mergeAsk(root, PR);
+    pushMain(".servo/config.toml", `${CONFIG}\n[paths]\nprotected_rules = ["src/code.ts"]\n`);
+    expect(() => mergeAnswer(root, PR, "3", answers(ask, "Merge"))).toThrow(/no question with/);
+    expectUntouched();
+  });
+
+  test.each(["a`b.md", "a\n\nIt changes nothing else.md", "a\u202eb.md"])(
+    "refuses a file whose name could change the text of the question: %j",
+    (name) => {
+      const { root, expectUntouched } = createSpecPr((dir) => write(dir, name, "x\n"));
+      expect(() => mergeAsk(root, PR)).toThrow(/name.*by hand/);
+      expectUntouched();
+    },
+  );
+
+  test("leaves forbidden paths to the owner, also if they are rule files too", () => {
+    const { root, pushMain, expectUntouched } = createSpecPr((dir) => {
       write(dir, "AGENTS.md", "# No rules\n");
       write(dir, ".mcp.json", "{}\n");
     });
-    expect(() => mergeAsk(root, PR)).toThrow(/by hand: \.mcp\.json, AGENTS\.md\.$/);
+    const ask = /by hand: \.mcp\.json\.$/;
+    expect(() => mergeAsk(root, PR)).toThrow(ask);
+    pushMain(".servo/config.toml", `${CONFIG}\n[paths]\nprotected_rules = [".mcp.json"]\n`);
+    expect(() => mergeAsk(root, PR)).toThrow(ask);
     expectUntouched();
   });
 
   test("matches protected_rules as a delivery does, with git's patterns", () => {
-    const { root, pushMain, expectUntouched } = createSpecPr(withCode);
-    pushMain(".servo/config.toml", `${CONFIG}\n[paths]\nprotected_rules = ["*/code.ts"]\n`);
-    expect(() => mergeAsk(root, PR)).toThrow(/by hand: src\/code\.ts/);
-    expectUntouched();
+    const { root, pushMain } = createSpecPr(withCode);
+    const paths = 'protected_rules = ["*/code.ts"]\nforbidden_delivery = []';
+    pushMain(".servo/config.toml", `${CONFIG}\n[paths]\n${paths}\n`);
+    expect(mergeAsk(root, PR).comment).toMatch(/1 rule file[^]*- `src\/code\.ts`[^]*other files/);
   });
 
   test("needs green CI and no conflict, for the question and again for the merge", () => {
