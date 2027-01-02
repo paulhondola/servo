@@ -197,6 +197,27 @@ describe("prompts/ canonical provider-neutral library", () => {
     expect(checker).toMatch(/`Today:`, `After this change:` or `Spec:` is missing or wrong/);
   });
 
+  test("unclear wording of a Must item reaches the owner, whoever finds it", () => {
+    const deliver = readPrompt("skills/servo-deliver/SKILL.md");
+    expect(deliver).toMatch(
+      /wording of a `Must` item is always asked,\*\* even if the plan is no worse than today/,
+    );
+    expect(deliver).toMatch(/Never defer it or file it for later, even if it breaks `none`/);
+    expect(deliver).toMatch(/Auto-defer[^|]*but not unclear wording of a `Must` item/);
+    for (const path of ["prompts/planner.md", "prompts/plan-checker.md"]) {
+      expect(readPrompt(path), path).toMatch(
+        /can be read in two ways[^\n]*`Spec: unclear wording`/,
+      );
+    }
+    const protocol = readPrompt("prompts/review-protocol.md");
+    expect(protocol).toMatch(/Unclear wording of a `Must` item is never deferred/);
+    expect(protocol).toMatch(/owner's decision on how to read an item, that settles its wording/);
+    expect(readPrompt("prompts/reviewers/requirements.md")).toMatch(
+      /undecided `Known gap:` about an item's wording isn't a finding/,
+    );
+    expect(readPrompt("docs/spec.md")).toMatch(/Unclear wording of a `Must` or acceptance item/);
+  });
+
   test("every text that writes a known gap shows the form that servo note accepts", () => {
     const form = "Known gap: <problem>. Today: <what happens now>. After this change: <what will";
     for (const path of [

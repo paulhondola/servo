@@ -35,7 +35,7 @@ Use the exact `base`, `mergeBase`, `head`, `scope`, `since`, source paths, and e
 
 For every `blocker`, specify one or more invariant names from the Pinned Dispatch Context's `invariants` list (for example, `main path`, `data integrity`, `privacy`, `security`, or repo-specific invariants configured in `.servo/config.toml`), or `none`.
 
-- A blocker that breaks **`none`** and isn't an added bug may be deferred to a follow-up `later` issue by the coordinator; still report it as a `blocker` so the decision is recorded.
+- A blocker that breaks **`none`** and isn't an added bug may be deferred to a follow-up `later` issue by the coordinator; still report it as a `blocker` so the decision is recorded. Unclear wording of a `Must` item is never deferred: the owner is asked.
 - Reporting success when nothing happened, hanging the system, or failing a mandatory spec criterion in normal use breaks `main path`.
 - A refusal that succeeds with slightly vague prose is `advice` unless the change made it vaguer or a required machine-readable reason or contract field is missing or wrong.
 - A control that does not hold at the receiver, or has no evidence proving it holds at the receiver, breaks `security` (or the invariant that control protects).
@@ -54,7 +54,7 @@ Set `addedBug` on every finding. It is `true` when the change adds wrong behavio
 
 When a spec splits its acceptance list:
 
-- **Must:** mandatory. An unmet or partially met `Must` item is a `blocker`, never `advice`.
+- **Must:** mandatory. An unmet or partially met `Must` item is a `blocker`, never `advice`. If the run notes hold the owner's decision on how to read an item, that settles its wording: judge the item by that reading only.
 - **Later:** not missing — do not report its absence as a defect. _Do_ report it if its absence breaks a configured invariant and the spec does not state the fallback behavior.
 - **Human-Only:** reserved strictly for Judgment, Access, and Consequences items verified by humans; check that agent-runnable criteria were not improperly pushed here.
 
