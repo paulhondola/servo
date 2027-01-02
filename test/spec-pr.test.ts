@@ -22,7 +22,7 @@ import { loadBaseConfig } from "../src/core/config.ts";
 import { mergeAnswer, mergeAsk } from "../src/core/merge.ts";
 import { acquireLease, listLeases, releaseLease } from "../src/core/resources.ts";
 import { save, type Run } from "../src/core/run.ts";
-import { registerCurrentWorkspace } from "../src/core/workspace.ts";
+import { registerCurrentWorkspace, stateDirectory } from "../src/core/workspace.ts";
 
 const SPEC = "docs/specs/shared.md";
 const PR = 31;
@@ -528,6 +528,16 @@ describe("servo merge, for a pull request that no delivery owns", () => {
     writeFileSync(join(bin, "delivered"), "");
     expect(() => mergeAsk(root, PR)).toThrow(/delivery of feat\/other, so only servo land/);
     expect(() => mergeAnswer(other, PR, "3", answers(ask, "Merge"))).toThrow(/only servo land/);
+    expectUntouched();
+  });
+
+  test("knows a delivery's PR also if its worktree isn't registered", () => {
+    const { root, expectUntouched } = createSpecPr(withCode);
+    const ask = mergeAsk(root, PR);
+    const pr = { number: PR, url: `https://github.com/octocat/demo/pull/${PR}` };
+    rmSync(join(stateDirectory(createDelivery(root, { pr })), "phase.json"));
+    expect(() => mergeAsk(root, PR)).toThrow(/delivery of feat\/other, so only servo land/);
+    expect(() => mergeAnswer(root, PR, "3", answers(ask, "Merge"))).toThrow(/only servo land/);
     expectUntouched();
   });
 

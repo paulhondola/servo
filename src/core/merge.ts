@@ -8,7 +8,7 @@ import { askCode, ownerAnswer, type Ask } from "./ask.ts";
 import { loadBaseConfig, type ServoConfig } from "./config.ts";
 import { acquireLease, listLeases, releaseOwnLease } from "./resources.ts";
 import { load } from "./run.ts";
-import { listWorkspaces } from "./workspace.ts";
+import { workspaceRoots } from "./workspace.ts";
 
 const MAX_FILES = 30;
 
@@ -131,8 +131,9 @@ export function mergePr(root: string, { number, headRefOid }: PullRequest): void
 
 /** A delivery's own PR has reviews, holds and blockers that only `servo land` checks. */
 function requireNoDelivery(root: string, number: number): void {
-  for (const workspace of listWorkspaces(root)) {
-    const run = load(workspace.root);
+  // A run may have started in a worktree that was never registered.
+  for (const worktree of workspaceRoots(root)) {
+    const run = load(worktree);
     if (run && !run.done) {
       const own = [...(run.pr ? [run.pr] : []), ...branchPrs(root, run.branch)];
       requireCondition(
