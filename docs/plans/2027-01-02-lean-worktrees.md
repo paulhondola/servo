@@ -205,7 +205,7 @@ test("writes the measured settings and turns off every plugin of the user", () =
     enabledPlugins: { "a@x": false, "b@y": false },
     disableClaudeAiConnectors: true,
     disableBundledSkills: true,
-    skillListingBudgetFraction: 0.002,
+    skillListingBudgetFraction: 0.0001,
     autoMemoryEnabled: false,
     env: { CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1" },
     permissions: {

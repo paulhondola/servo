@@ -63,7 +63,7 @@ test("writes the measured settings and turns off every plugin of the user", () =
     enabledPlugins: { "a@x": false, "b@y": false },
     disableClaudeAiConnectors: true,
     disableBundledSkills: true,
-    skillListingBudgetFraction: 0.002,
+    skillListingBudgetFraction: 0.0001,
     autoMemoryEnabled: false,
     env: { CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1" },
     permissions: {
@@ -151,4 +151,24 @@ test("without user settings there are no plugins to turn off", () => {
   rmSync(join(process.env.CLAUDE_CONFIG_DIR!, "settings.json"));
   expect(writeLeanSettings(root, stateDir)).toBeNull();
   expect(settingsIn(root).enabledPlugins).toEqual({});
+});
+
+test("turns off the plugins synced from the user's account, also next to one that can't be read", () => {
+  const synced = join(process.env.CLAUDE_CONFIG_DIR!, "plugins/synced/account");
+  const plugin = (folder: string, manifest: string): void => {
+    mkdirSync(join(synced, folder, ".claude-plugin"), { recursive: true });
+    writeFileSync(join(synced, folder, ".claude-plugin/plugin.json"), manifest);
+  };
+  plugin("0a1b-uuid~g3", '{"name":"desktop"}');
+  plugin("viewer", '{"name":"viewer"}');
+  plugin("viewer~g2", '{"name":"viewer"}');
+  plugin("broken", "{");
+  plugin("nameless", "{}");
+  expect(writeLeanSettings(root, stateDir)).toBeNull();
+  expect(settingsIn(root).enabledPlugins).toEqual({
+    "a@x": false,
+    "b@y": false,
+    "desktop@synced": false,
+    "viewer@synced": false,
+  });
 });

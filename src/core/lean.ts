@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, writeFileSync, type Stats } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -59,6 +59,26 @@ function userPlugins(settingsPath: string): string[] {
   return Object.keys(plugins);
 }
 
+/** The plugins that Claude Code syncs from the user's claude.ai account. No settings file lists them. */
+function syncedPlugins(claudeDir: string): string[] {
+  const cwd = join(claudeDir, "plugins/synced");
+  if (!existsSync(cwd)) {
+    return [];
+  }
+  const manifests = new Bun.Glob("*/*/.claude-plugin/plugin.json").scanSync({ cwd, dot: true });
+  return [...manifests].flatMap((path) => {
+    try {
+      const manifest: unknown = JSON.parse(readFileSync(join(cwd, path), "utf8"));
+      return isObject(manifest) && typeof manifest.name === "string"
+        ? [`${manifest.name}@synced`]
+        : [];
+    } catch {
+      // It stays on, which costs tokens and nothing else.
+      return [];
+    }
+  });
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -97,13 +117,11 @@ export function writeLeanSettings(root: string, stateDir: string): string | null
     return skipped(`${LEAN_SETTINGS_PATH} isn't Servo's`);
   }
 
-  const userSettings = join(
-    process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"),
-    "settings.json",
-  );
+  const claudeDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+  const userSettings = join(claudeDir, "settings.json");
   let plugins: string[];
   try {
-    plugins = userPlugins(userSettings);
+    plugins = [...userPlugins(userSettings), ...syncedPlugins(claudeDir)];
   } catch (error) {
     return skipped(`${userSettings} can't be read (${(error as Error).message})`);
   }
@@ -113,7 +131,7 @@ export function writeLeanSettings(root: string, stateDir: string): string | null
       enabledPlugins: Object.fromEntries(plugins.map((name) => [name, false])),
       disableClaudeAiConnectors: true,
       disableBundledSkills: true,
-      skillListingBudgetFraction: 0.002,
+      skillListingBudgetFraction: 0.0001,
       autoMemoryEnabled: false,
       env: { CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1" },
       permissions: { deny: UNUSED_TOOLS },

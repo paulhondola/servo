@@ -348,8 +348,8 @@ To enforce external engineering and UI skills (such as `superpowers`, `mattpococ
 
 Without limits a Claude worker starts with about 51,000 tokens of plugins, connectors and tools that it hardly ever uses. `servo prepare` therefore writes `.claude/settings.local.json` into the run's worktree, which brings this to about 21,000:
 
-- every plugin in the user's `settings.json` (`$CLAUDE_CONFIG_DIR`, else `~/.claude`) is off. Required skills still work, because a brief gives each one as an absolute path.
-- claude.ai connectors, bundled skills, auto memory and the advisor are off, and the list of skills is cut to `skillListingBudgetFraction = 0.002`.
+- every plugin in the user's `settings.json` (`$CLAUDE_CONFIG_DIR`, else `~/.claude`) is off, and so is every plugin synced from the user's claude.ai account. Required skills still work, because a brief gives each one as an absolute path.
+- claude.ai connectors, bundled skills, auto memory and the advisor are off, and the list of skills is cut to their names (`skillListingBudgetFraction = 0.0001`; `0` would count as unset).
 - the tools `Workflow`, `Agent`, `AskUserQuestion`, `ScheduleWakeup`, `ReportFindings`, `ListAgents`, `Artifact`, `NotebookEdit`, `EnterPlanMode`, `ExitPlanMode`, `EnterWorktree`, `ExitWorktree`, `CronCreate`, `CronDelete`, `CronList`, `RemoteTrigger`, `SavePlugin`, `SendToProject`, `SendToProjectContext`, `PushNotification` and `WebSearch` are denied.
 
 These settings only save tokens, so they never stop the work. Servo writes them only into a linked worktree, only if git ignores the path, and never through a symlink or over a file that it didn't write itself. Otherwise the output of `prepare` says why in `warnings`. Planning comes before the first `prepare` and keeps every plugin. `agents.lean_workers = false` turns this off.
