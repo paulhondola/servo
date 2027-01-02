@@ -322,7 +322,7 @@ function checkEarly(
   whole: boolean,
 ): CiOutcome | null {
   const failed = jobs.find(isFailedJob);
-  if (failed) {
+  if (failed && !whole) {
     const blockers = knownBlockers(run);
     return {
       result: "failing",
@@ -564,6 +564,22 @@ export async function ci(
     });
   };
 
+  // A failed job settles the result, so the fix can start beside the other jobs, but not before a review that is due.
+  const recordFailure = ({ runId, attempt }: CiOutcome): void => {
+    const current = loadActive(root);
+    if (
+      dueReview(current, revision) ||
+      (current.ci?.head === revision && current.ci.result === "passed")
+    ) {
+      return;
+    }
+    writeGuard(() => {
+      const latest = loadActive(root);
+      requireCondition(latest.head === revision, "The delivery HEAD changed while checking CI.");
+      save(root, { ...latest, ci: { head: revision, result: "failed", runId, attempt } });
+    });
+  };
+
   if (options?.once) {
     const prRef = prRefFromUrl(pr.url);
     if (pr.mergeable === "CONFLICTING") {
@@ -628,7 +644,7 @@ export async function ci(
 
     if (fastRun !== null && isFailedWorkflowRun(fastRun)) {
       const blockers = knownBlockers(run);
-      return {
+      const failing: CiOutcome = {
         result: "failing",
         runId: fastRun.databaseId,
         attempt: fastRun.attempt,
@@ -636,6 +652,8 @@ export async function ci(
         ...meta,
         ...(blockers.length > 0 ? { blockers } : {}),
       };
+      recordFailure(failing);
+      return failing;
     }
 
     const due = dueReview(run, revision);
@@ -678,6 +696,8 @@ export async function ci(
       if (early) {
         if (early.result === "review") {
           dropRerunFailure(primary);
+        } else {
+          recordFailure(early);
         }
         return { ...early, ...meta };
       }
@@ -752,6 +772,8 @@ export async function ci(
     if (early) {
       if (early.result === "review") {
         dropRerunFailure(current);
+      } else {
+        recordFailure(early);
       }
       return early;
     }

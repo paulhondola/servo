@@ -25,6 +25,7 @@ import {
   minutesBefore,
   NOW,
   resetState,
+  writeHistory,
   type BoardCard,
 } from "./delivery-fixture.ts";
 import { card, setup } from "./next-fixture.ts";
@@ -330,6 +331,40 @@ describe("a flaky test that blocks a card", () => {
     expect(unpark(worktree, { now: NOW })).toEqual({ resumed: true });
   });
 
+  test("an issue that is gone ends only the waits for it, also while its fix runs", () => {
+    const { root, next, worktree, wait, gh, board } = blocked({
+      slots: 4,
+      cards: [flaky(24), card(13, "card-c")],
+    });
+    wait();
+    createDelivery(root, "fix", { card: "fixes, #24", item: "2", change: { fixes: [24] } });
+    gh.publish({ ...board, gone: [24] });
+    expect(next()).toMatchObject({ action: "resume", why: "flaky-unfixed", worktree });
+    expect(next()).toMatchObject({ action: "start", card: "card-c, #13" });
+  });
+
+  test.each([
+    "HTTP 502: Bad Gateway",
+    "GraphQL: Could not resolve to a Repository with the name 'octocat/demo'. (repository)",
+    "could not resolve host: api.github.com",
+  ])("any other failure to read the issue is an error: %s", (error) => {
+    const { root, next, worktree, wait, gh, board } = blocked();
+    gh.publish({ ...board, fail: "view", error });
+    expect(wait).toThrow(error);
+    expect(load(worktree)?.flaky).toBeUndefined();
+    gh.publish(board);
+    wait();
+    gh.publish({ ...board, fail: "view", error });
+    expect(() => next()).toThrow(error);
+    expect(loadQueue(root).actions).toEqual([]);
+  });
+
+  test("the missing issue of any other running card is still an error", () => {
+    const { next, gh, board } = blocked();
+    gh.publish({ ...board, gone: [11] });
+    expect(() => next()).toThrow(/Could not resolve to an Issue with the number of 11/);
+  });
+
   const noFix: [string, (repo: ReturnType<typeof blocked>, action: Action) => void][] = [
     [
       "the fix found no cause",
@@ -380,6 +415,7 @@ describe("a flaky test that blocks a card", () => {
     ["fixes are off", { config: "" }, /\[fixes\] is off on main\. Ask the owner/],
     ["it has no flaky label", { cards: [bug(24)] }, /isn't a flaky bug/],
     ["a stranger wrote the issue", { cards: [flaky(24, { author: "x" })] }, /isn't a flaky bug/],
+    ["the issue is gone", { cards: [] }, /#24 doesn't exist\. Ask the owner/],
     ["it is fixed already", { cards: [flaky(24, { closed: true })] }, /closed already/],
   ];
   test.each(refused)("a card doesn't wait when %s", (_, options, refusal) => {
@@ -389,18 +425,90 @@ describe("a flaky test that blocks a card", () => {
     expect(listLeases(root, { all: true }).exclusive).toHaveLength(1);
   });
 
-  test("two fixes never wait for each other", () => {
-    const { root } = setup({ slots: 3, cards: [flaky(24), flaky(25)], config: ON });
-    const fixing = (slug: string, number: number): string =>
-      createDelivery(root, slug, {
-        card: `fixes, #${number}`,
-        item: "1",
-        change: { fixes: [number] },
-      });
-    const [one, two] = [fixing("one", 24), fixing("two", 25)];
-    expect(() => park(one, { item: "1", why, flaky: 24 })).toThrow(/own work/);
-    park(one, { item: "1", why, flaky: 25 });
-    expect(() => park(two, { item: "1", why, flaky: 24 })).toThrow(/waits for it/);
+  const fixing = (root: string, number: number): string =>
+    createDelivery(root, `bugs-${number}`, {
+      card: `fixes, #${number}`,
+      item: "1",
+      change: { fixes: [number] },
+    });
+  const byCard = (root: string, number: number): string =>
+    createDelivery(root, `card-${number}`, { card: `card-x, #${number}`, item: "1" });
+
+  /** Each run and the flaky test that it waits for. The last wait closes the ring. */
+  const rings: [string, [typeof fixing, number, number][]][] = [
+    ["a fix waits for itself", [[fixing, 24, 24]]],
+    ["a card waits for its own issue", [[byCard, 24, 24]]],
+    [
+      "two fixes wait for each other",
+      [
+        [fixing, 24, 25],
+        [fixing, 25, 24],
+      ],
+    ],
+    [
+      "a card and a fix wait for each other",
+      [
+        [byCard, 25, 24],
+        [fixing, 24, 25],
+      ],
+    ],
+    [
+      "three fixes wait in a ring",
+      [
+        [fixing, 24, 25],
+        [fixing, 25, 26],
+        [fixing, 26, 24],
+      ],
+    ],
+  ];
+  test.each(rings)("no wait starts or lasts when %s", (_, ring) => {
+    const cards = [flaky(24), flaky(25), flaky(26)];
+    const { root, next } = setup({ slots: 4, cards, config: ON });
+    const waits = ring.map(([create, number, issue]) => ({ run: create(root, number), issue }));
+    const last = waits.pop()!;
+    const now = minutesBefore(5);
+    for (const { run, issue } of waits) {
+      park(run, { item: "1", why, flaky: issue, now });
+    }
+    expect(() => park(last.run, { item: "1", why, flaky: last.issue, now })).toThrow(
+      /waits for this run in turn.*Ask the owner/,
+    );
+    expect(load(last.run)?.flaky).toBeUndefined();
+
+    park(last.run, { item: "1", why, now });
+    save(last.run, { ...load(last.run)!, flaky: last.issue });
+    const woken = [...waits, last].map(() => next());
+    for (const action of woken) {
+      expect(action).toMatchObject({ action: "resume", why: "flaky-unfixed" });
+    }
+    expect(new Set(woken.map((action) => "worktree" in action && action.worktree)).size).toBe(
+      ring.length,
+    );
+  });
+
+  test("a fix that waits for a fix which can still start is under way", () => {
+    const { root, next, wait } = blocked({ slots: 4, cards: [flaky(24), flaky(25)] });
+    park(fixing(root, 24), { item: "1", why, flaky: 25, now: minutesBefore(5) });
+    wait();
+    expect(next()).toMatchObject({ action: "fix", bugs: [{ number: 25 }] });
+    expect(next()).toEqual({ action: "none" });
+  });
+
+  test("a run by hand counts as the fix only until it has been silent for an hour", () => {
+    const { root, next, worktree, wait } = blocked();
+    const hand = createDelivery(root, "hand", { card: "by-hand, #24", item: null });
+    wait();
+    expect(next()).toEqual({ action: "none" });
+    writeHistory(hand, "hand", minutesBefore(66));
+    expect(next()).toMatchObject({ action: "resume", why: "flaky-unfixed", worktree });
+    expect(wait).toThrow(/was left alone\. Ask the owner/);
+  });
+
+  test("a run in an unregistered worktree doesn't wait, because servo next never wakes it", () => {
+    const { worktree, wait } = blocked();
+    rmSync(join(stateDirectory(worktree), "phase.json"));
+    expect(wait).toThrow(/isn't registered/);
+    expect(load(worktree)?.flaky).toBeUndefined();
   });
 
   test("a question replaces the wait, and then only its answer counts", () => {

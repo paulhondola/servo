@@ -317,6 +317,8 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
     notes: [
       "Cannot combine --once and --wait.",
       "Exits 0 on pending when --once is passed; exits 1 on failure or pending without --once.",
+      "failing means that a job has failed while others still run. The next step is fix-ci then, unless a review is due first.",
+      "--wait goes on waiting for the whole run when a job has failed. It says pending if the run takes too long.",
       "While landing, review means that the hold reviewers haven't read a resolved conflict or a later fix yet. Without one it says pending until CI has finished.",
     ],
   },
@@ -416,7 +418,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       "Releases the worktree's ports, surfaces and landing lock. The claim and the worktree stay.",
       "A waiting card uses no slot, and servo prepare gives it no workers.",
       "--rest is for a card that its owner wants left alone: only servo unpark continues it.",
-      "--flaky <issue> waits for the fix of a known flaky test instead of an answer. servo next starts that fix unless it is under way, and continues the card once the issue is closed or no fix will come. It refuses if [fixes] can't take the issue: then ask the owner.",
+      "--flaky <issue> waits for the fix of a known flaky test instead of an answer. servo next starts that fix unless it is under way, and continues the card once the issue is closed or no fix will come. It refuses if [fixes] can't take the issue, if its fix is this run's own work, waits for this run in turn or was left alone, or if the worktree isn't registered: then ask the owner.",
     ],
   },
   {
@@ -501,7 +503,7 @@ export const CLI_COMMANDS: readonly CliCommandSchema[] = [
       "It takes the same land:<repoRoot> lock as servo land. While another PR is landing it refuses and names that PR.",
       "--ask prints the comment, question and options for a Needs you card; post them unchanged.",
       "--item <id> reads the owner's answer from Orca and merges the PR only at the commit it was asked about.",
-      "It refuses a delivery's own PR, a fork, a draft, a conflict, CI that isn't green, and a PR that changes protected_rules or forbidden_delivery files. The owner merges those files by hand.",
+      "It refuses a delivery's own PR, a fork, a draft, a conflict, CI that isn't green, and a PR that changes forbidden_delivery files or has a file name with a backtick or an invisible character, which the owner merges by hand. If it changes protected_rules files, the question lists every one as a rule file.",
     ],
   },
   {

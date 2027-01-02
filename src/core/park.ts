@@ -15,12 +15,13 @@ function requireFlakyFix(root: string, issue: number, now: Date): void {
   const queue = loadQueue(root);
   const all = deliveries(root, queue);
   const worktree = realpathSync(root);
-  const own = all.find((run) => run.worktree === worktree);
-  const runs = all.filter((run) => run !== own);
-  const fixer = runs.find((run) => run.fixes.includes(issue));
   requireCondition(
-    !own?.fixes.includes(issue) && !(fixer?.flaky && own?.fixes.includes(fixer.flaky)),
-    `The fix of #${issue} is this run's own work or waits for it, so this run can't wait for it. Ask the owner.`,
+    all.some((run) => run.worktree === worktree),
+    "This worktree isn't registered, so servo next would never continue the card. Ask the owner.",
+  );
+  // Judged as if this run waited already, so a wait that closes a ring is seen.
+  const runs = all.map((run) =>
+    run.worktree === worktree ? { ...run, waiting: null, flaky: issue } : run,
   );
   const fix = flakyFix(root, config, issue, { runs, queue, now });
   requireCondition(
